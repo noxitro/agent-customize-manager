@@ -1,4 +1,4 @@
-import type { AssetsResponse } from './types';
+import type { AssetContent, AssetsResponse } from './types';
 
 export class AuthError extends Error {}
 
@@ -19,4 +19,9 @@ export async function fetchAssets(): Promise<AssetsResponse> {
 
 export async function shutdown(): Promise<void> {
   await req('/api/shutdown', { method: 'POST' });
+}
+
+export async function fetchContent(id: string): Promise<AssetContent> {
+  const res = await req(`/api/assets/${encodeURIComponent(id)}/content`);
+  return (await res.json()) as AssetContent;
 }

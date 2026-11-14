@@ -2,7 +2,7 @@
   import type { Asset, Harness } from './types';
   import Readers from './Readers.svelte';
   import { t, fmtDate } from './i18n.svelte';
-  import { sourceLabel } from './labels';
+  import { sourceLabel, describe, hasUpdate, isDisabled, isUnknownState } from './labels';
 
   let {
     items,
@@ -17,6 +17,8 @@
   } = $props();
 
   let listEl: HTMLUListElement | undefined = $state();
+  const stateText = (a: Asset) =>
+    a.enabled == null ? t('state.unknown') : a.enabled ? t('state.enabled') : t('state.disabled');
 
   function select(id: string, open = true) {
     selectedId = id;
@@ -50,10 +52,12 @@
   ><span class="c-state">{t('col.state')}</span><span>{t('col.enabled')}</span>
 </div>
 {#snippet statePill(a: Asset)}
-  {#if !a.enabled}
+  {#if isDisabled(a)}
     <em class="pill">{t('state.disabled')}</em>
-  {:else if a.update === 'available'}
+  {:else if hasUpdate(a)}
     <em class="pill up">{t('state.update')}</em>
+  {:else if isUnknownState(a)}
+    <em class="pill">{t('state.unknown')}</em>
   {:else if a.update === 'unknown'}
     <em class="pill">{t('state.unknownSource')}</em>
   {/if}
@@ -77,22 +81,28 @@
       role="option"
       aria-selected={a.id === selectedId}
       class:sel={a.id === selectedId}
-      class:off={!a.enabled}
+      class:off={isDisabled(a)}
       onclick={() => select(a.id)}
     >
       <span class="tile" aria-hidden="true">{a.name.slice(0, 1)}</span>
       <span class="name">
         <span class="n">{a.name}</span>
-        <span class="d-inline"><span class="st-inline">{@render statePill(a)}</span>{a.description}</span>
+        <span class="d-inline"><span class="st-inline">{@render statePill(a)}</span>{describe(a)}</span>
       </span>
-      <span class="d c-desc">{a.description}</span>
+      <span class="d c-desc">{describe(a)}</span>
       <span class="s c-src">{sourceLabel(a.source)}</span>
       <Readers readers={a.readers} {harnesses} />
       <span class="s c-scope">{t(`scope.${a.scope}`)}</span>
       <span class="s num c-date">{fmtDate(a.updatedAt)}</span>
       <span class="c-state">{@render statePill(a)}</span>
-      <span class="sw" class:on={a.enabled} aria-hidden="true" title={t('detail.notYetShort')}></span>
-      <span class="vh">{a.enabled ? t('state.enabled') : t('state.disabled')}</span>
+      <span
+        class="sw"
+        class:on={a.enabled === true}
+        class:unknown={isUnknownState(a)}
+        aria-hidden="true"
+        title={t('detail.notYetShort')}
+      ></span>
+      <span class="vh">{stateText(a)}</span>
     </li>
   {/each}
 </ul>
@@ -226,6 +236,13 @@
   }
   .sw.on {
     background: var(--accent);
+  }
+  .sw.unknown {
+    background: transparent;
+    border: 1px dashed var(--border-strong);
+  }
+  .sw.unknown::after {
+    display: none;
   }
   .sw.on::after {
     left: 14px;

@@ -23,13 +23,33 @@ function a(
     scope,
     source,
     enabled: state !== 'off',
-    update: state === 'available' ? 'available' : source.kind === 'manual' ? 'unknown' : 'latest',
+    update: state === 'available' ? 'available' : source.kind === 'manual' ? 'unknown' : 'unchecked',
     updatedAt,
-    checkedAt: '2026-11-15T08:30:00+09:00',
-    path: kind === 'skill' ? `~/.agents/skills/${name}` : undefined,
+    path: kind === 'skill' ? `~/.agents/skills/${name}` : kind === 'mcp' || kind === 'plugin' ? undefined : `~/.claude/${kind}s/${name}.md`,
     sharedRealPath: readers.length > 1,
+    contentFile: kind === 'skill' ? 'SKILL.md' : kind === 'agent' || kind === 'command' ? `${name}.md` : undefined,
+    project: scope === 'project' ? '~/dev/sample-app' : scope === 'local' ? '~/dev/sample-app' : undefined,
   };
 }
+
+function mcp(asset: Asset, summary: Asset['mcp']): Asset {
+  return { ...asset, description: '', mcp: summary };
+}
+
+export const sampleContent = (name: string) => `---
+name: ${name}
+description: 合成データの説明文(開発用)
+---
+
+# ${name}
+
+これは開発サーバーだけで使う合成データです。実在の skill の本文ではありません。
+
+## 使いどころ
+
+- 一覧で選んだときに、詳細ペインで中身を確かめる
+- 長い行が折り返されることを確かめるための、とても長い 1 行の文章をここに置いています。表示の幅に合わせて折り返されるはずです。
+`;
 
 const gh = (label: string): Source => ({ kind: 'github', label });
 const plugin = (label: string): Source => ({ kind: 'plugin', label });
@@ -38,7 +58,7 @@ const manual: Source = { kind: 'manual', label: '' };
 export const fixture: AssetsResponse = {
   harnesses: [
     { id: 'claude', name: 'Claude Code', detected: true },
-    { id: 'copilot', name: 'Copilot', detected: true },
+    { id: 'copilot', name: 'Copilot', detected: true, errors: ['~/.copilot/mcp-config.json を読めませんでした(JSON の形式が正しくありません)。合成データの例です。'] },
     { id: 'opencode', name: 'OpenCode', detected: true },
     { id: 'codex', name: 'Codex', detected: true },
     { id: 'strata', name: 'Strata', detected: false },
@@ -59,10 +79,18 @@ export const fixture: AssetsResponse = {
     a('skill', 'db-migrate', 'マイグレーションの計画と検証', ['claude'], 'project', manual, 'off', '2026-05-18'),
     a('skill', 'commit-style', 'コミットメッセージの書式を揃える', ['claude', 'copilot', 'opencode', 'codex'], 'user', manual, 'on', '2026-04-09'),
 
-    a('mcp', 'playwright', 'ブラウザを操作してページを検証する', ['claude', 'copilot'], 'project', gh('microsoft/playwright-mcp'), 'on', '2026-10-20'),
-    a('mcp', 'github', 'Issue・PR・リポジトリの読み書き', ['copilot'], 'user', gh('github/github-mcp-server'), 'on', '2026-11-01'),
-    a('mcp', 'node_repl', 'Node.js の REPL でコードを試す', ['codex'], 'user', manual, 'on', '2026-09-30'),
-    a('mcp', 'filesystem', '許可したフォルダのファイルを読み書き', ['opencode'], 'user', gh('modelcontextprotocol/servers'), 'off', '2026-08-02'),
+    mcp(a('mcp', 'playwright', '', ['claude'], 'project', manual, 'on', '2026-10-20'), {
+      transport: 'stdio', command: 'npx', argCount: 2, configFile: '~/dev/sample-app/.mcp.json',
+    }),
+    mcp(a('mcp', 'github', '', ['copilot'], 'user', manual, 'on', '2026-11-01'), {
+      transport: 'http', url: 'https://api.example.com/mcp/?…', headerKeys: ['Authorization'], configFile: '~/.copilot/mcp-config.json',
+    }),
+    mcp(a('mcp', 'node_repl', '', ['codex'], 'user', manual, 'on', '2026-09-30'), {
+      transport: 'stdio', command: 'node.exe', argCount: 1, envKeys: ['NODE_OPTIONS'], configFile: '~/.codex/config.toml',
+    }),
+    mcp(a('mcp', 'filesystem', '', ['opencode'], 'user', manual, 'off', '2026-08-02'), {
+      transport: 'stdio', command: 'npx', argCount: 3, configFile: '~/.config/opencode/opencode.jsonc',
+    }),
 
     a('agent', 'reviewer', '実装をゲートで検証して判定を返す', ['claude'], 'user', manual, 'on', '2026-10-11'),
     a('agent', 'implementer', '割り当てられたタスクを実装して自己検証', ['claude'], 'user', manual, 'on', '2026-10-11'),
@@ -74,7 +102,7 @@ export const fixture: AssetsResponse = {
     a('plugin', 'frontend-design', 'UI 制作の skill とコマンドの詰め合わせ', ['claude'], 'user', plugin('claude-plugins-official'), 'on', '2026-10-03'),
     a('plugin', 'independent-review', '独立したレビュー手順を追加', ['copilot'], 'user', plugin('awesome-copilot'), 'available', '2026-11-08'),
     a('plugin', 'security-guidance', '編集時にセキュリティ上の注意を出す', ['claude'], 'user', plugin('claude-plugins-official'), 'on', '2026-09-21'),
-    a('plugin', 'docs-helper', 'ドキュメントの雛形と校正', ['copilot'], 'user', plugin('awesome-copilot'), 'on', '2026-08-30'),
+    { ...a('plugin', 'docs-helper', 'ドキュメントの雛形と校正', ['copilot'], 'user', plugin('awesome-copilot'), 'on', '2026-08-30'), enabled: null },
     a('plugin', 'llm-wiki', 'ナレッジ wiki の参照と取り込み', ['codex'], 'user', plugin('local-marketplace'), 'on', '2026-10-17'),
   ],
 };

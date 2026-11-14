@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { fetchAssets, shutdown, AuthError } from './lib/api';
   import { i18n, setLang, t, type Lang } from './lib/i18n.svelte';
-  import { sourceLabel } from './lib/labels';
+  import { sourceLabel, describe, hasUpdate, isDisabled, isUnknownState } from './lib/labels';
   import { HARNESS_LETTER, HARNESS_NAME, HARNESS_ORDER, KINDS, type Asset, type Harness, type HarnessId, type Kind, type Scope } from './lib/types';
   import Segmented from './lib/Segmented.svelte';
   import AssetList from './lib/AssetList.svelte';
@@ -57,7 +57,23 @@
   });
 
   function onWindowKey(e: KeyboardEvent) {
-    if (e.key === 'Escape' && detailOpen) detailOpen = false;
+    if (e.key === 'Escape' && detailOpen) closeDetail();
+  }
+
+  // 狭い幅では詳細が一覧を覆うので、開閉に合わせてフォーカスを移す
+  const narrow = () => window.matchMedia('(max-width: 899px)').matches;
+  async function openDetail() {
+    detailOpen = true;
+    if (!narrow()) return;
+    await tick();
+    document.querySelector<HTMLElement>('.pane .close')?.focus();
+  }
+  async function closeDetail() {
+    const wasNarrow = detailOpen && narrow();
+    detailOpen = false;
+    if (!wasNarrow) return;
+    await tick();
+    document.querySelector<HTMLElement>('[role="listbox"]')?.focus();
   }
 
   async function onQuit() {
@@ -66,25 +82,35 @@
       await shutdown();
       quit = 'done';
     } catch (e) {
-      quit = e instanceof AuthError ? 'done' : 'failed';
+      if (e instanceof AuthError) {
+        // 認証が切れているだけで、サーバーは動いている
+        quit = 'idle';
+        load = 'expired';
+      } else if (e instanceof TypeError) {
+        // 接続できない = 既に止まっている
+        quit = 'done';
+      } else {
+        quit = 'failed';
+      }
     }
   }
 
-  const stateRank = (a: Asset) => (!a.enabled ? 1 : a.update === 'available' ? 0 : a.update === 'unknown' ? 2 : 3);
+  const stateRank = (a: Asset) =>
+    hasUpdate(a) ? 0 : isDisabled(a) ? 1 : isUnknownState(a) ? 2 : a.update === 'unknown' ? 3 : 4;
 
   let ofKind = $derived(assets.filter((a) => a.kind === kind));
   let counts = $derived(Object.fromEntries(KINDS.map((k) => [k, assets.filter((a) => a.kind === k).length])) as Record<Kind, number>);
-  let kindUpdates = $derived(ofKind.filter((a) => a.enabled && a.update === 'available').length);
-  let kindDisabled = $derived(ofKind.filter((a) => !a.enabled).length);
+  let kindUpdates = $derived(ofKind.filter(hasUpdate).length);
+  let kindDisabled = $derived(ofKind.filter(isDisabled).length);
 
   let visible = $derived.by(() => {
     const q = query.trim().toLowerCase();
     const list = ofKind.filter((a) => {
       if (scope !== 'all' && a.scope !== scope) return false;
       if (picked.length && !a.readers.some((r) => picked.includes(r.harness))) return false;
-      if (stateFilter === 'update' && !(a.enabled && a.update === 'available')) return false;
-      if (stateFilter === 'disabled' && a.enabled) return false;
-      if (q && ![a.name, a.description, sourceLabel(a.source)].some((s) => s.toLowerCase().includes(q))) return false;
+      if (stateFilter === 'update' && !hasUpdate(a)) return false;
+      if (stateFilter === 'disabled' && !isDisabled(a)) return false;
+      if (q && ![a.name, describe(a), sourceLabel(a.source)].some((s) => s.toLowerCase().includes(q))) return false;
       return true;
     });
     const byName = (x: Asset, y: Asset) => x.name.localeCompare(y.name);
@@ -101,10 +127,20 @@
     if (!visible.some((a) => a.id === selectedId)) selectedId = visible[0]?.id ?? null;
   });
   let selected = $derived(assets.find((a) => a.id === selectedId) ?? null);
+  // 選択が消えたら(絞り込みで 0 件など)、覆っている詳細も閉じる
+  $effect(() => {
+    if (detailOpen && !selected) detailOpen = false;
+  });
+  // 種類を替えたら、選んでいない行の詳細をいきなり全面に出さない
+  $effect(() => {
+    void kind;
+    detailOpen = false;
+  });
 
-  let totalUpdates = $derived(assets.filter((a) => a.enabled && a.update === 'available').length);
-  let totalDisabled = $derived(assets.filter((a) => !a.enabled).length);
+  let totalUpdates = $derived(assets.filter(hasUpdate).length);
+  let totalDisabled = $derived(assets.filter(isDisabled).length);
   let missing = $derived(harnesses.filter((h) => !h.detected).map((h) => h.name));
+  let configErrors = $derived(harnesses.flatMap((h) => h.errors ?? []));
 
   function togglePick(id: HarnessId) {
     picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id];
@@ -268,6 +304,15 @@
         </div>
       </div>
 
+      {#if load === 'ready' && configErrors.length}
+        <div class="notice" role="status">
+          <Icon name="alert" size={14} />
+          <ul>
+            {#each configErrors as e, i (i)}<li>{e}</li>{/each}
+          </ul>
+        </div>
+      {/if}
+
       <div class="main" class:open={detailOpen}>
         <div class="list" id="panel" role="tabpanel" aria-labelledby="tab-{kind}">
           {#if load === 'loading'}
@@ -291,14 +336,16 @@
               <button class="btn" type="button" onclick={clearFilters}>{t('list.clearFilters')}</button>
             </div>
           {:else}
-            <AssetList items={visible} {harnesses} bind:selectedId onopen={() => (detailOpen = true)} />
+            <AssetList items={visible} {harnesses} bind:selectedId onopen={openDetail} />
             <p class="foot">
               {filtered ? t('list.countOf', { shown: visible.length, total: ofKind.length }) : t('list.count', { shown: visible.length })}
               {#if missing.length}・ {t('list.missingNote')}{/if}
             </p>
           {/if}
         </div>
-        <DetailPane asset={selected} {harnesses} hint={load === 'ready' && visible.length > 0} onclose={() => (detailOpen = false)} />
+        <DetailPane asset={selected} {harnesses} hint={load === 'ready' && visible.length > 0} onclose={closeDetail}
+          onexpired={() => (load = 'expired')}
+        />
       </div>
     {/if}
 
@@ -593,6 +640,25 @@
     padding: 24px;
     color: var(--muted);
     text-align: center;
+  }
+  .notice {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--danger) 10%, var(--bg));
+    font-size: 12px;
+  }
+  .notice :global(.icon) {
+    margin-top: 2px;
+    color: var(--danger);
+  }
+  .notice ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
   .banner {
     margin: 0;
