@@ -163,7 +163,10 @@ fn decode_chunked(mut data: &[u8]) -> io::Result<Vec<u8>> {
         if size == 0 {
             return Ok(out);
         }
-        if data.len() < size + 2 {
+        let needed = size
+            .checked_add(2)
+            .ok_or_else(|| invalid("chunk の長さが不正です"))?;
+        if data.len() < needed {
             return Err(invalid("chunk が途中で切れています"));
         }
         out.extend_from_slice(&data[..size]);
@@ -194,6 +197,13 @@ mod tests {
     #[test]
     fn rejects_garbage() {
         assert!(parse_response(b"nonsense").is_err());
+        // A chunk size of usize::MAX must not overflow.
+        assert!(
+            parse_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nab\r\n0\r\n\r\n"
+            )
+            .is_err()
+        );
         assert!(parse_response(b"HTTP/1.1 abc\r\n\r\n").is_err());
     }
 }

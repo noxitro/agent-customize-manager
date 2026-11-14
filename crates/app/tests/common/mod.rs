@@ -6,15 +6,23 @@ use std::time::Duration;
 
 use acm_app::rawhttp::{self, Request, Response};
 use acm_app::server::{self, RunningServer};
+use acm_core::paths::Paths;
 use tokio::net::TcpListener;
 
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 pub const RELAUNCH_SECRET: &str = "test-relaunch-secret-0123456789abcdef";
 
-/// Starts an in-process server on a random 127.0.0.1 port.
+/// Starts an in-process server on a random 127.0.0.1 port. Its home is a
+/// directory that does not exist (the scan only reads, so it stays absent).
 pub async fn start(idle: Duration) -> RunningServer {
+    let home = std::env::temp_dir().join("acm-test-home-that-does-not-exist");
+    start_with_home(idle, Paths::from_home(home)).await
+}
+
+/// Starts an in-process server that scans `paths`.
+pub async fn start_with_home(idle: Duration, paths: Paths) -> RunningServer {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    server::start(listener, RELAUNCH_SECRET.to_string(), idle)
+    server::start(listener, RELAUNCH_SECRET.to_string(), idle, paths)
         .await
         .unwrap()
 }

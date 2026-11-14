@@ -8,7 +8,12 @@
 //!   launch code through `POST /api/internal/launch-code`.
 //!
 //! A `server.json` left behind by a dead process is stale: whoever gets the lock
-//! overwrites it.
+//! deletes it at once (so no second launch sends the relaunch secret to an old
+//! port in the meantime) and later writes its own.
+//!
+//! A second launch keeps trying to take the lock while it waits for the owner:
+//! an owner that is shutting down (listener closed, lock still held) releases
+//! the lock soon, and the newcomer then serves instead of failing.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -47,10 +52,18 @@ pub fn try_acquire(paths: &Paths) -> io::Result<Option<InstanceLock>> {
         .truncate(false)
         .open(paths.server_lock())?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(InstanceLock {
-            _file: file,
-            paths: paths.clone(),
-        })),
+        Ok(()) => {
+            // Any server.json now is stale: its writer no longer holds the lock.
+            match std::fs::remove_file(paths.server_json()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            Ok(Some(InstanceLock {
+                _file: file,
+                paths: paths.clone(),
+            }))
+        }
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
     }
@@ -112,15 +125,50 @@ pub async fn request_launch_code(info: &ServerInfo, timeout: Duration) -> io::Re
     Ok(body.code)
 }
 
-/// Gets `(port, code)` from the running instance, retrying while it starts up
-/// (the lock is taken before `server.json` is written).
-pub async fn ask_running_instance(paths: &Paths, wait: Duration) -> io::Result<(u16, String)> {
+/// `true` for a launch code as issued by [`crate::auth::random_token`]
+/// (64 lower-case hex digits).
+pub fn is_launch_code(code: &str) -> bool {
+    code.len() == 64
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Result of [`acquire_or_ask`].
+#[derive(Debug)]
+pub enum Launch {
+    /// This process took the lock and must serve.
+    Serve(InstanceLock),
+    /// Another instance is serving and issued a launch code.
+    Running { port: u16, code: String },
+}
+
+/// Becomes the serving instance, or gets `(port, code)` from the running one.
+///
+/// While waiting it retries both: the owner may still be starting (lock taken,
+/// `server.json` not yet written) or shutting down (listener closed, lock not
+/// yet released). Gives up after `wait`.
+pub async fn acquire_or_ask(paths: &Paths, wait: Duration) -> io::Result<Launch> {
     let deadline = Instant::now() + wait;
     let mut last_err = io::Error::other("起動中の acm の情報がありません");
     loop {
+        if let Some(lock) = try_acquire(paths)? {
+            return Ok(Launch::Serve(lock));
+        }
         match read_info(paths) {
             Ok(Some(info)) => match request_launch_code(&info, Duration::from_secs(2)).await {
-                Ok(code) => return Ok((info.port, code)),
+                Ok(code) if is_launch_code(&code) => {
+                    return Ok(Launch::Running {
+                        port: info.port,
+                        code,
+                    });
+                }
+                Ok(_) => {
+                    last_err = io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "起動中の acm から不正な起動コードを受け取りました",
+                    )
+                }
                 Err(e) => last_err = e,
             },
             Ok(None) => {}
@@ -188,6 +236,71 @@ mod tests {
         };
         lock.write_info(&info).unwrap();
         assert_eq!(read_info(&paths).unwrap(), Some(info));
+    }
+
+    #[test]
+    fn acquiring_the_lock_removes_stale_info_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        paths.ensure_state_dir().unwrap();
+        std::fs::write(
+            paths.server_json(),
+            br#"{"pid":1,"port":1,"relaunch_secret":"old"}"#,
+        )
+        .unwrap();
+        let _lock = try_acquire(&paths).unwrap().expect("takes over");
+        assert!(!paths.server_json().exists());
+    }
+
+    #[test]
+    fn a_waiting_launch_does_not_remove_the_owners_info() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        let owner = try_acquire(&paths).unwrap().unwrap();
+        let info = ServerInfo {
+            pid: 3,
+            port: 3,
+            relaunch_secret: "s".into(),
+        };
+        owner.write_info(&info).unwrap();
+        assert!(try_acquire(&paths).unwrap().is_none());
+        assert_eq!(read_info(&paths).unwrap(), Some(info));
+    }
+
+    #[tokio::test]
+    async fn waits_for_a_shutting_down_owner_and_takes_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        // The owner holds the lock but no longer answers (no server.json).
+        let owner = try_acquire(&paths).unwrap().unwrap();
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            drop(owner);
+        });
+        let started = Instant::now();
+        let launch = acquire_or_ask(&paths, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert!(matches!(launch, Launch::Serve(_)));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        releaser.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn gives_up_after_the_wait() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        let _owner = try_acquire(&paths).unwrap().unwrap();
+        let r = acquire_or_ask(&paths, Duration::from_millis(300)).await;
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn launch_code_format() {
+        assert!(is_launch_code(&"a1".repeat(32)));
+        assert!(!is_launch_code(&"A1".repeat(32)));
+        assert!(!is_launch_code("abc"));
+        assert!(!is_launch_code(&format!("{}&x=1", "a".repeat(60))));
     }
 
     #[test]

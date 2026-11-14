@@ -132,6 +132,76 @@ async fn api_requires_session_cookie() {
 }
 
 #[tokio::test]
+async fn used_code_with_a_valid_session_redirects_home() {
+    let srv = start(LONG).await;
+    let port = srv.port;
+    let path = format!("/?code={}", srv.initial_code);
+    let cookie = login(port, &srv.initial_code).await;
+    // Reloading the launch URL (code already used) while signed in.
+    let res = send(
+        port,
+        Request::new("GET", &path, port).header("Cookie", cookie.clone()),
+    )
+    .await;
+    assert_eq!(res.status, 303);
+    assert_eq!(res.header("location"), Some("/"));
+    assert!(res.header("set-cookie").is_none());
+    // An unknown code with a valid session behaves the same.
+    let res = send(
+        port,
+        Request::new("GET", "/?code=0123abcd", port).header("Cookie", cookie.clone()),
+    )
+    .await;
+    assert_eq!(res.status, 303);
+    // Without a session it is still refused.
+    let res = send(port, Request::new("GET", &path, port)).await;
+    assert_eq!(res.status, 403);
+    // A forged cookie does not count as a session.
+    let res = send(
+        port,
+        Request::new("GET", &path, port).header("Cookie", "acm_session=deadbeef"),
+    )
+    .await;
+    assert_eq!(res.status, 403);
+}
+
+#[tokio::test]
+async fn head_does_not_consume_the_code() {
+    let srv = start(LONG).await;
+    let port = srv.port;
+    let path = format!("/?code={}", srv.initial_code);
+    let res = send(port, Request::new("HEAD", &path, port)).await;
+    assert_ne!(res.status, 303);
+    assert!(res.header("set-cookie").is_none());
+    // The code is still good for the real GET.
+    let res = send(port, Request::new("GET", &path, port)).await;
+    assert_eq!(res.status, 303);
+    assert!(res.header("set-cookie").is_some());
+}
+
+#[tokio::test]
+async fn huge_idle_timeout_does_not_panic() {
+    let srv = start(Duration::MAX).await;
+    let port = srv.port;
+    let cookie = login(port, &srv.initial_code).await;
+    for _ in 0..2 {
+        let res = send(
+            port,
+            Request::new("GET", "/api/health", port).header("Cookie", cookie.clone()),
+        )
+        .await;
+        assert_eq!(res.status, 200);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!*srv.state.subscribe_shutdown().borrow());
+    srv.shutdown();
+    tokio::time::timeout(TIMEOUT, srv.wait())
+        .await
+        .expect("stops")
+        .unwrap();
+}
+
+#[tokio::test]
 async fn code_exchange_sets_cookie_once() {
     let srv = start(LONG).await;
     let port = srv.port;
@@ -201,7 +271,13 @@ async fn health_and_assets_with_cookie() {
     assert_eq!(res.status, 200);
     let body = json(&res);
     assert!(body["assets"].as_array().unwrap().is_empty());
-    assert!(body["harnesses"].as_array().unwrap().is_empty());
+    let harnesses = body["harnesses"].as_array().unwrap();
+    let ids: Vec<&str> = harnesses
+        .iter()
+        .map(|h| h["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["claude", "copilot", "opencode", "codex", "strata"]);
+    assert!(harnesses.iter().all(|h| h["detected"] == false));
 
     let res = send(
         port,

@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod instance;
 pub mod logging;
+pub mod notify;
 pub mod rawhttp;
 pub mod server;
 
@@ -14,6 +15,9 @@ use tokio::net::TcpListener;
 
 /// Idle time after which the server stops by itself.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Largest accepted `--idle-timeout-secs` (7 days).
+pub const MAX_IDLE_TIMEOUT_SECS: u64 = 7 * 24 * 60 * 60;
 
 /// How long a second launch waits for the running instance to answer.
 const RELAUNCH_WAIT: Duration = Duration::from_secs(5);
@@ -66,6 +70,11 @@ where
                 if secs == 0 {
                     return Err("--idle-timeout-secs は 1 以上にしてください".into());
                 }
+                if secs > MAX_IDLE_TIMEOUT_SECS {
+                    return Err(format!(
+                        "--idle-timeout-secs は {MAX_IDLE_TIMEOUT_SECS}(7 日)以下にしてください"
+                    ));
+                }
                 out.idle_timeout_secs = Some(secs);
             }
             other => return Err(format!("不明な引数です: {other}\n{USAGE}")),
@@ -102,13 +111,26 @@ pub fn launch_url(port: u16, code: &str) -> String {
     format!("http://127.0.0.1:{port}/?code={code}")
 }
 
-/// Opens the browser at `url`, or prints it to stderr with `--no-browser`
-/// (or when the browser cannot be started).
-fn open_ui(url: &str, open_browser: bool) {
+/// Opens the browser at `url`, or prints it to stderr with `--no-browser`.
+/// When the browser cannot be started the URL is printed and, in release builds
+/// (no console), shown in a message box; `wait` blocks until it is closed (the
+/// caller is about to exit), otherwise the box runs on its own thread.
+fn open_ui(url: &str, open_browser: bool, wait: bool) {
     if open_browser {
         match open::that_detached(url) {
             Ok(()) => return,
-            Err(e) => log::error!("ブラウザを開けませんでした: {e}"),
+            Err(e) => {
+                log::error!("ブラウザを開けませんでした: {e}");
+                if notify::ENABLED {
+                    // The URL carries a one-time code: show it, never log it.
+                    let text = notify::browser_failed_text(url);
+                    if wait {
+                        notify::message_box("acm", &text, false);
+                    } else {
+                        std::thread::spawn(move || notify::message_box("acm", &text, false));
+                    }
+                }
+            }
         }
     }
     // The URL carries a one-time code: print it, never log it.
@@ -117,18 +139,27 @@ fn open_ui(url: &str, open_browser: bool) {
 
 /// Full launch: reuse a running instance, or become the server.
 pub async fn run(config: Config) -> Result<(), Error> {
-    let Some(lock) = instance::try_acquire(&config.paths)? else {
-        let (port, code) = instance::ask_running_instance(&config.paths, RELAUNCH_WAIT)
-            .await
-            .map_err(|e| format!("起動中の acm に接続できませんでした: {e}"))?;
-        log::info!("起動中の acm(ポート {port})の画面を開き直します");
-        open_ui(&launch_url(port, &code), config.open_browser);
-        return Ok(());
+    let lock = match instance::acquire_or_ask(&config.paths, RELAUNCH_WAIT)
+        .await
+        .map_err(|e| format!("起動中の acm に接続できませんでした: {e}"))?
+    {
+        instance::Launch::Serve(lock) => lock,
+        instance::Launch::Running { port, code } => {
+            log::info!("起動中の acm(ポート {port})の画面を開き直します");
+            open_ui(&launch_url(port, &code), config.open_browser, true);
+            return Ok(());
+        }
     };
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let secret = auth::random_token()?;
-    let server = server::start(listener, secret.clone(), config.idle_timeout).await?;
+    let server = server::start(
+        listener,
+        secret.clone(),
+        config.idle_timeout,
+        config.paths.clone(),
+    )
+    .await?;
     let pid = std::process::id();
     lock.write_info(&instance::ServerInfo {
         pid,
@@ -143,6 +174,7 @@ pub async fn run(config: Config) -> Result<(), Error> {
     open_ui(
         &launch_url(server.port, &server.initial_code),
         config.open_browser,
+        false,
     );
 
     let state = server.state.clone();
@@ -215,6 +247,9 @@ mod tests {
         assert!(parse_args(["--port"]).is_err());
         assert!(parse_args(["--port", "x"]).is_err());
         assert!(parse_args(["--idle-timeout-secs", "0"]).is_err());
+        assert!(parse_args(["--idle-timeout-secs", "604800"]).is_ok());
+        assert!(parse_args(["--idle-timeout-secs", "604801"]).is_err());
+        assert!(parse_args(["--idle-timeout-secs", "18446744073709551615"]).is_err());
         assert!(parse_args(["--bogus"]).is_err());
     }
 

@@ -1,0 +1,719 @@
+{
+  "assets": [
+    {
+      "id": "3e28441c8ac58ab4",
+      "kind": "skill",
+      "name": "bad-yaml",
+      "description": "Use when: things",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        },
+        {
+          "harness": "copilot",
+          "via": "shared"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/skills/bad-yaml",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md",
+      "warnings": [
+        "SKILL.md の frontmatter を解釈できませんでした(YAML の形式が正しくありません)"
+      ]
+    },
+    {
+      "id": "fc75a1acc1d6750a",
+      "kind": "skill",
+      "name": "claude-off",
+      "description": "Turned off in Claude only",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        },
+        {
+          "harness": "copilot",
+          "via": "shared"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/skills/claude-off",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md",
+      "warnings": [
+        "Claude Code では無効になっています"
+      ]
+    },
+    {
+      "id": "279d3f48b10dec28",
+      "kind": "skill",
+      "name": "cop-only",
+      "description": "Copilot's own skill",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.copilot/skills/cop-only",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "a90e5781b63e9764",
+      "kind": "skill",
+      "name": "linked-skill",
+      "description": "Shared skill reached through junctions",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "link"
+        },
+        {
+          "harness": "copilot",
+          "via": "link"
+        },
+        {
+          "harness": "opencode",
+          "via": "shared"
+        },
+        {
+          "harness": "codex",
+          "via": "shared"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "github",
+        "label": "owner/repo"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-02-03T04:05:06.000Z",
+      "path": "~/.agents/skills/linked-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "51fce48998256285",
+      "kind": "skill",
+      "name": "no-frontmatter",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        },
+        {
+          "harness": "copilot",
+          "via": "shared"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/skills/no-frontmatter",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md",
+      "warnings": [
+        "SKILL.md に frontmatter がありません"
+      ]
+    },
+    {
+      "id": "73025fed4b6975f2",
+      "kind": "skill",
+      "name": "off-skill",
+      "description": "Turned off in Claude and Copilot",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        },
+        {
+          "harness": "copilot",
+          "via": "shared"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/skills/off-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "b27da93d0f489c2a",
+      "kind": "skill",
+      "name": "plugin-skill",
+      "description": "Skill shipped in the demo plugin",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "plugin"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "demo"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/plugins/cache/market/demo/1.0.0/skills/plugin-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "d16ba36446ed1d51",
+      "kind": "skill",
+      "name": "real-skill",
+      "description": "A real folder in Claude's skills",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        },
+        {
+          "harness": "copilot",
+          "via": "shared"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/skills/real-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "2820bd33682d864f",
+      "kind": "skill",
+      "name": "shared-only",
+      "description": "Only in the shared folder",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared"
+        },
+        {
+          "harness": "opencode",
+          "via": "shared"
+        },
+        {
+          "harness": "codex",
+          "via": "shared"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.agents/skills/shared-only",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "890f7643bf553394",
+      "kind": "mcp",
+      "name": "cop-srv",
+      "description": "",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.copilot/mcp-config.json",
+      "mcp": {
+        "transport": "stdio",
+        "command": "python",
+        "argCount": 1,
+        "envKeys": [
+          "TOKEN"
+        ],
+        "configFile": "~/.copilot/mcp-config.json"
+      }
+    },
+    {
+      "id": "531aff4ca3e5b5e3",
+      "kind": "mcp",
+      "name": "local-http",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        }
+      ],
+      "scope": "local",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.claude.json",
+      "project": "~/proj",
+      "mcp": {
+        "transport": "http",
+        "url": "https://mcp.example.com/x?…#…",
+        "headerKeys": [
+          "Authorization"
+        ],
+        "configFile": "~/.claude.json"
+      }
+    },
+    {
+      "id": "4b589cfc8b569039",
+      "kind": "mcp",
+      "name": "local-off",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        }
+      ],
+      "scope": "local",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.claude.json",
+      "project": "~/proj",
+      "mcp": {
+        "transport": "stdio",
+        "command": "npx",
+        "argCount": 2,
+        "configFile": "~/.claude.json"
+      }
+    },
+    {
+      "id": "23326e585fe9c4ed",
+      "kind": "mcp",
+      "name": "pending",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        }
+      ],
+      "scope": "project",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": null,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/proj/.mcp.json",
+      "project": "~/proj",
+      "mcp": {
+        "transport": "stdio",
+        "command": "uvx",
+        "argCount": 1,
+        "configFile": "~/proj/.mcp.json"
+      }
+    },
+    {
+      "id": "3dde3d2d8aabcd91",
+      "kind": "mcp",
+      "name": "proj-sse",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        }
+      ],
+      "scope": "project",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/proj/.mcp.json",
+      "project": "~/proj",
+      "mcp": {
+        "transport": "sse",
+        "url": "http://localhost:1234/sse?…",
+        "configFile": "~/proj/.mcp.json"
+      }
+    },
+    {
+      "id": "239e92296a13f1aa",
+      "kind": "mcp",
+      "name": "rejected",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        }
+      ],
+      "scope": "project",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/proj/.mcp.json",
+      "project": "~/proj",
+      "mcp": {
+        "transport": "stdio",
+        "command": "npx",
+        "argCount": 2,
+        "configFile": "~/proj/.mcp.json"
+      }
+    },
+    {
+      "id": "1c7efed2b1d87e3c",
+      "kind": "mcp",
+      "name": "settings-approved",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        }
+      ],
+      "scope": "project",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/proj/.mcp.json",
+      "project": "~/proj",
+      "mcp": {
+        "transport": "stdio",
+        "command": "node",
+        "argCount": 0,
+        "configFile": "~/proj/.mcp.json"
+      }
+    },
+    {
+      "id": "f6ec23d2b7d17fcc",
+      "kind": "mcp",
+      "name": "user-srv",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.claude.json",
+      "mcp": {
+        "transport": "stdio",
+        "command": "srv.exe",
+        "argCount": 2,
+        "envKeys": [
+          "API_KEY",
+          "OTHER"
+        ],
+        "configFile": "~/.claude.json"
+      }
+    },
+    {
+      "id": "8d26fe8f7ad19510",
+      "kind": "mcp",
+      "name": "vs-http",
+      "description": "",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/AppData/Roaming/Code/User/mcp.json",
+      "mcp": {
+        "transport": "http",
+        "url": "https://api.example.com/mcp?…",
+        "headerKeys": [
+          "X-Key"
+        ],
+        "configFile": "~/AppData/Roaming/Code/User/mcp.json"
+      }
+    },
+    {
+      "id": "95d22f3724e9c9a5",
+      "kind": "agent",
+      "name": "cop-agent",
+      "description": "Copilot agent",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.copilot/agents/cop-agent.agent.md",
+      "contentFile": "cop-agent.agent.md"
+    },
+    {
+      "id": "893b5e1d043cc9cb",
+      "kind": "agent",
+      "name": "helper",
+      "description": "Helps with things",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/agents/helper.md",
+      "contentFile": "helper.md"
+    },
+    {
+      "id": "82e6347460aeb5a3",
+      "kind": "command",
+      "name": "nested",
+      "description": "Nested: command",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/commands/sub/nested.md",
+      "contentFile": "nested.md"
+    },
+    {
+      "id": "8774404f0812433b",
+      "kind": "command",
+      "name": "top",
+      "description": "Top-level command",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/commands/top.md",
+      "contentFile": "top.md"
+    },
+    {
+      "id": "cd839ee7872a78a7",
+      "kind": "plugin",
+      "name": "cplug",
+      "description": "Copilot plugin",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "cmarket"
+      },
+      "enabled": false,
+      "update": "unchecked",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.copilot/installed-plugins/cmarket/cplug"
+    },
+    {
+      "id": "b31c23c75115cc85",
+      "kind": "plugin",
+      "name": "demo",
+      "description": "Demo plugin from its manifest",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "market"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-01-02T03:04:05.000Z",
+      "path": "~/.claude/plugins/cache/market/demo/1.0.0"
+    },
+    {
+      "id": "073227937dc9947d",
+      "kind": "plugin",
+      "name": "dplug",
+      "description": "Directly installed plugin",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": null,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.copilot/installed-plugins/_direct/dplug"
+    },
+    {
+      "id": "6577f0f31cb6b80c",
+      "kind": "plugin",
+      "name": "nodesc",
+      "description": "Described by the marketplace",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "market"
+      },
+      "enabled": null,
+      "update": "unchecked",
+      "updatedAt": "2026-01-06T00:00:00.000Z",
+      "path": "~/.claude/plugins/cache/market/nodesc/2.0.0"
+    }
+  ],
+  "harnesses": [
+    {
+      "id": "claude",
+      "name": "Claude Code",
+      "detected": true,
+      "errors": [
+        "~/.claude/skills/broken-link のリンク先が見つかりません"
+      ]
+    },
+    {
+      "id": "copilot",
+      "name": "Copilot",
+      "detected": true
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "detected": true
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "detected": true
+    },
+    {
+      "id": "strata",
+      "name": "Strata",
+      "detected": false
+    }
+  ]
+}

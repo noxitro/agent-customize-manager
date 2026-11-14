@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{Path as UrlPath, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
@@ -24,6 +24,11 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+
+use acm_core::model::AssetsResponse;
+use acm_core::paths::Paths;
+use acm_core::safefs::ReadError;
+use acm_core::scan::{self, util::is_asset_id};
 
 use crate::auth::{Auth, RandomError, ct_eq};
 
@@ -43,9 +48,15 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg_attr(not(acm_ui_built), folder = "$OUT_DIR/ui-placeholder")]
 struct Ui;
 
+/// How long a scan result may be reused to resolve a content request.
+const SCAN_REUSE: Duration = Duration::from_secs(10 * 60);
+
 /// Shared server state.
 pub struct AppState {
     port: u16,
+    paths: Paths,
+    /// Last scan result, used to resolve `GET /api/assets/{id}/content`.
+    last_scan: Mutex<Option<(Instant, Arc<AssetsResponse>)>>,
     relaunch_secret: String,
     auth: Mutex<Auth>,
     last_activity: Mutex<Instant>,
@@ -82,6 +93,28 @@ impl AppState {
         self.auth().issue_code()
     }
 
+    /// Runs a fresh scan (off the async thread) and remembers it.
+    async fn scan(self: &Arc<Self>) -> Result<Arc<AssetsResponse>, tokio::task::JoinError> {
+        let paths = self.paths.clone();
+        let started = Instant::now();
+        let result = Arc::new(tokio::task::spawn_blocking(move || scan::scan(&paths)).await?);
+        log::info!(
+            "資産を走査しました({} 件、{} ms)",
+            result.assets.len(),
+            started.elapsed().as_millis()
+        );
+        *self.last_scan.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((Instant::now(), result.clone()));
+        Ok(result)
+    }
+
+    /// The remembered scan if it is recent enough.
+    fn recent_scan(&self) -> Option<Arc<AssetsResponse>> {
+        let guard = self.last_scan.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, scan) = guard.as_ref()?;
+        (at.elapsed() < SCAN_REUSE).then(|| scan.clone())
+    }
+
     fn has_session(&self, headers: &HeaderMap) -> bool {
         let auth = self.auth();
         session_cookies(headers).any(|t| auth.is_session(t))
@@ -112,11 +145,13 @@ impl RunningServer {
     }
 }
 
-/// Starts serving on `listener` (which must be bound to 127.0.0.1).
+/// Starts serving on `listener` (which must be bound to 127.0.0.1). `paths`
+/// is the home the asset scan reads.
 pub async fn start(
     listener: TcpListener,
     relaunch_secret: String,
     idle_timeout: Duration,
+    paths: Paths,
 ) -> std::io::Result<RunningServer> {
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() {
@@ -126,6 +161,8 @@ pub async fn start(
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let state = Arc::new(AppState {
         port,
+        paths,
+        last_scan: Mutex::new(None),
         relaunch_secret,
         auth: Mutex::new(Auth::default()),
         last_activity: Mutex::new(Instant::now()),
@@ -154,10 +191,18 @@ pub async fn start(
 async fn idle_watch(state: Arc<AppState>, idle: Duration) {
     let mut rx = state.shutdown_tx.subscribe();
     loop {
-        let deadline = state.last_activity() + idle;
+        // A huge `idle` cannot be represented as an Instant: then never stop.
+        let Some(deadline) = state.last_activity().checked_add(idle) else {
+            let _ = rx.wait_for(|stop| *stop).await;
+            return;
+        };
         tokio::select! {
             _ = tokio::time::sleep_until(deadline.into()) => {
-                if state.last_activity() + idle <= Instant::now() {
+                let expired = state
+                    .last_activity()
+                    .checked_add(idle)
+                    .is_some_and(|d| d <= Instant::now());
+                if expired {
                     log::info!("{} 秒間操作が無かったため停止します", idle.as_secs());
                     state.request_shutdown();
                     return;
@@ -175,6 +220,7 @@ fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/assets", get(assets))
+        .route("/api/assets/{id}/content", get(asset_content))
         .route("/api/shutdown", post(shutdown))
         .route(LAUNCH_CODE_PATH, post(launch_code))
         .route("/api", any(api_not_found))
@@ -314,9 +360,69 @@ async fn health() -> Json<serde_json::Value> {
     Json(json!({ "ok": true, "version": VERSION }))
 }
 
-async fn assets() -> Json<serde_json::Value> {
-    // P2 fills this. Shape: assets = [], harnesses = [{id, name, detected}].
-    Json(json!({ "assets": [], "harnesses": [] }))
+/// Every request scans afresh (a full scan takes a few milliseconds), so
+/// `?refresh=1` needs no special handling.
+async fn assets(State(state): State<Arc<AppState>>) -> Response {
+    match state.scan().await {
+        Ok(result) => Json(&*result).into_response(),
+        Err(e) => {
+            log::error!("資産の走査が異常終了しました: {e}");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "資産を読み取れませんでした",
+            )
+        }
+    }
+}
+
+fn content_not_found() -> Response {
+    json_error(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "この資産には表示できる中身がありません",
+    )
+}
+
+/// `GET /api/assets/{id}/content`: the file is looked up from a scan result by
+/// id; the client never supplies a path.
+async fn asset_content(
+    State(state): State<Arc<AppState>>,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    if !is_asset_id(&id) {
+        return content_not_found();
+    }
+    let find = |scan: &AssetsResponse| scan.assets.iter().find(|a| a.id == id).cloned();
+    let mut asset = state.recent_scan().and_then(|s| find(&s));
+    if asset.is_none() {
+        asset = match state.scan().await {
+            Ok(s) => find(&s),
+            Err(e) => {
+                log::error!("資産の走査が異常終了しました: {e}");
+                None
+            }
+        };
+    }
+    let Some(asset) = asset else {
+        return content_not_found();
+    };
+    let paths = state.paths.clone();
+    let read = tokio::task::spawn_blocking(move || acm_core::content::read(&paths, &asset)).await;
+    match read {
+        Ok(Ok(Some(content))) => Json(content).into_response(),
+        Ok(Ok(None)) | Ok(Err(ReadError::NotFound)) => content_not_found(),
+        Ok(Err(ReadError::Denied)) => json_error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "このファイルは読みません(認証情報の可能性があるため)",
+        ),
+        Ok(Err(_)) | Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "ファイルを読めませんでした",
+        ),
+    }
 }
 
 async fn shutdown(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -438,7 +544,10 @@ async fn static_handler(State(state): State<Arc<AppState>>, req: Request) -> Res
         }
     }
 
-    if let Some(code) = code_param(req.uri().query()) {
+    // Only GET redeems a code: a HEAD (link preview, prefetch) must not use it up.
+    if req.method() == Method::GET
+        && let Some(code) = code_param(req.uri().query())
+    {
         let session = {
             let mut auth = state.auth();
             if auth.redeem_code(code) {
@@ -469,6 +578,16 @@ async fn static_handler(State(state): State<Arc<AppState>>, req: Request) -> Res
                     "セッションを開始できませんでした",
                     "acm.exe をもう一度起動してください。",
                 )
+            }
+            None if state.has_session(req.headers()) => {
+                // A reloaded or reused launch URL in a browser that is already
+                // signed in: just show the page.
+                state.touch();
+                (
+                    StatusCode::SEE_OTHER,
+                    [(header::LOCATION, "/"), (header::CACHE_CONTROL, "no-store")],
+                )
+                    .into_response()
             }
             None => {
                 log::warn!("無効または使用済みの起動コードを受け取りました");

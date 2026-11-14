@@ -10,7 +10,15 @@ publish.workspace = true
 name = "acm_core"
 
 [dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
 thiserror = "2.0.21"
+yaml-rust2 = { version = "0.13.0", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+junction = "2.1.0"

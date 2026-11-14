@@ -8,6 +8,14 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("acm: {e}");
+            // Release builds have no console: show the failure to the user.
+            if acm_app::notify::ENABLED {
+                acm_app::notify::message_box(
+                    "acm",
+                    &acm_app::notify::start_failed_text(&e.to_string()),
+                    true,
+                );
+            }
             ExitCode::FAILURE
         }
     }

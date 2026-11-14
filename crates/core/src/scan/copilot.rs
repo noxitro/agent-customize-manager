@@ -1,0 +1,165 @@
+//! Copilot (CLI / app): settings, MCP servers (`~/.copilot/mcp-config.json`,
+//! VS Code's `%APPDATA%/Code/User/mcp.json`) and plugins
+//! (`~/.copilot/installed-plugins/<marketplace>/<plugin>/`, `_direct/<plugin>/`).
+//!
+//! `~/.copilot/config.json` holds authentication state and is never read; the
+//! enabled state of plugins comes from `settings.json#enabledPlugins` only.
+
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::{Ctx, util};
+use crate::model::{HarnessId, Scope};
+
+const H: HarnessId = HarnessId::Copilot;
+
+/// Folder of plugins installed without a marketplace.
+const DIRECT: &str = "_direct";
+
+#[derive(Deserialize)]
+struct Settings {
+    #[serde(rename = "enabledPlugins")]
+    enabled_plugins: Option<Value>,
+    #[serde(rename = "disabledSkills")]
+    disabled_skills: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct McpConfig {
+    #[serde(rename = "mcpServers")]
+    mcp_servers: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct VsCodeMcp {
+    servers: Option<Value>,
+}
+
+impl Ctx<'_> {
+    /// Sorted, non-hidden sub-directories of `dir`. Missing → empty; any other
+    /// failure is reported.
+    fn subdirs(&mut self, dir: &Path) -> Vec<(String, std::path::PathBuf)> {
+        let rd = match std::fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(_) => {
+                let msg = format!("{} を読めませんでした", self.display.path(dir));
+                self.error(H, msg);
+                return Vec::new();
+            }
+        };
+        let mut out = Vec::new();
+        for e in rd.filter_map(Result::ok) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let p = e.path();
+            if name.starts_with('.') {
+                continue;
+            }
+            if p.is_dir() {
+                out.push((name, p));
+            } else if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+                let msg = format!("{} のリンク先が見つかりません", self.display.path(&p));
+                self.error(H, msg);
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+impl Ctx<'_> {
+    pub(super) fn load_copilot_settings(&mut self) {
+        let path = self.paths.copilot_settings();
+        let Some(s) = self.read_json::<Settings>(H, &path, false) else {
+            return;
+        };
+        if let Some(list) = s.disabled_skills.as_ref().and_then(Value::as_array) {
+            self.copilot_disabled_skills = list
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+        }
+        if let Some(map) = s.enabled_plugins.as_ref().and_then(Value::as_object) {
+            self.copilot_enabled_plugins = map
+                .iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_bool()?)))
+                .collect();
+        }
+    }
+
+    pub(super) fn scan_copilot_mcp(&mut self) {
+        let path = self.paths.copilot_mcp_config();
+        if let Some(cfg) = self.read_json::<McpConfig>(H, &path, false) {
+            self.push_mcp_map(
+                H,
+                cfg.mcp_servers.as_ref(),
+                "mcpServers",
+                Scope::User,
+                None,
+                &path,
+                &|_| Some(true),
+            );
+        }
+    }
+
+    /// VS Code's user `mcp.json` (JSONC, `servers`), read for Copilot.
+    pub(super) fn scan_vscode_mcp(&mut self) {
+        let path = self.paths.vscode_mcp();
+        if let Some(cfg) = self.read_json::<VsCodeMcp>(H, &path, true) {
+            self.push_mcp_map(
+                H,
+                cfg.servers.as_ref(),
+                "servers",
+                Scope::User,
+                None,
+                &path,
+                &|_| Some(true),
+            );
+        }
+    }
+
+    pub(super) fn scan_copilot_plugins(&mut self) {
+        let root = self.paths.copilot_installed_plugins();
+        for (market, market_dir) in self.subdirs(&root) {
+            for (dir_name, dir) in self.subdirs(&market_dir) {
+                let (manifest, warnings) = self.manifest_description(&[
+                    dir.join("plugin.json"),
+                    dir.join(".github").join("plugin").join("plugin.json"),
+                    dir.join(".claude-plugin").join("plugin.json"),
+                ]);
+                let (description, name, updated_at) = match manifest {
+                    Some((d, n, file)) => {
+                        (d, n.unwrap_or_else(|| dir_name.clone()), util::mtime(&file))
+                    }
+                    None => (String::new(), dir_name.clone(), util::mtime(&dir)),
+                };
+                let direct = market == DIRECT;
+                let key = if direct {
+                    name.clone()
+                } else {
+                    format!("{name}@{market}")
+                };
+                // Absent from settings.json: the state lives in config.json,
+                // which acm does not read.
+                let enabled = self.copilot_enabled_plugins.get(&key).copied();
+                let at = self.push_plugin(
+                    H,
+                    &name,
+                    &key,
+                    (!direct).then_some(market.as_str()),
+                    description,
+                    Scope::User,
+                    None,
+                    &dir,
+                    enabled,
+                    updated_at,
+                );
+                self.assets[at].warnings.extend(warnings);
+                self.scan_plugin_contents(H, &dir, &name, enabled, Scope::User, ".agent.md", false);
+            }
+        }
+    }
+}

@@ -207,26 +207,33 @@ fn launch_from_target(
 }
 
 /// Joins a shim-relative path (`\` or `/` separated) onto `base`.
-/// Returns `None` for empty paths or parts that are not plain names.
+/// Returns `None` for empty paths, parts that are not plain names, and paths
+/// whose `..` would leave `base`: the target must stay inside the shim's folder.
+/// `..` is resolved here (lexically) instead of being passed on to the OS.
 fn join_relative(base: &Path, relative: &str) -> Option<PathBuf> {
-    let mut out = base.to_path_buf();
-    let mut any = false;
+    let mut parts: Vec<&str> = Vec::new();
     for part in relative.split(['\\', '/']) {
         match part {
             "" | "." => {}
-            ".." => out.push(".."),
+            ".." => {
+                parts.pop()?;
+            }
             p => {
                 let mut comps = Path::new(p).components();
                 match (comps.next(), comps.next()) {
                     (Some(Component::Normal(_)), None) => {}
                     _ => return None,
                 }
-                out.push(p);
-                any = true;
+                parts.push(p);
             }
         }
     }
-    any.then_some(out)
+    if parts.is_empty() {
+        return None;
+    }
+    let mut out = base.to_path_buf();
+    out.extend(parts);
+    Some(out)
 }
 
 /// Characters that would mean further expansion inside a target path.
@@ -689,6 +696,52 @@ mod tests {
                 Err(e) => println!("{name}: {e}"),
             }
         }
+    }
+
+    #[test]
+    fn join_relative_stays_inside_the_shim_folder() {
+        let base = Path::new("base");
+        assert!(join_relative(base, r"..\x.js").is_none());
+        assert!(join_relative(base, "../../x.exe").is_none());
+        assert!(join_relative(base, r"a\..\..\x.js").is_none());
+        assert!(join_relative(base, r"a\..").is_none());
+        assert_eq!(
+            join_relative(base, r"a\..\b\.\c.js").unwrap(),
+            base.join("b").join("c.js")
+        );
+    }
+
+    #[test]
+    fn shim_pointing_outside_its_folder_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let npm = tmp.path().join("npm");
+        fs::create_dir_all(&npm).unwrap();
+        // The target exists, but outside the shim's folder.
+        touch(&tmp.path().join("evil").join("cli.js"));
+        touch(&npm.join("node.exe"));
+        fs::write(npm.join("claude.cmd"), modern_cmd(r"..\evil\cli.js")).unwrap();
+        assert!(matches!(
+            resolve_in("claude", &env_for(&[&npm])),
+            Err(ResolveError::Unsupported { .. })
+        ));
+        fs::remove_file(npm.join("claude.cmd")).unwrap();
+        fs::write(npm.join("claude.ps1"), modern_ps1("../evil/cli.js")).unwrap();
+        assert!(matches!(
+            resolve_in("claude", &env_for(&[&npm])),
+            Err(ResolveError::Unsupported { .. })
+        ));
+        // A native-exe shim escaping its folder is rejected the same way.
+        fs::remove_file(npm.join("claude.ps1")).unwrap();
+        touch(&tmp.path().join("evil").join("tool.exe"));
+        fs::write(
+            npm.join("gh.cmd"),
+            "@\"%dp0%\\..\\evil\\tool.exe\"   %*\r\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            resolve_in("gh", &env_for(&[&npm])),
+            Err(ResolveError::Unsupported { .. })
+        ));
     }
 
     #[test]

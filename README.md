@@ -2,7 +2,7 @@
 
 複数のコーディングエージェント(Claude Code・GitHub Copilot・OpenCode・Codex・Strata)に入れた skills / MCP サーバー / agents / commands / plugins を、1 つのブラウザ画面で一覧・確認するための Windows 向けツールです。どのハーネスがどの資産を読んでいるかを 1 行で見られます。
 
-> いまは開発の初期段階です。画面と起動の仕組みはできていますが、実際の資産の読み取り・有効/無効・更新・マーケットプレイスの閲覧は、これから順に追加します(計画は `docs/PLAN.md`)。
+> いまは開発の初期段階です。Claude Code・Copilot・共有フォルダー(`~/.agents/skills`)の資産は一覧で読み取れます(読み取りだけで、何も書き換えません)。OpenCode・Codex・Strata は「入っているかどうか」の検出だけです。有効/無効・更新・マーケットプレイスの閲覧は、これから順に追加します(計画は `docs/PLAN.md`)。
 
 ## 使い方
 
@@ -30,7 +30,9 @@
 | デバッグ起動(ブラウザを開かず URL を表示) | `cargo run -p acm-app --bin acm -- --no-browser` |
 
 - 開発サーバーでは `?mode=empty` と `?mode=error` で空と失敗の表示、`?theme=dark` / `?theme=light` で配色を確かめられます。
-- 設定や状態の置き場所は `~/.acm/` です。環境変数 `ACM_HOME` でホームの場所を差し替えられます(テストで使います)。
+- 設定や状態の置き場所は `~/.acm/` です。環境変数 `ACM_HOME` でホームの場所を差し替えられます(テストで使います)。`ACM_HOME` を指定したときは、VS Code の設定(`%APPDATA%`)と Strata の置き場所(`$DSH_HOME`)も `ACM_HOME` の下(`AppData/Roaming`・`.dsh`)を見ます。
+- 走査の結果を手元で確かめるには `cargo run --release -p acm-core --example scan_summary` を実行します(件数・所要時間・各資産の 1 行要約を表示します。MCP は伏せ字の要約だけ)。
+- 認証情報のファイル(`~/.claude/.credentials.json`・`~/.codex/auth.json`・`$DSH_HOME/.credentials.yaml`・`~/.copilot/config.json`・`.env`)の中身は読みません(リンクや別名で指されていないかを確かめるため、ファイルの属性だけは参照します)。
 
 ## 構成
 
