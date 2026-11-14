@@ -44,14 +44,16 @@ skills / agents / MCP を、1 つのブラウザ画面で一覧・有効/無効�
 |---|---|---|---|---|
 | Claude Code | `~/.claude/skills` | `~/.claude/agents`, `commands` | `~/.claude.json#mcpServers`、`#projects[*].mcpServers`(読み取り) | `~/.claude/plugins/installed_plugins.json`, `known_marketplaces.json` |
 | Copilot CLI/アプリ | `~/.copilot/skills` に加え `~/.claude/skills` と `~/.agents/skills` も読む | `~/.copilot/agents` | `~/.copilot/mcp-config.json#mcpServers`(VS Code は `%APPDATA%/Code/User/mcp.json#servers`) | `~/.copilot/installed-plugins` |
-| OpenCode | `~/.agents/skills` | `~/.config/opencode/agent(s)/`, `command(s)/` | `opencode.jsonc#mcp`(キーが無い場合あり) | `plugin/` |
-| Codex | `~/.codex/skills`, `~/.agents/skills` | `~/.codex/agents/*.toml` | `~/.codex/config.toml [mcp_servers.*]` | `config.toml` の `[plugins."名前@marketplace"]` と `[marketplaces.*]` |
-| Strata (dsh) | `$DSH_HOME/skills`, `~/.agents/skills` | — | Strata の Settings → Tools の独自サーバー(`~/.strata` の設定ファイル。いまは未作成なので「未検出」と表示する) | — |
+| OpenCode | `~/.config/opencode/skill(s)/**`、`~/.claude/skills/**`、`~/.agents/skills/**` | `~/.config/opencode/agent(s)/**`, `mode(s)/`, `command(s)/**` | `opencode.json` / `opencode.jsonc` の `mcp`(V1)と `mcp.servers`(V2)。キーが無い場合あり | `plugin(s)/*.{ts,js}` と設定の `plugin` |
+| Codex | `~/.codex/skills/**`(非推奨だが読む), `~/.agents/skills/**` | `~/.codex/agents/*.toml`、`~/.codex/prompts/*.md`(command) | `~/.codex/config.toml [mcp_servers.*]` | `config.toml` の `[plugins."名前@marketplace"]` と `~/.codex/plugins/cache/` |
+| Strata (dsh) | `$DSH_HOME/skills`, `~/.agents/skills`、アプリの `~/.strata/data/skills` と `data/agent/home/skills` | — | `~/.strata/data/state.json#agentTools.custom[]`(Settings → Tools の独自サーバー) | — |
+
+(P2b で更新。根拠は「P2b で確かめた置き場所」。`**` は入れ子のフォルダーも探すという意味。)
 
 パス表は 1 ファイル(`crates/core/src/paths.rs`)に集約する。各アダプタの最初のタスクで公式文書か実物と突き合わせる
 (特に Codex の agents、OpenCode の skill 探索場所、Strata の設定ファイル)。ファイルやキーが無いのは正常として扱う。
 
-**絶対に中身を読まないもの**: `~/.claude/.credentials.json`、`~/.codex/auth.json`、`$DSH_HOME/.credentials.yaml`、`.env`、`~/.copilot/config.json`。hard link や別名(UNC など)で抜けられないよう、属性だけのハンドルでファイル番号を取って照合する(中身は読まない)。
+**絶対に中身を読まないもの**: `~/.claude/.credentials.json`、`~/.codex/auth.json`(`$CODEX_HOME` 側も)、`$DSH_HOME/.credentials.yaml`(`~/.dsh` 側と、Strata アプリが使う `~/.strata/data/agent/home/.credentials.yaml` も)、`~/.local/share/opencode/auth.json`、`.env`、`~/.copilot/config.json`。hard link や別名(UNC など)で抜けられないよう、属性だけのハンドルでファイル番号を取って照合する(中身は読まない)。
 
 **伏せ字**: MCP の `env`・`headers` の値、`args` の各要素、URL のクエリは、UI・API 応答・ログのすべてで既定では伏せる(キー名と引数の個数だけ出す)。
 
@@ -132,11 +134,17 @@ P0 と P1 は互いに依存しないので並行して進める。
 
 ## P2a の審査から持ち越す項目
 
-- MCP の `command` で、空白入りのドライブパスを連結したが実在しなかったとき、いまは先頭のトークン(例: `Program`)を出している。誤解を招くので、コマンド名なし(`None`)にする。
-- 実在の確認は走査ごと・MCP 1 件ごとに行う。切断中のネットワークドライブを指す設定では待たされるおそれがある(推測、未実測)。ネットワークドライブは確かめないようにするか、結果をキャッシュする。
+- ~~MCP の `command` で、空白入りのドライブパスを連結したが実在しなかったとき、いまは先頭のトークン(例: `Program`)を出している。誤解を招くので、コマンド名なし(`None`)にする。~~ P2b で対応(連結した候補が実在しなければ `None`)。
+- ~~実在の確認は走査ごと・MCP 1 件ごとに行う。切断中のネットワークドライブを指す設定では待たされるおそれがある(推測、未実測)。ネットワークドライブは確かめないようにするか、結果をキャッシュする。~~ P2b で対応。ドライブの種類を `GetDriveTypeW` で調べ、固定ディスクと RAM ディスクだけを確かめる(ネットワーク・リムーバブル・光学・不明・UNC は確かめずに「実在しない」扱い)。ドライブの種類と各パスの結果は 1 回の走査の中でキャッシュする。リムーバブルを外したのは、空のカードリーダーで「ディスクがありません」の確認が出たり待たされたりしうるため(推測)。
 - 資産の有効・無効はハーネスごとに違いうる(例: Copilot だけ `disabledSkills` で無効)。いまは 1 つでも有効なら有効とし、`warnings` に書いている。P4 で、ハーネスごとの状態を API の型(`Reader` に `enabled` を足すなど)と画面に持たせる。
 - `.env` への hard link は検出できない(名前でしか判定できないため。原理的な限界)。
 
+
+## P2b の審査から持ち越す項目
+
+- `serde_json` の `preserve_order` を有効にしたので、P4 で JSON を書き換えるときに `Map::remove` を使うと `swap_remove` になり、キーの順序が変わる。順序を保つ `shift_remove` を使う。
+- 入れ子の skill 探索は、潜るフォルダー数の上限(根ごとに 2,000)で打ち切る。病的に大きな木では、まだ 1 回の走査に約 1.8 秒かかる(審査での実測)。項目数か時間でも打ち切るかを、実際の利用で困ったときに検討する。
+- `node_modules` には潜らない。OpenCode が `node_modules` の中の skill も読む場合、それは一覧に出ない(未確認)。
 ## P2a で確かめた置き場所
 
 実物(この PC)と公式文書で突き合わせた結果。ファイルやキーが無いのは正常として扱う。
@@ -154,6 +162,36 @@ P0 と P1 は互いに依存しないので並行して進める。
   - `mcp-config.json` の stdio は `"type": "local"`。
 - 共有フォルダー: `~/.agents/.skill-lock.json` は `skills.<名前>.{source, sourceType, sourceUrl, updatedAt}`。
 - 未対応(P2b 以降): `CLAUDE_CONFIG_DIR` と `COPILOT_HOME` による置き場所の変更、VS Code のプロファイルごとの `mcp.json`、プラグインが持つ MCP、プロジェクト単位のプラグインの有効状態。
+
+## P2b で確かめた置き場所
+
+公式文書・この PC の実物・インストール済みのプログラムのコードと突き合わせた結果(読み取りのみ)。確度は「公式」(公式文書・公式ソース)、「実測」(この PC の実物やインストール済みのコード)、「既報」(第三者の記事)、「推測」で示す。ファイルやキーが無いのは正常として扱う。
+
+- OpenCode(この PC は 1.19.3。V1 の形式)
+  - 全体設定は `~/.config/opencode/opencode.json` と `opencode.jsonc`。両方あれば両方読み、後の `opencode.jsonc` が勝つ(公式: Config。実測: 1.19.3 の実行ファイルが `["opencode.json","opencode.jsonc"]` の順に読む)。`XDG_CONFIG_HOME` で場所が変わる(推測: xdg の規約。acm は環境変数に従う)。この PC の `opencode.jsonc` に `mcp` キーは無い(実測)。
+  - フォルダー名は単数・複数の両方を読む: `{agent,agents}/**/*.md`、`{mode,modes}/*.md`(主エージェント)、`{command,commands}/**/*.md`、`{skill,skills}/**/SKILL.md`、`{plugin,plugins}/*.{ts,js}`(実測: 1.19.3 の実行ファイル内の glob。公式: V1 からの移行ガイドが V2 でも両方を探すと明記)。この PC は単数の `agent/`・`command/`・`plugin/`(実測)。
+  - skill は自分のフォルダーに加え `~/.claude/skills/**/SKILL.md` と `~/.agents/skills/**/SKILL.md` も読む(公式: Skills。実測: 実行ファイル内の表)。入れ子も探すので、Claude Code が skill と見なさない `~/.claude/skills/synced/<id>/<名前>/SKILL.md`(claude.ai から同期されたもの。この PC に 13 件)も OpenCode には skill として見える(実測)。P2a で `~/.agents/skills` を OpenCode に割り当てたのは正しく、`~/.claude/skills` も OpenCode の読み取り元に加えた。
+  - MCP の形式は 2 つ。V1 はサーバー名を `mcp` の直下に置き、無効は `enabled: false`。V2 は `mcp.servers.<名前>` で、無効は `disabled: true`(公式: MCP servers と移行ガイド。V1 の `enabled` は移行ガイドの例による)。local は `command` が配列(実行ファイル+引数)で、環境変数は `environment`。remote は `url`・`headers`・`oauth`(公式)。1 つのファイルに両方の形式が混ざってよい(公式)。acm は両方読む。
+  - skill の無効: V1 は `permission.skill` のパターン(`allow`/`ask`/`deny`)、V2 は `permissions` 配列(`action: "skill"`)。`deny` は一覧から隠して読み込みも拒む(公式: Skills)。V2 は「最後に一致した規則が勝つ」(公式)。V1 も同じで、規則は設定に書かれた順に評価する(審査役が V1 の公式文書で確認。acm では未確認)。書かれた順を保つため、`serde_json` を `preserve_order` 付きで使う(P2b の審査で修正。以前はキーのアルファベット順になっていた)。`permission` 直下の `"*"` も、`skill` との書かれた順のまま積む。
+  - agent の無効: V1 は設定の `agent.<名前>.disable`(と frontmatter の `disable`)、V2 は `agents.<名前>.disabled`(公式: Agents と移行ガイド)。frontmatter の `disable` は既報・推測(V1 の公式文書は確認できず)。
+  - プラグイン: 設定の `plugin`(npm 名などの配列)と `plugin/*.ts|js`。無効の印は無い(推測: 文書に無い)。
+  - 認証情報は `$XDG_DATA_HOME/opencode/auth.json`(既定 `~/.local/share/opencode/auth.json`。実測: 存在を確認。中身は見ていない)。`XDG_DATA_HOME` を設定していれば、その下と既定の位置の両方を deny-list に入れる(`ACM_HOME` のときは偽 HOME の下)。
+  - プラグインの指定にある URL は、どこにあっても(`別名@git+https://...` など)ユーザー情報とクエリを伏せて表示する(P2b の審査で修正)。
+- Codex(この PC は Codex アプリ。CLI は PATH に無い)
+  - `$CODEX_HOME`(既定 `~/.codex`)。`config.toml` に `[mcp_servers.<名前>]`(`command`・`args`・`env`・`env_vars`・`cwd`、HTTP は `url`・`bearer_token_env_var`・`http_headers`・`env_http_headers`、OAuth の `client_secret` など)と `enabled`(公式: MCP と Config reference)。値は出さず、キー名と個数だけにする。`bearer_token_env_var` は `Authorization` ヘッダーのキー名として出す。この PC は `node_repl` が 1 件(実測)。
+  - プラグイン: `[plugins."名前@marketplace"] enabled`(公式: Config reference)、`[marketplaces.<名前>] source_type / source`(公式)。実体は `~/.codex/plugins/cache/<marketplace>/<名前>/<版>/`、マニフェストは `.codex-plugin/plugin.json`(`name`・`description`・`skills` など)、skill は `skills/`(実測)。キャッシュにあって `config.toml` に記録の無いもの(この PC では `openai-curated-remote` の 2 件)は状態を「不明」にする(推測: リモートのプラグインはアカウント側の記録の可能性)。
+  - プラグインの名前と marketplace に区切り文字(`/` `\` `:` `..`)が入っていれば、パスとして使わず(キャッシュの外を読まないため)、警告を付けて設定の記録だけを出す(P2b の審査で修正)。
+  - skill: `$CODEX_HOME/skills`(非推奨だが互換のため読む)、`~/.agents/skills`、同梱の `$CODEX_HOME/skills/.system`(公式ソース: `codex-rs/ext/skills/src/host_roots.rs`。文書は `~/.agents/skills` だけを挙げる)。入れ子を 6 段まで探し、隠しフォルダーは飛ばす(公式ソース: loader)。`.system` は Codex 同梱なので一覧に出さない。無効は `[[skills.config]]` の `name` か `path` と `enabled = false`、最後に一致した規則が勝つ(公式)。
+  - custom prompts は `~/.codex/prompts/*.md`(直下だけ。非推奨だが文書あり。公式)。kind は `command`。この PC には無い(実測)。
+  - custom agents は `~/.codex/agents/*.toml`(1 ファイル 1 エージェント、`name`・`description`・`developer_instructions`。公式: Subagents)。この PC には無い(実測)。設定の上書き(MCP の `env` など)を含みうるので、acm は TOML の中身を表示しない(`contentFile` なし。名前と説明だけを出す)。
+- Strata(この PC にはアプリ 0.2.13 が入っているが、`~/.dsh` も `~/.strata` も無いので「未検出」。実測)
+  - 同梱の DeepSeek Harness(`@deepseek-ai/dsh` 0.2.1-alpha.3)は `$DSH_HOME`(既定 `~/.dsh`)と `$DSH_AGENTS_HOME`(既定 `~/.agents`)を使い、skill を `$DSH_HOME/skills` と `$DSH_AGENTS_HOME/skills` から 1 段だけ読む。フラットな `<名前>.md` も skill になる。認証情報は `$DSH_HOME/.credentials.yaml`(実測: インストール済みパッケージ `dsh-skill-filesystem`・`dsh-home-paths`・`dsh-credentials-local` のコード)。
+  - アプリのデータは `$STRATA_HOME`(既定 `~/.strata`)。設定は `~/.strata/data/state.json` の 1 ファイルで、Settings → Tools の独自サーバーは `agentTools.custom[]` の `kind: "server"`(`address` は URL かプログラム、`args`、`enabled`)。同じファイルに API キーや検索キーも入るので、acm は `agentTools.custom` と `skillPreferences` だけを取り出す(実測: アプリのコード `host/server/store.mjs`、`agent/tools-settings.mjs`)。
+  - アプリはエージェントを `DSH_HOME=~/.strata/data/agent/home` で起動する(`DSH_AGENTS_HOME` は渡さないので `~/.agents/skills` も読む)。アプリの Skills 画面で書いた skill は `~/.strata/data/skills/<名前>/SKILL.md`、オン・オフは `state.json#skillPreferences["my-<名前>"].enabled`。エージェントには `data/agent/skills-live` に書き出した写しを読ませる(写しなので acm は読まない)(実測: `agent/agent-bridge.mjs`、`agent/harness-runtime.mjs`、`agent/preset.mjs`、`index.mjs`)。
+  - 検出は `$DSH_HOME` か `$STRATA_HOME` のどちらかのフォルダーがあること。
+- 入れ子の skill の探索(OpenCode と Codex)には上限を設けた。`SKILL.md` の無いフォルダーに潜るのは、根ごとに 2,000 個まで。超えたら打ち切り、そのハーネスの `errors` に「〜の下が大きすぎるため、途中までしか読んでいません」と出す。`node_modules` と隠しフォルダーには潜らず、`SKILL.md` のあるフォルダーより下も探さない。上限は実測で決めた: 66,820 個のフォルダーを置いた偽 HOME で、上限なしだと審査では 7.5 秒、5,000 個では約 0.52 秒、2,000 個では約 0.22 秒(release ビルド)。`node_modules` に潜らないのは OpenCode と Codex の探索規則には無い(推測: 実害のない差)。
+- 置き場所を変える環境変数: `XDG_CONFIG_HOME`(OpenCode)、`XDG_DATA_HOME`(OpenCode の認証情報。deny-list だけに使う)、`CODEX_HOME`、`DSH_HOME`、`STRATA_HOME` に従う。`ACM_HOME` を設定したときは、どれも偽 HOME の下に固定する。
+- 未対応(後の版): OpenCode の `OPENCODE_CONFIG` / `OPENCODE_CONFIG_DIR` と設定の中の agent 定義(ファイルの無いもの)、Codex の `[agents.<名前>]`(設定で宣言するロール)とプロジェクト単位の `.codex/config.toml`、プラグインが持つ MCP(Codex の `.mcp.json`、OpenCode)、DeepSeek Harness 単体(CLI)の MCP 設定と `$DSH_AGENTS_HOME` の変更、フラットな `<名前>.md` の skill、Strata のモデルごとの MCP(実行設定 `strata-<モデル>.json` の `mcpServers`)とアプリ内蔵の skill。
 
 ## 検証
 

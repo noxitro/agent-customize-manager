@@ -143,7 +143,7 @@ pub async fn run(config: Config) -> Result<(), Error> {
         .await
         .map_err(|e| format!("起動中の acm に接続できませんでした: {e}"))?
     {
-        instance::Launch::Serve(lock) => lock,
+        instance::Launch::Serve(lock) => *lock,
         instance::Launch::Running { port, code } => {
             log::info!("起動中の acm(ポート {port})の画面を開き直します");
             open_ui(&launch_url(port, &code), config.open_browser, true);

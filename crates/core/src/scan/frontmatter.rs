@@ -1,4 +1,5 @@
-//! YAML frontmatter of SKILL.md / agent / command files (`name`, `description`).
+//! YAML frontmatter of SKILL.md / agent / command files (`name`, `description`,
+//! and OpenCode's `disable` / `disabled` switch for agents).
 
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -6,6 +7,8 @@ use yaml_rust2::{Yaml, YamlLoader};
 pub struct Frontmatter {
     pub name: Option<String>,
     pub description: Option<String>,
+    /// `disable: true` (OpenCode V1) or `disabled: true` (V2).
+    pub disabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,9 +67,15 @@ fn lenient(block: &str) -> Frontmatter {
             (!v.is_empty() && v != "|" && v != ">").then(|| v.to_string())
         })
     };
+    let flag = |key: &str| match get(key).as_deref() {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
+    };
     Frontmatter {
         name: get("name"),
         description: get("description"),
+        disabled: flag("disabled").or_else(|| flag("disable")),
     }
 }
 
@@ -80,9 +89,11 @@ pub fn parse(text: &str) -> Parsed {
         Ok(docs) => match docs.first() {
             Some(Yaml::Hash(h)) => {
                 let get = |k: &str| h.get(&Yaml::String(k.into())).and_then(scalar);
+                let flag = |k: &str| h.get(&Yaml::String(k.into())).and_then(Yaml::as_bool);
                 Parsed::Ok(Frontmatter {
                     name: get("name").filter(|s| !s.is_empty()),
                     description: get("description"),
+                    disabled: flag("disabled").or_else(|| flag("disable")),
                 })
             }
             None => Parsed::Ok(Frontmatter::default()),
@@ -103,7 +114,8 @@ mod tests {
             parse(t),
             Parsed::Ok(Frontmatter {
                 name: Some("a".into()),
-                description: Some("Use when: x".into())
+                description: Some("Use when: x".into()),
+                disabled: None,
             })
         );
         let t = "---\r\nname: b\r\ndescription: line one\r\n  line two\r\n---\r\n";
@@ -130,6 +142,18 @@ mod tests {
         };
         assert_eq!(f.name.as_deref(), Some("x"));
         assert_eq!(f.description.as_deref(), Some("Use when: y"));
+        assert_eq!(
+            parse("---\nname: x\ndisable: true\n---\n"),
+            Parsed::Ok(Frontmatter {
+                name: Some("x".into()),
+                description: None,
+                disabled: Some(true),
+            })
+        );
+        let Parsed::Ok(f) = parse("---\ndisabled: false\n---\n") else {
+            panic!()
+        };
+        assert_eq!(f.disabled, Some(false));
         // A scalar document is not a mapping.
         assert!(matches!(parse("---\njust text\n---\n"), Parsed::Invalid(_)));
     }

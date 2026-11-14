@@ -40,13 +40,17 @@ struct VsCodeMcp {
 impl Ctx<'_> {
     /// Sorted, non-hidden sub-directories of `dir`. Missing → empty; any other
     /// failure is reported.
-    fn subdirs(&mut self, dir: &Path) -> Vec<(String, std::path::PathBuf)> {
+    pub(super) fn subdirs(
+        &mut self,
+        h: HarnessId,
+        dir: &Path,
+    ) -> Vec<(String, std::path::PathBuf)> {
         let rd = match std::fs::read_dir(dir) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
             Err(_) => {
                 let msg = format!("{} を読めませんでした", self.display.path(dir));
-                self.error(H, msg);
+                self.error(h, msg);
                 return Vec::new();
             }
         };
@@ -61,7 +65,7 @@ impl Ctx<'_> {
                 out.push((name, p));
             } else if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
                 let msg = format!("{} のリンク先が見つかりません", self.display.path(&p));
-                self.error(H, msg);
+                self.error(h, msg);
             }
         }
         out.sort();
@@ -123,8 +127,8 @@ impl Ctx<'_> {
 
     pub(super) fn scan_copilot_plugins(&mut self) {
         let root = self.paths.copilot_installed_plugins();
-        for (market, market_dir) in self.subdirs(&root) {
-            for (dir_name, dir) in self.subdirs(&market_dir) {
+        for (market, market_dir) in self.subdirs(H, &root) {
+            for (dir_name, dir) in self.subdirs(H, &market_dir) {
                 let (manifest, warnings) = self.manifest_description(&[
                     dir.join("plugin.json"),
                     dir.join(".github").join("plugin").join("plugin.json"),

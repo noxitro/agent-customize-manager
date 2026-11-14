@@ -13,6 +13,10 @@
         {
           "harness": "copilot",
           "via": "shared"
+        },
+        {
+          "harness": "opencode",
+          "via": "shared"
         }
       ],
       "scope": "user",
@@ -42,6 +46,10 @@
         },
         {
           "harness": "copilot",
+          "via": "shared"
+        },
+        {
+          "harness": "opencode",
           "via": "shared"
         }
       ],
@@ -83,6 +91,94 @@
       "contentFile": "SKILL.md"
     },
     {
+      "id": "40bd433b5e7b6ec4",
+      "kind": "skill",
+      "name": "cx-plugin-skill",
+      "description": "Skill shipped in a Codex plugin",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "plugin"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "cx-plugin"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/plugins/cache/cx-market/cx-plugin/1.0.0/skills/cx-plugin-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "04432f1db593e2f5",
+      "kind": "skill",
+      "name": "cx-skill",
+      "description": "Codex's own skill",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/skills/cx-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "f4beac5d3af55b9f",
+      "kind": "skill",
+      "name": "cx-skill-off",
+      "description": "Switched off in config.toml",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/skills/cx-skill-off",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "f376e9438daa3205",
+      "kind": "skill",
+      "name": "dsh-skill",
+      "description": "DeepSeek Harness skill",
+      "readers": [
+        {
+          "harness": "strata",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.dsh/skills/dsh-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
       "id": "a90e5781b63e9764",
       "kind": "skill",
       "name": "linked-skill",
@@ -102,6 +198,10 @@
         },
         {
           "harness": "codex",
+          "via": "shared"
+        },
+        {
+          "harness": "strata",
           "via": "shared"
         }
       ],
@@ -130,6 +230,10 @@
         {
           "harness": "copilot",
           "via": "shared"
+        },
+        {
+          "harness": "opencode",
+          "via": "shared"
         }
       ],
       "scope": "user",
@@ -148,6 +252,50 @@
       ]
     },
     {
+      "id": "e1865f7d70a4ee42",
+      "kind": "skill",
+      "name": "oc-grouped",
+      "description": "Grouped one level down",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/skill/group/oc-grouped",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "fa5889a404b7a93a",
+      "kind": "skill",
+      "name": "oc-skill",
+      "description": "OpenCode's own skill",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/skills/oc-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
       "id": "73025fed4b6975f2",
       "kind": "skill",
       "name": "off-skill",
@@ -160,6 +308,10 @@
         {
           "harness": "copilot",
           "via": "shared"
+        },
+        {
+          "harness": "opencode",
+          "via": "shared"
         }
       ],
       "scope": "user",
@@ -167,12 +319,16 @@
         "kind": "manual",
         "label": ""
       },
-      "enabled": false,
+      "enabled": true,
       "update": "unknown",
       "updatedAt": "2026-01-01T00:00:00Z",
       "path": "~/.claude/skills/off-skill",
       "sharedRealPath": true,
-      "contentFile": "SKILL.md"
+      "contentFile": "SKILL.md",
+      "warnings": [
+        "Claude Code では無効になっています",
+        "Copilot では無効になっています"
+      ]
     },
     {
       "id": "b27da93d0f489c2a",
@@ -209,6 +365,10 @@
         {
           "harness": "copilot",
           "via": "shared"
+        },
+        {
+          "harness": "opencode",
+          "via": "shared"
         }
       ],
       "scope": "user",
@@ -221,7 +381,10 @@
       "updatedAt": "2026-01-01T00:00:00Z",
       "path": "~/.claude/skills/real-skill",
       "sharedRealPath": true,
-      "contentFile": "SKILL.md"
+      "contentFile": "SKILL.md",
+      "warnings": [
+        "OpenCode では無効になっています"
+      ]
     },
     {
       "id": "2820bd33682d864f",
@@ -240,6 +403,10 @@
         {
           "harness": "codex",
           "via": "shared"
+        },
+        {
+          "harness": "strata",
+          "via": "shared"
         }
       ],
       "scope": "user",
@@ -252,6 +419,72 @@
       "updatedAt": "2026-01-01T00:00:00Z",
       "path": "~/.agents/skills/shared-only",
       "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "5ed41f9916ae8f27",
+      "kind": "skill",
+      "name": "st-agent-skill",
+      "description": "In the DSH_HOME the app gives its agent",
+      "readers": [
+        {
+          "harness": "strata",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.strata/data/agent/home/skills/st-agent-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "c0befc984b4b43a1",
+      "kind": "skill",
+      "name": "st-created",
+      "description": "Written in Strata's Skills page",
+      "readers": [
+        {
+          "harness": "strata",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.strata/data/skills/st-created",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "2db2b7af694bf4ef",
+      "kind": "skill",
+      "name": "synced-skill",
+      "description": "Synced skill found by OpenCode only",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "shared"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/skills/synced/0123-abcd/synced-skill",
       "contentFile": "SKILL.md"
     },
     {
@@ -282,6 +515,94 @@
           "TOKEN"
         ],
         "configFile": "~/.copilot/mcp-config.json"
+      }
+    },
+    {
+      "id": "483835a3e08ec1e8",
+      "kind": "mcp",
+      "name": "cx-http",
+      "description": "",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.codex/config.toml",
+      "mcp": {
+        "transport": "http",
+        "url": "https://cx.example.com/mcp?…",
+        "headerKeys": [
+          "Authorization",
+          "X-Api-Key"
+        ],
+        "configFile": "~/.codex/config.toml"
+      }
+    },
+    {
+      "id": "574189dcef3dd92d",
+      "kind": "mcp",
+      "name": "cx-off",
+      "description": "",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.codex/config.toml",
+      "mcp": {
+        "transport": "stdio",
+        "command": "cx-off.exe",
+        "argCount": 0,
+        "configFile": "~/.codex/config.toml"
+      }
+    },
+    {
+      "id": "3242be8dff875edc",
+      "kind": "mcp",
+      "name": "cx-stdio",
+      "description": "",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.codex/config.toml",
+      "mcp": {
+        "transport": "stdio",
+        "command": "npx",
+        "argCount": 2,
+        "envKeys": [
+          "CX_FORWARD",
+          "CX_KEY"
+        ],
+        "configFile": "~/.codex/config.toml"
       }
     },
     {
@@ -340,6 +661,121 @@
         "command": "npx",
         "argCount": 2,
         "configFile": "~/.claude.json"
+      }
+    },
+    {
+      "id": "21f3bedc19e6514a",
+      "kind": "mcp",
+      "name": "oc-local",
+      "description": "",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.config/opencode/opencode.jsonc",
+      "mcp": {
+        "transport": "stdio",
+        "command": "oc-srv.exe",
+        "argCount": 2,
+        "envKeys": [
+          "OC_KEY"
+        ],
+        "configFile": "~/.config/opencode/opencode.jsonc"
+      }
+    },
+    {
+      "id": "a7568a29b9dccce0",
+      "kind": "mcp",
+      "name": "oc-off",
+      "description": "",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.config/opencode/opencode.jsonc",
+      "mcp": {
+        "transport": "stdio",
+        "command": "npx",
+        "argCount": 2,
+        "configFile": "~/.config/opencode/opencode.jsonc"
+      }
+    },
+    {
+      "id": "b547c475fe70ffbf",
+      "kind": "mcp",
+      "name": "oc-remote",
+      "description": "",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.config/opencode/opencode.jsonc",
+      "mcp": {
+        "transport": "http",
+        "url": "https://oc.example.com/mcp?…",
+        "headerKeys": [
+          "Authorization"
+        ],
+        "configFile": "~/.config/opencode/opencode.jsonc"
+      }
+    },
+    {
+      "id": "4157ccf198eeef7b",
+      "kind": "mcp",
+      "name": "oc-v2",
+      "description": "",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.config/opencode/opencode.json",
+      "mcp": {
+        "transport": "http",
+        "url": "https://v2.example.com/mcp",
+        "headerKeys": [
+          "X-Key"
+        ],
+        "configFile": "~/.config/opencode/opencode.json"
       }
     },
     {
@@ -454,6 +890,59 @@
       }
     },
     {
+      "id": "233c35b654c896cf",
+      "kind": "mcp",
+      "name": "st-http",
+      "description": "Strata web tool server",
+      "readers": [
+        {
+          "harness": "strata",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.strata/data/state.json",
+      "mcp": {
+        "transport": "http",
+        "url": "https://st.example.com/mcp?…",
+        "configFile": "~/.strata/data/state.json"
+      }
+    },
+    {
+      "id": "04470ea23fb5a9ad",
+      "kind": "mcp",
+      "name": "st-prog",
+      "description": "Strata program tool server",
+      "readers": [
+        {
+          "harness": "strata",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.strata/data/state.json",
+      "mcp": {
+        "transport": "stdio",
+        "command": "st-srv.exe",
+        "argCount": 2,
+        "configFile": "~/.strata/data/state.json"
+      }
+    },
+    {
       "id": "f6ec23d2b7d17fcc",
       "kind": "mcp",
       "name": "user-srv",
@@ -536,6 +1025,27 @@
       "contentFile": "cop-agent.agent.md"
     },
     {
+      "id": "b1058cb12eec989d",
+      "kind": "agent",
+      "name": "cx-agent",
+      "description": "Codex custom agent",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/agents/cx-agent.toml"
+    },
+    {
       "id": "893b5e1d043cc9cb",
       "kind": "agent",
       "name": "helper",
@@ -558,6 +1068,116 @@
       "contentFile": "helper.md"
     },
     {
+      "id": "288ead1911b936c6",
+      "kind": "agent",
+      "name": "oc-agent",
+      "description": "OpenCode agent",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/agent/oc-agent.md",
+      "contentFile": "oc-agent.md"
+    },
+    {
+      "id": "379142e9980af109",
+      "kind": "agent",
+      "name": "oc-agent-off",
+      "description": "Switched off in the config",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/agents/oc-agent-off.md",
+      "contentFile": "oc-agent-off.md"
+    },
+    {
+      "id": "2ebff02def504505",
+      "kind": "agent",
+      "name": "oc-mode",
+      "description": "Primary agent switched off in its frontmatter",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/mode/oc-mode.md",
+      "contentFile": "oc-mode.md"
+    },
+    {
+      "id": "2d3228d28997b9a9",
+      "kind": "agent",
+      "name": "oc-nested-agent",
+      "description": "Nested OpenCode agent",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/agent/team/oc-nested-agent.md",
+      "contentFile": "oc-nested-agent.md"
+    },
+    {
+      "id": "a2363ab46578fda8",
+      "kind": "command",
+      "name": "cx-prompt",
+      "description": "Codex custom prompt",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/prompts/cx-prompt.md",
+      "contentFile": "cx-prompt.md"
+    },
+    {
       "id": "82e6347460aeb5a3",
       "kind": "command",
       "name": "nested",
@@ -578,6 +1198,50 @@
       "updatedAt": "2026-01-01T00:00:00Z",
       "path": "~/.claude/commands/sub/nested.md",
       "contentFile": "nested.md"
+    },
+    {
+      "id": "d2de6ced191571d9",
+      "kind": "command",
+      "name": "oc-cmd",
+      "description": "OpenCode command",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/command/oc-cmd.md",
+      "contentFile": "oc-cmd.md"
+    },
+    {
+      "id": "658cb83c335e994c",
+      "kind": "command",
+      "name": "oc-cmd2",
+      "description": "OpenCode command (plural folder)",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/commands/oc-cmd2.md",
+      "contentFile": "oc-cmd2.md"
     },
     {
       "id": "8774404f0812433b",
@@ -621,6 +1285,72 @@
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
       "path": "~/.copilot/installed-plugins/cmarket/cplug"
+    },
+    {
+      "id": "c5b35cac15ea5b5d",
+      "kind": "plugin",
+      "name": "cx-orphan",
+      "description": "Cached but not in config.toml",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "cx-remote"
+      },
+      "enabled": null,
+      "update": "unchecked",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/plugins/cache/cx-remote/cx-orphan/0.1.0",
+      "warnings": [
+        "~/.codex/config.toml に記録がないため、有効かどうか分かりません"
+      ]
+    },
+    {
+      "id": "18a3887adbdca3e5",
+      "kind": "plugin",
+      "name": "cx-plugin",
+      "description": "Codex plugin from its manifest",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "cx-market"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/plugins/cache/cx-market/cx-plugin/1.0.0"
+    },
+    {
+      "id": "527a48ac6e560769",
+      "kind": "plugin",
+      "name": "cx-plugin-off",
+      "description": "Switched-off Codex plugin",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "cx-market"
+      },
+      "enabled": false,
+      "update": "unchecked",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/plugins/cache/cx-market/cx-plugin-off/2.0.0"
     },
     {
       "id": "b31c23c75115cc85",
@@ -684,6 +1414,48 @@
       "update": "unchecked",
       "updatedAt": "2026-01-06T00:00:00.000Z",
       "path": "~/.claude/plugins/cache/market/nodesc/2.0.0"
+    },
+    {
+      "id": "89c76de93e4cf1eb",
+      "kind": "plugin",
+      "name": "oc-npm-plugin@1.2.3",
+      "description": "",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.config/opencode/opencode.jsonc"
+    },
+    {
+      "id": "17e7153044d4f568",
+      "kind": "plugin",
+      "name": "oc-plugin",
+      "description": "",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/plugin/oc-plugin.ts"
     }
   ],
   "harnesses": [
@@ -713,7 +1485,7 @@
     {
       "id": "strata",
       "name": "Strata",
-      "detected": false
+      "detected": true
     }
   ]
 }

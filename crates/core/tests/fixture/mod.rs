@@ -250,11 +250,209 @@ pub fn build() -> Fixture {
         "{\n  // user servers\n  \"servers\": {\n    \"vs-http\": {\"type\": \"http\", \"url\": \"https://api.example.com/mcp?code=QUERY4-SECRET\", \"headers\": {\"X-Key\": \"HEADER4-SECRET\"},},\n  },\n  \"inputs\": [],\n}\n",
     );
 
-    // ---- other harnesses (detection only) ----
-    fs::create_dir_all(h(".config/opencode")).unwrap();
+    // ---- OpenCode (~/.config/opencode) ----
+    // V1 file (JSONC: comments, trailing commas) loaded after the V2 one.
+    write(
+        &h(".config/opencode/opencode.jsonc"),
+        r#"{
+  // global config
+  "$schema": "https://opencode.ai/config.json",
+  "permission": {
+    "*": "allow",
+    "skill": {
+      "*": "allow",
+      "real-skill": "deny", /* hidden from OpenCode only */
+      "synced-skill": "deny",
+    },
+  },
+  "mcp": {
+    "oc-local": {
+      "type": "local",
+      "command": ["C:\\tools\\secret-dir\\oc-srv.exe", "--token", "OC-ARG-SECRET"],
+      "environment": {"OC_KEY": "OC-ENV-SECRET"},
+      "enabled": true,
+    },
+    "oc-remote": {
+      "type": "remote",
+      "url": "https://oc.example.com/mcp?apikey=OC-QUERY-SECRET",
+      "headers": {"Authorization": "Bearer OC-HEADER-SECRET"},
+      "oauth": {"clientSecret": "OC-OAUTH-SECRET"},
+    },
+    "oc-off": {"type": "local", "command": ["npx", "-y", "oc-pkg-SECRET"], "enabled": false},
+  },
+  "agent": {"oc-agent-off": {"disable": true}},
+  "plugin": ["oc-npm-plugin@1.2.3"],
+  "provider": {"x": {"options": {"apiKey": "OC-PROVIDER-SECRET"}}},
+}
+"#,
+    );
+    // V2 file: `mcp.servers` and `disabled`.
+    write(
+        &h(".config/opencode/opencode.json"),
+        r#"{"mcp":{"servers":{"oc-v2":{"type":"remote","url":"https://v2.example.com/mcp","headers":{"X-Key":"OC2-HEADER-SECRET"},"disabled":true}}}}"#,
+    );
+    write(
+        &h(".config/opencode/agent/oc-agent.md"),
+        "---\ndescription: OpenCode agent\nmode: subagent\n---\nAgent.\n",
+    );
+    write(
+        &h(".config/opencode/agent/team/oc-nested-agent.md"),
+        "---\ndescription: Nested OpenCode agent\n---\nAgent.\n",
+    );
+    write(
+        &h(".config/opencode/agents/oc-agent-off.md"),
+        "---\ndescription: Switched off in the config\n---\nAgent.\n",
+    );
+    write(
+        &h(".config/opencode/mode/oc-mode.md"),
+        "---\ndescription: Primary agent switched off in its frontmatter\ndisable: true\n---\nMode.\n",
+    );
+    write(
+        &h(".config/opencode/command/oc-cmd.md"),
+        "---\ndescription: OpenCode command\n---\nDo it.\n",
+    );
+    write(
+        &h(".config/opencode/commands/oc-cmd2.md"),
+        "---\ndescription: OpenCode command (plural folder)\n---\nDo it.\n",
+    );
+    write(
+        &h(".config/opencode/skills/oc-skill/SKILL.md"),
+        &skill_md("oc-skill", "OpenCode's own skill"),
+    );
+    write(
+        &h(".config/opencode/skill/group/oc-grouped/SKILL.md"),
+        &skill_md("oc-grouped", "Grouped one level down"),
+    );
+    write(
+        &h(".config/opencode/plugin/oc-plugin.ts"),
+        "export const P = async () => ({})\n",
+    );
+    write(&h(".config/opencode/plugin/README.md"), "not a plugin\n");
+    // A nested skill that Claude Code does not list but OpenCode does.
+    write(
+        &h(".claude/skills/synced/0123-abcd/synced-skill/SKILL.md"),
+        &skill_md("synced-skill", "Synced skill found by OpenCode only"),
+    );
+
+    // ---- Codex (~/.codex) ----
+    write(
+        &h(".codex/config.toml"),
+        r#"model = "x"
+
+[mcp_servers.cx-stdio]
+command = "npx"
+args = ["-y", "cx-pkg-SECRET"]
+env = { CX_KEY = "CX-ENV-SECRET" }
+env_vars = ["CX_FORWARD"]
+
+[mcp_servers.cx-http]
+url = "https://user:CX-PASS-SECRET@cx.example.com/mcp?token=CX-QUERY-SECRET"
+bearer_token_env_var = "CX_TOKEN_SECRET_VAR"
+http_headers = { "X-Api-Key" = "CX-HEADER-SECRET" }
+
+[mcp_servers.cx-http.oauth]
+client_secret = "CX-OAUTH-SECRET"
+
+[mcp_servers.cx-off]
+command = 'C:\tools\secret-dir\cx-off.exe'
+enabled = false
+
+[plugins."cx-plugin@cx-market"]
+enabled = true
+
+[plugins."cx-plugin-off@cx-market"]
+enabled = false
+
+[marketplaces.cx-market]
+source_type = "git"
+source = "https://github.com/owner/cx-market"
+
+[[skills.config]]
+name = "cx-skill-off"
+enabled = false
+"#,
+    );
+    write(
+        &h(".codex/skills/cx-skill/SKILL.md"),
+        &skill_md("cx-skill", "Codex's own skill"),
+    );
+    write(
+        &h(".codex/skills/cx-skill-off/SKILL.md"),
+        &skill_md("cx-skill-off", "Switched off in config.toml"),
+    );
+    write(
+        &h(".codex/skills/.system/sys-skill/SKILL.md"),
+        &skill_md("sys-skill", "Bundled with Codex (hidden folder)"),
+    );
+    write(
+        &h(".codex/prompts/cx-prompt.md"),
+        "---\ndescription: Codex custom prompt\nargument-hint: FILE=<path>\n---\nReview $FILE.\n",
+    );
+    write(
+        &h(".codex/prompts/sub/deeper.md"),
+        "not read: top level only\n",
+    );
+    write(
+        &h(".codex/agents/cx-agent.toml"),
+        "name = \"cx-agent\"\ndescription = \"Codex custom agent\"\ndeveloper_instructions = \"Review.\"\n\n[mcp_servers.inner]\ncommand = \"node\"\nenv = { K = \"CX-AGENT-SECRET\" }\n",
+    );
+    let cx_plugin = h(".codex/plugins/cache/cx-market/cx-plugin/1.0.0");
+    write(
+        &cx_plugin.join(".codex-plugin/plugin.json"),
+        r#"{"name":"cx-plugin","version":"1.0.0","description":"Codex plugin from its manifest"}"#,
+    );
+    write(
+        &cx_plugin.join("skills/cx-plugin-skill/SKILL.md"),
+        &skill_md("cx-plugin-skill", "Skill shipped in a Codex plugin"),
+    );
+    write(
+        &h(".codex/plugins/cache/cx-market/cx-plugin-off/2.0.0/.codex-plugin/plugin.json"),
+        r#"{"name":"cx-plugin-off","description":"Switched-off Codex plugin"}"#,
+    );
+    write(
+        &h(".codex/plugins/cache/cx-remote/cx-orphan/0.1.0/.codex-plugin/plugin.json"),
+        r#"{"name":"cx-orphan","description":"Cached but not in config.toml"}"#,
+    );
+
+    // ---- Strata (~/.dsh and ~/.strata) ----
+    write(
+        &h(".dsh/skills/dsh-skill/SKILL.md"),
+        &skill_md("dsh-skill", "DeepSeek Harness skill"),
+    );
+    write(
+        &h(".dsh/.credentials.yaml"),
+        "version: 1\nkey: DSH-CRED-SECRET\n",
+    );
+    write(
+        &h(".strata/data/skills/st-created/SKILL.md"),
+        &skill_md("st-created", "Written in Strata's Skills page"),
+    );
+    write(
+        &h(".strata/data/agent/home/skills/st-agent-skill/SKILL.md"),
+        &skill_md("st-agent-skill", "In the DSH_HOME the app gives its agent"),
+    );
+    write(
+        &h(".strata/data/agent/home/.credentials.yaml"),
+        "version: 1\nkey: ST-CRED-SECRET\n",
+    );
+    write(
+        &h(".strata/data/state.json"),
+        r#"{"version":1,"serving":{"apiKey":"ST-APIKEY-SECRET"},
+"agentTools":{"search":{"provider":"exa","key":"ST-SEARCH-SECRET"},"custom":[
+{"id":"st_http","name":"st-http","about":"Strata web tool server","kind":"server","enabled":true,"address":"https://st.example.com/mcp?k=ST-QUERY-SECRET","args":[]},
+{"id":"st_prog","name":"st-prog","about":"Strata program tool server","kind":"server","enabled":false,"address":"C:\\Program Files\\secret-dir\\st-srv.exe","args":["--key","ST-ARG-SECRET"]},
+{"id":"st_instr","name":"st-instr","about":"Instructions","kind":"instructions","instructions":"ST-INSTR-SECRET"}]},
+"skillPreferences":{"my-st-created":{"enabled":false}}}"#,
+    );
+
+    // Credentials of other harnesses (never read).
     write(
         &h(".codex/auth.json"),
         r#"{"OPENAI_API_KEY":"CODEX-SECRET"}"#,
+    );
+    write(
+        &h(".local/share/opencode/auth.json"),
+        r#"{"x":{"key":"OC-AUTH-SECRET"}}"#,
     );
 
     pin_times(&home);

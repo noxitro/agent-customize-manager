@@ -1,8 +1,9 @@
 //! Read-only scan of the installed assets of every harness.
 //!
-//! P2a covers Claude Code, Copilot (CLI / app, plus VS Code's `mcp.json`) and the
-//! shared skill folder `~/.agents/skills`. OpenCode, Codex and Strata are only
-//! detected here; they appear as readers of the shared folder.
+//! Covers Claude Code, Copilot (CLI / app, plus VS Code's `mcp.json`), OpenCode,
+//! Codex, Strata (the app and its DeepSeek Harness agent) and the shared skill
+//! folder `~/.agents/skills`. `docs/PLAN.md` records where each location was
+//! verified.
 //!
 //! Skills, agents and commands are collected as *locations* (one per directory
 //! entry that a harness reads) and merged by their real path, so one asset lists
@@ -14,10 +15,13 @@
 //! to their shape in [`mcp`].
 
 mod claude;
+mod codex;
 mod copilot;
 pub mod frontmatter;
 pub mod jsonc;
 pub mod mcp;
+mod opencode;
+mod strata;
 pub mod util;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -39,6 +43,12 @@ const MAX_FRONTMATTER_BYTES: u64 = 64 * 1024;
 pub const MAX_CONTENT_BYTES: u64 = 256 * 1024;
 /// Depth limit for `commands/**`.
 const MAX_COMMAND_DEPTH: usize = 6;
+/// Depth limit for harnesses that look for `**/SKILL.md` (OpenCode, Codex:
+/// Codex stops at 6 levels).
+const MAX_SKILL_DEPTH: usize = 6;
+/// Folders without a `SKILL.md` that one root may descend into before the
+/// search is cut short (and reported).
+const MAX_NESTED_DIRS: usize = 2_000;
 
 /// How a harness reaches a directory that is being scanned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,9 +64,12 @@ enum Role {
 /// Which files of a directory are assets.
 #[derive(Debug, Clone, Copy)]
 enum Layout {
-    /// `<dir>/<name>/SKILL.md`
+    /// `<dir>/<name>/SKILL.md`; deeper (`<dir>/**/<name>/SKILL.md`) only for
+    /// [`Extra::nested`] readers. A folder with a `SKILL.md` is not searched
+    /// further.
     Skills,
-    /// `<dir>/<name><suffix>` (one level)
+    /// `<dir>/<name><suffix>` (one level). A `.toml` file is described by its
+    /// `name` / `description` keys instead of frontmatter.
     Files(&'static str),
     /// `<dir>/**/<name>.md`
     Commands,
@@ -72,6 +85,10 @@ struct Extra {
     /// Look the entry up in `~/.agents/.skill-lock.json`.
     use_lock: bool,
     scope: Option<Scope>,
+    /// Readers that also find skills below folders without a `SKILL.md`.
+    nested: Vec<(HarnessId, Role)>,
+    /// Look `<prefix><folder name>` up in the Strata app's skill switches.
+    strata_pref_prefix: Option<&'static str>,
 }
 
 /// One directory entry that some harness reads.
@@ -79,6 +96,8 @@ struct Extra {
 struct Location {
     kind: Kind,
     name: String,
+    /// The asset path as the harness sees it (before links are resolved).
+    seen: PathBuf,
     /// Canonical asset path (skill folder or file).
     real: PathBuf,
     /// Canonical file shown by the content endpoint.
@@ -118,6 +137,29 @@ struct Ctx<'a> {
     /// `~/.copilot/settings.json#enabledPlugins`
     copilot_enabled_plugins: HashMap<String, bool>,
     lock: HashMap<String, LockEntry>,
+    /// Skill permissions and agent switches of the OpenCode config.
+    opencode: opencode::State,
+    /// `[[skills.config]]` of `config.toml`.
+    codex: codex::State,
+    /// `skillPreferences.<id>.enabled` of the Strata app.
+    strata_skill_prefs: HashMap<String, bool>,
+    /// `agentTools.custom` of the Strata app (scanned after the skills).
+    strata_tools: Option<Value>,
+    /// Existence checks of MCP commands (local fixed drives only, cached).
+    probe: mcp::FileProbe,
+    /// Budget of folders for the nested skill search of one root.
+    nested_limit: usize,
+    nested_left: usize,
+    /// The current root ran out of budget.
+    nested_cut: bool,
+}
+
+/// Facts of a merged asset that decide a reader's enabled state.
+struct MergeInfo {
+    /// Normalised `SKILL.md` paths, as seen and resolved.
+    skill_files: Vec<String>,
+    /// `disable: true` / `disabled: true` in the frontmatter.
+    fm_disabled: bool,
 }
 
 /// Scans everything. Never fails: problems are reported per harness.
@@ -135,7 +177,13 @@ impl<'a> Ctx<'a> {
                 HarnessId::Copilot => paths.copilot_dir(),
                 HarnessId::Opencode => paths.opencode_dir(),
                 HarnessId::Codex => paths.codex_dir(),
-                HarnessId::Strata => paths.dsh_home().to_path_buf(),
+                // The DeepSeek Harness CLI, or the Strata app's data.
+                HarnessId::Strata => {
+                    if paths.strata_home().is_dir() {
+                        return true;
+                    }
+                    paths.dsh_home().to_path_buf()
+                }
             };
             dir.is_dir()
         });
@@ -153,6 +201,14 @@ impl<'a> Ctx<'a> {
             copilot_disabled_skills: HashSet::new(),
             copilot_enabled_plugins: HashMap::new(),
             lock: HashMap::new(),
+            opencode: Default::default(),
+            codex: Default::default(),
+            strata_skill_prefs: HashMap::new(),
+            strata_tools: None,
+            probe: mcp::FileProbe::new(),
+            nested_limit: MAX_NESTED_DIRS,
+            nested_left: MAX_NESTED_DIRS,
+            nested_cut: false,
         }
     }
 
@@ -167,7 +223,8 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Harnesses that read `~/.agents/skills`, among the detected ones.
+    /// Harnesses that read `~/.agents/skills`, among the detected ones
+    /// (Copilot, OpenCode, Codex and DeepSeek Harness all document it).
     fn shared_readers(&self) -> Vec<HarnessId> {
         [
             HarnessId::Copilot,
@@ -184,6 +241,9 @@ impl<'a> Ctx<'a> {
         self.load_claude_settings();
         self.load_copilot_settings();
         self.load_lock();
+        let opencode_configs = self.load_opencode_configs();
+        let codex_config = self.load_codex_config();
+        self.load_strata_state();
 
         // Skills.
         let p = self.paths;
@@ -191,13 +251,23 @@ impl<'a> Ctx<'a> {
         if self.detected(HarnessId::Copilot) {
             claude_dir_readers.push((HarnessId::Copilot, Role::Shared));
         }
+        // OpenCode reads `~/.claude/skills/**/SKILL.md` (also the folders that
+        // Claude Code itself skips, such as `synced/<id>/<skill>`).
+        let mut claude_nested = Vec::new();
+        if self.detected(HarnessId::Opencode) {
+            claude_dir_readers.push((HarnessId::Opencode, Role::Shared));
+            claude_nested.push((HarnessId::Opencode, Role::Shared));
+        }
         self.scan_dir(
             Kind::Skill,
             &p.claude_skills(),
             Layout::Skills,
             &claude_dir_readers,
             HarnessId::Claude,
-            &Extra::default(),
+            &Extra {
+                nested: claude_nested,
+                ..Extra::default()
+            },
         );
         self.scan_dir(
             Kind::Skill,
@@ -213,6 +283,11 @@ impl<'a> Ctx<'a> {
             .map(|h| (h, Role::Shared))
             .collect();
         let err_owner = shared.first().map(|s| s.0).unwrap_or(HarnessId::Copilot);
+        let shared_nested: Vec<(HarnessId, Role)> = shared
+            .iter()
+            .copied()
+            .filter(|(h, _)| matches!(h, HarnessId::Opencode | HarnessId::Codex))
+            .collect();
         self.scan_dir(
             Kind::Skill,
             &p.shared_skills(),
@@ -221,9 +296,13 @@ impl<'a> Ctx<'a> {
             err_owner,
             &Extra {
                 use_lock: true,
+                nested: shared_nested,
                 ..Extra::default()
             },
         );
+        self.scan_opencode_files();
+        self.scan_codex_files();
+        self.scan_strata_skills();
 
         // Agents and commands.
         self.scan_dir(
@@ -257,6 +336,12 @@ impl<'a> Ctx<'a> {
         self.scan_copilot_mcp();
         self.scan_vscode_mcp();
         self.scan_copilot_plugins();
+        self.scan_opencode_config(&opencode_configs);
+        if let Some(cfg) = &codex_config {
+            self.scan_codex_mcp(cfg);
+            self.scan_codex_plugins(cfg);
+        }
+        self.scan_strata_mcp();
     }
 
     // ---- reading -------------------------------------------------------------
@@ -300,6 +385,30 @@ impl<'a> Ctx<'a> {
             let kind = if jsonc { "JSONC" } else { "JSON" };
             let msg = format!(
                 "{} を読めませんでした({kind} の形式が正しくありません)",
+                self.display.path(path)
+            );
+            self.error(h, msg);
+        }
+        parsed
+    }
+
+    /// Reads and parses a TOML file into a JSON value. `None` when the file is
+    /// missing (normal) or broken (an error is recorded for `h`). The parser's
+    /// message is dropped: it quotes the offending line.
+    fn read_toml(&mut self, h: HarnessId, path: &Path) -> Option<Value> {
+        let bytes = match self.fs.read_all(path, MAX_CONFIG_BYTES) {
+            Ok(b) => b,
+            Err(ReadError::NotFound) => return None,
+            Err(e) => {
+                let msg = self.read_failure(path, &e);
+                self.error(h, msg);
+                return None;
+            }
+        };
+        let parsed = parse_toml(&bytes);
+        if parsed.is_none() {
+            let msg = format!(
+                "{} を読めませんでした(TOML の形式が正しくありません)",
                 self.display.path(path)
             );
             self.error(h, msg);
@@ -361,9 +470,24 @@ impl<'a> Ctx<'a> {
     ) {
         let depth = match layout {
             Layout::Commands => MAX_COMMAND_DEPTH,
+            Layout::Skills if !extra.nested.is_empty() => MAX_SKILL_DEPTH,
             _ => 1,
         };
+        // Each root gets its own budget of folders to descend into.
+        self.nested_left = self.nested_limit;
+        self.nested_cut = false;
         self.walk(kind, dir, layout, readers, err_owner, extra, false, depth);
+        if self.nested_cut {
+            let msg = format!(
+                "{} の下が大きすぎるため、途中までしか読んでいません",
+                self.display.path(dir)
+            );
+            let mut owners: Vec<HarnessId> = extra.nested.iter().map(|(h, _)| *h).collect();
+            owners.dedup();
+            for h in owners {
+                self.error(h, msg.clone());
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -415,6 +539,27 @@ impl<'a> Ctx<'a> {
                     }
                     let skill_md = real.join("SKILL.md");
                     if !skill_md.is_file() {
+                        // `**/SKILL.md` readers look further down, but not into
+                        // installed packages, and only within the budget.
+                        let package = file_name.eq_ignore_ascii_case("node_modules");
+                        if depth > 1 && !extra.nested.is_empty() && !package {
+                            if self.nested_left == 0 {
+                                self.nested_cut = true;
+                                continue;
+                            }
+                            self.nested_left -= 1;
+                            let nested = extra.nested.clone();
+                            self.walk(
+                                kind,
+                                &path,
+                                layout,
+                                &nested,
+                                err_owner,
+                                extra,
+                                linked,
+                                depth - 1,
+                            );
+                        }
                         continue;
                     }
                     // A SKILL.md that is itself a link may point anywhere. It is
@@ -474,6 +619,12 @@ impl<'a> Ctx<'a> {
             } else {
                 None
             };
+            // The Strata app's own switch for skills written in its Skills page.
+            let pref = extra.strata_pref_prefix.and_then(|prefix| {
+                self.strata_skill_prefs
+                    .get(&format!("{prefix}{file_name}"))
+                    .copied()
+            });
             let readers = readers
                 .iter()
                 .map(|(h, role)| {
@@ -486,7 +637,7 @@ impl<'a> Ctx<'a> {
                     let enabled = if *role == Role::Plugin {
                         extra.plugin_enabled
                     } else {
-                        Some(true)
+                        Some(pref.unwrap_or(true))
                     };
                     (Reader { harness: *h, via }, enabled)
                 })
@@ -494,6 +645,7 @@ impl<'a> Ctx<'a> {
             self.locations.push(Location {
                 kind,
                 name,
+                seen: path.clone(),
                 real,
                 content,
                 readers,
@@ -512,7 +664,13 @@ impl<'a> Ctx<'a> {
 
     /// Enabled state of `kind` named any of `names` for harness `h`
     /// (plugin-provided readers carry their plugin's state already).
-    fn reader_enabled(&self, kind: Kind, h: HarnessId, names: &[String]) -> Option<bool> {
+    fn reader_enabled(
+        &self,
+        kind: Kind,
+        h: HarnessId,
+        names: &[String],
+        info: &MergeInfo,
+    ) -> Option<bool> {
         match (h, kind) {
             // `skillOverrides: {"name": "off"}` hides a skill (commands are skills).
             (HarnessId::Claude, Kind::Skill | Kind::Command) => Some(!names.iter().any(|n| {
@@ -525,6 +683,11 @@ impl<'a> Ctx<'a> {
                     .iter()
                     .any(|n| self.copilot_disabled_skills.contains(n)),
             ),
+            (HarnessId::Opencode, Kind::Skill) => Some(!self.opencode.skill_denied(names)),
+            (HarnessId::Opencode, Kind::Agent) => {
+                Some(!info.fm_disabled && !self.opencode.agent_disabled(names))
+            }
+            (HarnessId::Codex, Kind::Skill) => self.codex.skill_enabled(names, &info.skill_files),
             _ => Some(true),
         }
     }
@@ -554,26 +717,58 @@ impl<'a> Ctx<'a> {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let (fm_name, description) = match self.fs.read(&first.content, MAX_FRONTMATTER_BYTES) {
-                Ok(b) => {
-                    let text = String::from_utf8_lossy(&b.data);
-                    match frontmatter::parse(&text) {
-                        frontmatter::Parsed::Ok(f) => (f.name, f.description.unwrap_or_default()),
-                        frontmatter::Parsed::Missing => {
-                            warnings.push(format!("{file_label} に frontmatter がありません"));
+            let is_toml = file_label.to_ascii_lowercase().ends_with(".toml");
+            let mut fm_disabled = false;
+            let (fm_name, description) = if is_toml {
+                // A TOML agent can also carry config overrides (MCP servers
+                // with their env); only `name` and `description` are taken.
+                match self.fs.read_all(&first.content, MAX_CONFIG_BYTES) {
+                    Ok(b) => match parse_toml(&b) {
+                        Some(v) => {
+                            let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::trim);
+                            (
+                                s("name").filter(|n| !n.is_empty()).map(str::to_string),
+                                s("description").unwrap_or_default().to_string(),
+                            )
+                        }
+                        None => {
+                            warnings.push(format!(
+                                "{file_label} を読めませんでした(TOML の形式が正しくありません)"
+                            ));
                             (None, String::new())
                         }
-                        frontmatter::Parsed::Invalid(f) => {
-                            warnings.push(format!(
-                                "{file_label} の frontmatter を解釈できませんでした(YAML の形式が正しくありません)"
-                            ));
-                            (f.name, f.description.unwrap_or_default())
-                        }
+                    },
+                    Err(e) => {
+                        warnings.push(self.read_failure(&first.content, &e));
+                        (None, String::new())
                     }
                 }
-                Err(e) => {
-                    warnings.push(self.read_failure(&first.content, &e));
-                    (None, String::new())
+            } else {
+                match self.fs.read(&first.content, MAX_FRONTMATTER_BYTES) {
+                    Ok(b) => {
+                        let text = String::from_utf8_lossy(&b.data);
+                        match frontmatter::parse(&text) {
+                            frontmatter::Parsed::Ok(f) => {
+                                fm_disabled = f.disabled == Some(true);
+                                (f.name, f.description.unwrap_or_default())
+                            }
+                            frontmatter::Parsed::Missing => {
+                                warnings.push(format!("{file_label} に frontmatter がありません"));
+                                (None, String::new())
+                            }
+                            frontmatter::Parsed::Invalid(f) => {
+                                warnings.push(format!(
+                                    "{file_label} の frontmatter を解釈できませんでした(YAML の形式が正しくありません)"
+                                ));
+                                fm_disabled = f.disabled == Some(true);
+                                (f.name, f.description.unwrap_or_default())
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warnings.push(self.read_failure(&first.content, &e));
+                        (None, String::new())
+                    }
                 }
             };
             let mut names: Vec<String> = locs.iter().map(|l| l.name.clone()).collect();
@@ -582,15 +777,28 @@ impl<'a> Ctx<'a> {
             }
             names.sort();
             names.dedup();
+            let mut skill_files: Vec<String> = Vec::new();
+            if kind == Kind::Skill {
+                for loc in &locs {
+                    skill_files.push(normalize(&loc.seen.join("SKILL.md")));
+                    skill_files.push(normalize(&loc.content));
+                }
+            }
+            let info = MergeInfo {
+                skill_files,
+                fm_disabled,
+            };
 
             // One reader per harness, with its best `via`.
             let mut per_harness: BTreeMap<HarnessId, (Via, Option<bool>)> = BTreeMap::new();
             for loc in &locs {
-                for (r, plugin_enabled) in &loc.readers {
+                for (r, loc_enabled) in &loc.readers {
                     let enabled = if r.via == Via::Plugin {
-                        *plugin_enabled
+                        *loc_enabled
+                    } else if *loc_enabled == Some(false) {
+                        Some(false)
                     } else {
-                        self.reader_enabled(kind, r.harness, &names)
+                        self.reader_enabled(kind, r.harness, &names, &info)
                     };
                     let slot = per_harness.entry(r.harness).or_insert((r.via, enabled));
                     if r.via < slot.0 {
@@ -648,10 +856,10 @@ impl<'a> Ctx<'a> {
                 path: Some(shown),
                 shared_real_path: shared,
                 project: None,
-                content_file: Some(file_label),
+                content_file: (!is_toml).then_some(file_label),
                 mcp: None,
                 warnings,
-                content_path: Some(first.content.clone()),
+                content_path: (!is_toml).then(|| first.content.clone()),
                 readers,
             });
         }
@@ -693,8 +901,36 @@ impl<'a> Ctx<'a> {
         config_file: &Path,
         enabled: Option<bool>,
     ) {
+        let shape = mcp::json_shape(entry);
+        self.push_mcp_shape(
+            harness,
+            name,
+            shape,
+            String::new(),
+            scope,
+            project,
+            config_file,
+            enabled,
+        );
+    }
+
+    /// Adds one MCP server from its [`mcp::Shape`]; `None` is reported as a
+    /// server entry of an unexpected form.
+    #[allow(clippy::too_many_arguments)]
+    fn push_mcp_shape(
+        &mut self,
+        harness: HarnessId,
+        name: &str,
+        shape: Option<mcp::Shape<'_>>,
+        description: String,
+        scope: Scope,
+        project: Option<&Path>,
+        config_file: &Path,
+        enabled: Option<bool>,
+    ) {
         let config = self.display.path(config_file);
-        let Some(summary) = mcp::summarize(entry, &config) else {
+        let probe = &self.probe;
+        let Some(summary) = shape.map(|s| s.summary(&config, &|p| probe.is_file(p))) else {
             self.error(
                 harness,
                 format!("{config} の MCP サーバー「{name}」の設定が想定と違う形式です"),
@@ -715,7 +951,7 @@ impl<'a> Ctx<'a> {
             id: util::asset_id(Kind::Mcp.as_str(), &key),
             kind: Kind::Mcp,
             name: name.to_string(),
-            description: String::new(),
+            description,
             readers: vec![Reader {
                 harness,
                 via: Via::Direct,
@@ -827,8 +1063,8 @@ impl<'a> Ctx<'a> {
         let extra = Extra {
             source: Some(Source::plugin(plugin_name)),
             plugin_enabled: enabled,
-            use_lock: false,
             scope: Some(scope),
+            ..Extra::default()
         };
         let readers = [(harness, Role::Plugin)];
         self.scan_dir(
@@ -896,6 +1132,38 @@ impl<'a> Ctx<'a> {
 /// `(description, name, manifest file)` of a plugin manifest.
 type Manifest = (String, Option<String>, PathBuf);
 
+/// TOML text → JSON value (read-only use). `None` for invalid UTF-8 or TOML.
+fn parse_toml(bytes: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    toml::from_str::<Value>(text).ok()
+}
+
+/// `*` / `?` wildcard match (OpenCode permission patterns).
+fn wildcard(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star, mut mark) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
 fn strip_suffix_ci<'s>(s: &'s str, suffix: &str) -> Option<&'s str> {
     let cut = s.len().checked_sub(suffix.len())?;
     let (head, tail) = (s.get(..cut)?, s.get(cut..)?);
@@ -942,6 +1210,74 @@ mod tests {
             Some("vercel-labs/skills")
         );
         assert_eq!(github_owner_repo("https://gitlab.com/a/b"), None);
+    }
+
+    /// A root with more folders than the budget is cut short and reported
+    /// for the harnesses that search it; `node_modules` is never entered.
+    #[test]
+    fn nested_search_has_a_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        std::fs::create_dir_all(home.join(".config").join("opencode")).unwrap();
+        let skills = home.join(".agents").join("skills");
+        for i in 0..10 {
+            std::fs::create_dir_all(skills.join("big").join(format!("d{i}"))).unwrap();
+        }
+        let write = |rel: &str| {
+            let f = skills.join(rel).join("SKILL.md");
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(
+                &f,
+                format!(
+                    "---
+name: {rel}
+---
+"
+                ),
+            )
+            .unwrap();
+        };
+        write("zz/deep");
+        write("node_modules/pkg");
+        let paths = Paths::from_home(home);
+        let run = |limit: usize| {
+            let mut ctx = Ctx::new(&paths);
+            ctx.nested_limit = limit;
+            ctx.run();
+            ctx.finish()
+        };
+        let cut = "~/.agents/skills の下が大きすぎるため、途中までしか読んでいません";
+        let r = run(3);
+        let oc = &r.harnesses[HarnessId::Opencode.index()].errors;
+        assert_eq!(oc, &[cut.to_string()], "{oc:?}");
+        assert!(
+            !r.assets.iter().any(|a| a.name == "zz/deep"),
+            "cut before zz"
+        );
+        let r = run(MAX_NESTED_DIRS);
+        assert!(r.harnesses.iter().all(|h| h.errors.is_empty()));
+        assert!(r.assets.iter().any(|a| a.name == "zz/deep"));
+        assert!(!r.assets.iter().any(|a| a.name == "node_modules/pkg"));
+    }
+
+    #[test]
+    fn wildcards() {
+        assert!(wildcard("*", "anything"));
+        assert!(wildcard("internal-*", "internal-x"));
+        assert!(!wildcard("internal-*", "x-internal"));
+        assert!(wildcard("a?c", "abc"));
+        assert!(wildcard("pdf", "pdf"));
+        assert!(!wildcard("pdf", "pdfx"));
+        assert!(wildcard("*-*", "a-b"));
+        assert!(!wildcard("", "a"));
+    }
+
+    #[test]
+    fn toml_values() {
+        let v = parse_toml(b"a = 1\n[t]\nb = \"x\"\n").unwrap();
+        assert_eq!(v["t"]["b"], "x");
+        assert!(parse_toml(b"[broken").is_none());
+        assert!(parse_toml(&[0xff, 0xfe]).is_none());
     }
 
     #[test]

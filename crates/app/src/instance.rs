@@ -137,8 +137,9 @@ pub fn is_launch_code(code: &str) -> bool {
 /// Result of [`acquire_or_ask`].
 #[derive(Debug)]
 pub enum Launch {
-    /// This process took the lock and must serve.
-    Serve(InstanceLock),
+    /// This process took the lock and must serve. Boxed: the lock carries
+    /// the whole path table.
+    Serve(Box<InstanceLock>),
     /// Another instance is serving and issued a launch code.
     Running { port: u16, code: String },
 }
@@ -153,7 +154,7 @@ pub async fn acquire_or_ask(paths: &Paths, wait: Duration) -> io::Result<Launch>
     let mut last_err = io::Error::other("起動中の acm の情報がありません");
     loop {
         if let Some(lock) = try_acquire(paths)? {
-            return Ok(Launch::Serve(lock));
+            return Ok(Launch::Serve(Box::new(lock)));
         }
         match read_info(paths) {
             Ok(Some(info)) => match request_launch_code(&info, Duration::from_secs(2)).await {

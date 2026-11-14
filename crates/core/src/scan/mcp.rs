@@ -1,6 +1,14 @@
 //! MCP server entries → [`McpSummary`]. Only the shape survives: the executable's
 //! file name, the number of args, key names of `env` / `headers`, and the URL
 //! without user info, query or fragment. Values never leave this module.
+//!
+//! Every harness writes its servers differently. The adapters turn an entry
+//! into a [`Shape`] (borrowing the values) and [`Shape::summary`] reduces it;
+//! [`summarize`] is the `mcpServers` / `servers` JSON form of Claude Code,
+//! Copilot and VS Code.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 use serde_json::Value;
 
@@ -51,11 +59,13 @@ fn starts_new_argument(token: &str) -> bool {
 ///   first one ending in an executable extension, and only when that joined
 ///   drive path exists as a file (`C:\Program Files\nodejs\node.exe --x`).
 ///   A path with spaces cannot be told apart from `C:\tools\run x\TOKEN.sh`
-///   by its text alone, so the file system decides; UNC paths are never
-///   looked up (no network access);
+///   by its text alone, so the file system decides. When the joined path is
+///   not a file, the answer is `None`: the first token alone (`Program`) would
+///   be a wrong name. Only local fixed drives are looked up ([`FileProbe`]);
 /// * otherwise the first token (`npx -y pkg`, `env KEY=V node.exe`).
 pub fn command_file_name(command: &str) -> Option<String> {
-    command_file_name_with(command, &|p| std::path::Path::new(p).is_file())
+    let probe = FileProbe::new();
+    command_file_name_with(command, &|p| probe.is_file(p))
 }
 
 /// [`command_file_name`] with an injectable "is this an existing file" check.
@@ -76,14 +86,115 @@ pub fn command_file_name_with(command: &str, is_file: &dyn Fn(&str) -> bool) -> 
             acc.push(' ');
             acc.push_str(t);
             if has_exe_ext(t) {
-                if is_file(&acc) {
-                    return safe_name(file_name(&acc));
-                }
-                break;
+                // Either the whole path names a file, or nothing safe can be said.
+                return if is_file(&acc) {
+                    safe_name(file_name(&acc))
+                } else {
+                    None
+                };
             }
         }
     }
     safe_name(file_name(c.split_whitespace().next().unwrap_or("")))
+}
+
+/// The program of an argv-style command (`["node", "server.js"]`, Codex's
+/// `command`, Strata's program): one path without inline arguments, so a
+/// drive path with spaces ending in an executable extension is taken as it is
+/// (`C:\Program Files\nodejs\node.exe`), as long as no part of it looks like
+/// an argument. Any other value with whitespace may carry arguments
+/// (`"npx -y pkg"` written as the program); it gets the
+/// [`command_file_name_with`] treatment.
+pub fn program_file_name(program: &str, is_file: &dyn Fn(&str) -> bool) -> Option<String> {
+    let p = program.trim();
+    if p.contains(char::is_whitespace) {
+        let mut tokens = p.split(' ');
+        let first = tokens.next().unwrap_or("");
+        let one_path = has_drive(first)
+            && has_exe_ext(p)
+            && !p.contains(['\t', '\n', '\r'])
+            && tokens.all(|t| !t.is_empty() && !starts_new_argument(t));
+        if !one_path {
+            return command_file_name_with(p, is_file);
+        }
+    }
+    safe_name(file_name(p))
+}
+
+/// Cached "is this an existing file" check for one scan.
+///
+/// Only paths on a local fixed drive (`DRIVE_FIXED`) or a RAM disk are looked
+/// up. Mapped network drives, removable and optical drives, UNC paths and
+/// anything else answer "no" without touching the file system: a
+/// disconnected network drive or an empty card reader must not stall a scan
+/// (or pop up a "no disk" prompt). The drive type of each letter and the
+/// answer for each path are remembered, so one scan asks at most once.
+#[derive(Debug)]
+pub struct FileProbe {
+    /// "Is this drive letter local?" ([`drive_is_local`]; replaced in tests).
+    drive_check: fn(u8) -> bool,
+    drives: RefCell<HashMap<u8, bool>>,
+    files: RefCell<HashMap<String, bool>>,
+}
+
+impl Default for FileProbe {
+    fn default() -> Self {
+        Self::with_drive_check(drive_is_local)
+    }
+}
+
+impl FileProbe {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A probe that asks `drive_check` whether a drive letter may be looked up.
+    pub fn with_drive_check(drive_check: fn(u8) -> bool) -> Self {
+        Self {
+            drive_check,
+            drives: RefCell::default(),
+            files: RefCell::default(),
+        }
+    }
+
+    pub fn is_file(&self, path: &str) -> bool {
+        if let Some(&known) = self.files.borrow().get(path) {
+            return known;
+        }
+        let b = path.as_bytes();
+        let answer = has_drive(path)
+            && b.get(2).is_some_and(|c| *c == b'\\' || *c == b'/')
+            && self.drive_is_local(b[0].to_ascii_uppercase())
+            && std::path::Path::new(path).is_file();
+        self.files.borrow_mut().insert(path.to_string(), answer);
+        answer
+    }
+
+    fn drive_is_local(&self, letter: u8) -> bool {
+        if let Some(&known) = self.drives.borrow().get(&letter) {
+            return known;
+        }
+        let local = (self.drive_check)(letter);
+        self.drives.borrow_mut().insert(letter, local);
+        local
+    }
+}
+
+/// `true` for a fixed disk or a RAM disk (see [`FileProbe`]).
+#[cfg(windows)]
+fn drive_is_local(letter: u8) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_FIXED: u32 = 3;
+    const DRIVE_RAMDISK: u32 = 6;
+    let root: [u16; 4] = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    kind == DRIVE_FIXED || kind == DRIVE_RAMDISK
+}
+
+#[cfg(not(windows))]
+fn drive_is_local(_letter: u8) -> bool {
+    false
 }
 
 /// `true` when `authority` cannot be a host: it has a `:` that is not followed
@@ -149,47 +260,107 @@ pub fn mask_url(url: &str) -> String {
     out
 }
 
-fn keys(v: Option<&Value>) -> Option<Vec<String>> {
-    let mut k: Vec<String> = v?.as_object()?.keys().cloned().collect();
-    if k.is_empty() {
-        return None;
-    }
-    k.sort();
-    Some(k)
+/// Key names of an object (values are never looked at).
+pub fn keys(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_object)
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
-/// Summarises one server entry. `None` when the entry is not an object.
-pub fn summarize(entry: &Value, config_file: &str) -> Option<McpSummary> {
+/// How the executable is written.
+#[derive(Debug, Clone, Copy)]
+pub enum Command<'a> {
+    /// A command line that may hold inline arguments (`"npx -y pkg"`).
+    Line(&'a str),
+    /// The program alone (argv\[0\]); see [`program_file_name`].
+    Program(&'a str),
+}
+
+/// The parts of a server entry that a summary may show. Built by the
+/// adapters from borrowed values; only [`Shape::summary`] turns it into
+/// output.
+#[derive(Debug, Clone, Default)]
+pub struct Shape<'a> {
+    /// Declared transport (`type`), lower-cased by [`Shape::summary`].
+    pub kind: Option<&'a str>,
+    pub command: Option<Command<'a>>,
+    pub arg_count: Option<usize>,
+    pub url: Option<&'a str>,
+    pub env_keys: Vec<String>,
+    pub header_keys: Vec<String>,
+}
+
+impl Shape<'_> {
+    pub fn summary(&self, config_file: &str, is_file: &dyn Fn(&str) -> bool) -> McpSummary {
+        let ty = self.kind.map(str::to_ascii_lowercase);
+        let transport = match ty.as_deref() {
+            Some("stdio") | Some("local") => Transport::Stdio,
+            Some("http") | Some("streamable-http") | Some("streamablehttp") | Some("remote") => {
+                Transport::Http
+            }
+            Some("sse") => Transport::Sse,
+            Some(_) => Transport::Unknown,
+            None if self.command.is_some() => Transport::Stdio,
+            None if self.url.is_some() => Transport::Http,
+            None => Transport::Unknown,
+        };
+        let command = self.command.and_then(|c| match c {
+            Command::Line(s) => command_file_name_with(s, is_file),
+            Command::Program(s) => program_file_name(s, is_file),
+        });
+        let sorted = |k: &[String]| {
+            let mut k = k.to_vec();
+            k.sort();
+            k.dedup();
+            (!k.is_empty()).then_some(k)
+        };
+        McpSummary {
+            transport,
+            command,
+            arg_count: if self.command.is_some() {
+                Some(self.arg_count.unwrap_or(0))
+            } else {
+                self.arg_count
+            },
+            url: self.url.map(mask_url),
+            env_keys: sorted(&self.env_keys),
+            header_keys: sorted(&self.header_keys),
+            config_file: Some(config_file.to_string()),
+        }
+    }
+}
+
+/// The `mcpServers` / `servers` JSON form (`command` string + `args`, `env`,
+/// `headers`). `None` when the entry is not an object.
+pub fn json_shape(entry: &Value) -> Option<Shape<'_>> {
     let obj = entry.as_object()?;
-    let ty = obj
-        .get("type")
-        .and_then(Value::as_str)
-        .map(str::to_ascii_lowercase);
-    let command = obj.get("command").and_then(Value::as_str);
-    let url = obj.get("url").and_then(Value::as_str);
-    let transport = match ty.as_deref() {
-        Some("stdio") | Some("local") => Transport::Stdio,
-        Some("http") | Some("streamable-http") | Some("streamablehttp") => Transport::Http,
-        Some("sse") => Transport::Sse,
-        Some(_) => Transport::Unknown,
-        None if command.is_some() => Transport::Stdio,
-        None if url.is_some() => Transport::Http,
-        None => Transport::Unknown,
-    };
-    let args = obj.get("args").and_then(Value::as_array).map(Vec::len);
-    Some(McpSummary {
-        transport,
-        command: command.and_then(command_file_name),
-        arg_count: if command.is_some() {
-            Some(args.unwrap_or(0))
-        } else {
-            args
-        },
-        url: url.map(mask_url),
+    Some(Shape {
+        kind: obj.get("type").and_then(Value::as_str),
+        command: obj
+            .get("command")
+            .and_then(Value::as_str)
+            .map(Command::Line),
+        arg_count: obj.get("args").and_then(Value::as_array).map(Vec::len),
+        url: obj.get("url").and_then(Value::as_str),
         env_keys: keys(obj.get("env")),
         header_keys: keys(obj.get("headers")),
-        config_file: Some(config_file.to_string()),
     })
+}
+
+/// Summarises one server entry of the JSON form. `None` when the entry is
+/// not an object.
+pub fn summarize(entry: &Value, config_file: &str) -> Option<McpSummary> {
+    let probe = FileProbe::new();
+    summarize_with(entry, config_file, &|p| probe.is_file(p))
+}
+
+/// [`summarize`] with an injectable existence check.
+pub fn summarize_with(
+    entry: &Value,
+    config_file: &str,
+    is_file: &dyn Fn(&str) -> bool,
+) -> Option<McpSummary> {
+    Some(json_shape(entry)?.summary(config_file, is_file))
 }
 
 #[cfg(test)]
@@ -225,13 +396,14 @@ mod tests {
             command_file_name_with(node, &exists).as_deref(),
             Some("node.exe")
         );
-        // Without the file the text alone does not decide: first token only.
-        assert_eq!(
-            name(&format!("{node} --token abc")).as_deref(),
-            Some("Program")
-        );
+        // Without the file the text alone does not decide: no name at all
+        // (the first token, `Program`, would be wrong).
+        assert_eq!(name(&format!("{node} --token abc")), None);
+        assert_eq!(name(node), None);
         // Same shape as a path with spaces, but not a file: never the arg.
-        assert_eq!(name(r"C:\tools\run x\TOKEN123.sh").as_deref(), Some("run"));
+        assert_eq!(name(r"C:\tools\run x\TOKEN123.sh"), None);
+        // No join was tried (the next token starts an argument): first token.
+        assert_eq!(name(r"C:\tools\run --x y.exe").as_deref(), Some("run"));
         // Only drive paths are joined: even if "everything exists", a command
         // name or a `/` path is never joined with its arguments.
         let all = |_: &str| true;
@@ -263,8 +435,102 @@ mod tests {
         if std::path::Path::new(node).is_file() {
             assert_eq!(out.as_deref(), Some("node.exe"));
         } else {
-            assert_eq!(out.as_deref(), Some("Program"));
+            assert_eq!(out, None);
         }
+    }
+
+    /// Network paths are never looked up and answers are cached.
+    #[test]
+    fn probe_skips_unc_and_caches() {
+        let probe = FileProbe::new();
+        assert!(!probe.is_file(r"\\server\share\x.exe"));
+        assert!(!probe.is_file("relative\\x.exe"));
+        assert!(
+            !probe.is_file("C:"),
+            "drive-relative paths are not looked up"
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("tool.exe");
+        std::fs::write(&f, "").unwrap();
+        let s = f.to_string_lossy().into_owned();
+        let local = drive_is_local(s.as_bytes()[0].to_ascii_uppercase());
+        assert_eq!(probe.is_file(&s), local);
+        std::fs::remove_file(&f).unwrap();
+        // Cached: the answer does not change within one probe.
+        assert_eq!(probe.is_file(&s), local);
+        assert!(!FileProbe::new().is_file(&s));
+        assert_eq!(probe.files.borrow().len(), 4);
+    }
+
+    /// The drive type decides whether a path is looked up at all, and each
+    /// letter is asked once per probe.
+    #[test]
+    fn drive_type_gates_the_lookup() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn remote(_: u8) -> bool {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            false
+        }
+        fn local(_: u8) -> bool {
+            true
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("tool.exe");
+        std::fs::write(&f, "").unwrap();
+        let s = f.to_string_lossy().into_owned();
+        assert!(has_drive(&s), "temp dir on a drive letter: {s}");
+        // A drive that is not local is never looked up, even for a real file.
+        let probe = FileProbe::with_drive_check(remote);
+        assert!(!probe.is_file(&s));
+        assert!(!probe.is_file(&format!("{s}.other")));
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1, "one question per letter");
+        // A local drive is looked up.
+        let probe = FileProbe::with_drive_check(local);
+        assert!(probe.is_file(&s));
+        assert!(!probe.is_file(&format!("{s}.missing")));
+        // A command line with a spaced drive path follows the same rule.
+        let dir = tmp.path().join("my dir");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("tool.exe"), "").unwrap();
+        let line = format!("{} --flag", dir.join("tool.exe").to_string_lossy());
+        let p = FileProbe::with_drive_check(local);
+        assert_eq!(
+            command_file_name_with(&line, &|x| p.is_file(x)).as_deref(),
+            Some("tool.exe")
+        );
+        let r = FileProbe::with_drive_check(remote);
+        assert_eq!(command_file_name_with(&line, &|x| r.is_file(x)), None);
+    }
+
+    #[test]
+    fn program_names() {
+        let none = |_: &str| false;
+        assert_eq!(
+            program_file_name(r"C:\Program Files\nodejs\node.exe", &none).as_deref(),
+            Some("node.exe")
+        );
+        assert_eq!(program_file_name("uvx", &none).as_deref(), Some("uvx"));
+        // Arguments written into the program never come out.
+        assert_eq!(
+            program_file_name("npx -y @scope/SECRET-pkg", &none).as_deref(),
+            Some("npx")
+        );
+        assert_eq!(program_file_name("KEY=SECRET", &none), None);
+        // A path with spaces must not contain anything argument-like.
+        assert_eq!(
+            program_file_name(r"C:\tools\run --key SECRET.exe", &none).as_deref(),
+            Some("run")
+        );
+        assert_eq!(
+            program_file_name(r"C:\tools\run key=SECRET.exe", &none).as_deref(),
+            Some("run")
+        );
+        assert_eq!(
+            program_file_name(r"C:\a b\SECRET", &none).as_deref(),
+            Some("a")
+        );
+        assert_eq!(program_file_name("", &none), None);
     }
 
     /// Inline arguments must never come out as the command (review findings).

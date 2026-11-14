@@ -5,14 +5,20 @@
 //! it is set and non-empty. Tests point `ACM_HOME` (or [`Paths::from_home`]) at a
 //! temporary fake home so that nothing in the real profile is read or written.
 //!
-//! The harness path table (Claude Code, Copilot, the shared skill folder and the
-//! home directories used to detect OpenCode, Codex and Strata) lives here too.
-//! Two more roots exist besides home:
+//! The harness path table (Claude Code, Copilot, OpenCode, Codex, Strata and the
+//! shared skill folder) lives here too. Besides home, five roots can be moved by
+//! the environment. With `ACM_HOME` set, every one of them is derived from the
+//! fake home and the environment is ignored, so a test never reaches the real
+//! profile:
 //!
-//! * `%APPDATA%` (VS Code's user settings). When `ACM_HOME` is set it becomes
-//!   `<ACM_HOME>/AppData/Roaming`, so a fake home never reaches the real profile.
-//! * `$DSH_HOME` (Strata). With `ACM_HOME` set it is `<ACM_HOME>/.dsh`; otherwise
-//!   `DSH_HOME` when set, else `~/.dsh`.
+//! | root | from the environment | default and under `ACM_HOME` |
+//! |---|---|---|
+//! | `%APPDATA%` (VS Code) | `APPDATA` | `~/AppData/Roaming` |
+//! | `$XDG_CONFIG_HOME` (OpenCode) | `XDG_CONFIG_HOME` | `~/.config` |
+//! | `$XDG_DATA_HOME` (OpenCode's keys) | `XDG_DATA_HOME` | `~/.local/share` |
+//! | `$CODEX_HOME` (Codex) | `CODEX_HOME` | `~/.codex` |
+//! | `$DSH_HOME` (DeepSeek Harness, Strata's agent) | `DSH_HOME` | `~/.dsh` |
+//! | `$STRATA_HOME` (the Strata app's data) | `STRATA_HOME` | `~/.strata` |
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -22,6 +28,18 @@ pub const ACM_HOME_ENV: &str = "ACM_HOME";
 
 /// Environment variable of Strata's (DeepSeek Harness) home.
 pub const DSH_HOME_ENV: &str = "DSH_HOME";
+
+/// Environment variable of the Strata app's data folder.
+pub const STRATA_HOME_ENV: &str = "STRATA_HOME";
+
+/// Environment variable of Codex's home.
+pub const CODEX_HOME_ENV: &str = "CODEX_HOME";
+
+/// Environment variable of the XDG config root (OpenCode reads it on Windows too).
+pub const XDG_CONFIG_HOME_ENV: &str = "XDG_CONFIG_HOME";
+
+/// Environment variable of the XDG data root (OpenCode keeps `auth.json` there).
+pub const XDG_DATA_HOME_ENV: &str = "XDG_DATA_HOME";
 
 /// Name of the state directory under the home root.
 pub const STATE_DIR_NAME: &str = ".acm";
@@ -38,6 +56,10 @@ pub struct Paths {
     home: PathBuf,
     appdata: PathBuf,
     dsh_home: PathBuf,
+    config_home: PathBuf,
+    data_home: PathBuf,
+    codex_home: PathBuf,
+    strata_home: PathBuf,
 }
 
 /// An absolute path from a non-empty environment value.
@@ -50,7 +72,8 @@ fn env_dir(value: Option<OsString>) -> Option<PathBuf> {
 
 impl Paths {
     /// Resolves the home root from `ACM_HOME`, falling back to the OS home dir.
-    /// Without `ACM_HOME`, `%APPDATA%` and `$DSH_HOME` come from the environment.
+    /// Without `ACM_HOME`, the other roots come from the environment (see the
+    /// module docs); relative or empty values are ignored.
     pub fn resolve() -> Result<Self, PathsError> {
         let fake_home = std::env::var_os(ACM_HOME_ENV).filter(|v| !v.is_empty());
         let faked = fake_home.is_some();
@@ -64,6 +87,18 @@ impl Paths {
         }
         if let Some(d) = env_dir(std::env::var_os(DSH_HOME_ENV)) {
             paths.dsh_home = d;
+        }
+        if let Some(d) = env_dir(std::env::var_os(XDG_CONFIG_HOME_ENV)) {
+            paths.config_home = d;
+        }
+        if let Some(d) = env_dir(std::env::var_os(XDG_DATA_HOME_ENV)) {
+            paths.data_home = d;
+        }
+        if let Some(d) = env_dir(std::env::var_os(CODEX_HOME_ENV)) {
+            paths.codex_home = d;
+        }
+        if let Some(d) = env_dir(std::env::var_os(STRATA_HOME_ENV)) {
+            paths.strata_home = d;
         }
         Ok(paths)
     }
@@ -83,13 +118,17 @@ impl Paths {
             .ok_or(PathsError::NoHome)
     }
 
-    /// Builds the table from an explicit home root. `%APPDATA%` and `$DSH_HOME`
-    /// are derived from it (see the module docs).
+    /// Builds the table from an explicit home root. The other roots are derived
+    /// from it (see the module docs).
     pub fn from_home(home: impl Into<PathBuf>) -> Self {
         let home = home.into();
         Self {
             appdata: home.join("AppData").join("Roaming"),
             dsh_home: home.join(".dsh"),
+            config_home: home.join(".config"),
+            data_home: home.join(".local").join("share"),
+            codex_home: home.join(".codex"),
+            strata_home: home.join(".strata"),
             home,
         }
     }
@@ -103,6 +142,30 @@ impl Paths {
     /// Replaces the `$DSH_HOME` root (tests).
     pub fn with_dsh_home(mut self, dsh_home: impl Into<PathBuf>) -> Self {
         self.dsh_home = dsh_home.into();
+        self
+    }
+
+    /// Replaces the `$XDG_CONFIG_HOME` root (tests).
+    pub fn with_config_home(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.config_home = dir.into();
+        self
+    }
+
+    /// Replaces the `$XDG_DATA_HOME` root (tests).
+    pub fn with_data_home(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.data_home = dir.into();
+        self
+    }
+
+    /// Replaces the `$CODEX_HOME` root (tests).
+    pub fn with_codex_home(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.codex_home = dir.into();
+        self
+    }
+
+    /// Replaces the `$STRATA_HOME` root (tests).
+    pub fn with_strata_home(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.strata_home = dir.into();
         self
     }
 
@@ -246,19 +309,68 @@ impl Paths {
         self.home.join(".agents").join(".skill-lock.json")
     }
 
-    /// `~/.config/opencode`
+    // ---- OpenCode ----------------------------------------------------------------
+
+    /// `$XDG_CONFIG_HOME/opencode` (`~/.config/opencode`).
     pub fn opencode_dir(&self) -> PathBuf {
-        self.home.join(".config").join("opencode")
+        self.config_home.join("opencode")
     }
 
-    /// `~/.codex`
+    /// Global config files in load order (a later file wins): `opencode.json`,
+    /// then `opencode.jsonc`.
+    pub fn opencode_configs(&self) -> [PathBuf; 2] {
+        let d = self.opencode_dir();
+        [d.join("opencode.json"), d.join("opencode.jsonc")]
+    }
+
+    /// `$XDG_DATA_HOME/opencode/auth.json` (`~/.local/share/...`): OpenCode's
+    /// provider keys (never read).
+    pub fn opencode_auth(&self) -> PathBuf {
+        self.data_home.join("opencode").join("auth.json")
+    }
+
+    // ---- Codex -------------------------------------------------------------------
+
+    /// `$CODEX_HOME` (`~/.codex`).
     pub fn codex_dir(&self) -> PathBuf {
-        self.home.join(".codex")
+        self.codex_home.clone()
     }
 
-    /// `~/.codex/auth.json` (never read).
+    /// `$CODEX_HOME/config.toml`
+    pub fn codex_config(&self) -> PathBuf {
+        self.codex_home.join("config.toml")
+    }
+
+    /// `$CODEX_HOME/skills` (deprecated user skill folder, still read by Codex).
+    pub fn codex_skills(&self) -> PathBuf {
+        self.codex_home.join("skills")
+    }
+
+    /// `$CODEX_HOME/prompts` (custom prompts: deprecated, still documented).
+    pub fn codex_prompts(&self) -> PathBuf {
+        self.codex_home.join("prompts")
+    }
+
+    /// `$CODEX_HOME/agents` (custom agents, one TOML file each).
+    pub fn codex_agents(&self) -> PathBuf {
+        self.codex_home.join("agents")
+    }
+
+    /// `$CODEX_HOME/plugins/cache` (`<marketplace>/<plugin>/<version>/`).
+    pub fn codex_plugin_cache(&self) -> PathBuf {
+        self.codex_home.join("plugins").join("cache")
+    }
+
+    /// `$CODEX_HOME/auth.json` (never read).
     pub fn codex_auth(&self) -> PathBuf {
-        self.codex_dir().join("auth.json")
+        self.codex_home.join("auth.json")
+    }
+
+    // ---- Strata (DeepSeek Harness) ------------------------------------------------
+
+    /// `$DSH_HOME/skills`
+    pub fn dsh_skills(&self) -> PathBuf {
+        self.dsh_home.join("skills")
     }
 
     /// `$DSH_HOME/.credentials.yaml` (never read).
@@ -266,15 +378,49 @@ impl Paths {
         self.dsh_home.join(".credentials.yaml")
     }
 
+    /// `$STRATA_HOME` (`~/.strata`): the Strata app's data.
+    pub fn strata_home(&self) -> &Path {
+        &self.strata_home
+    }
+
+    /// `$STRATA_HOME/data/state.json`: the app's settings, including
+    /// Settings → Tools (`agentTools`). It holds keys too; only the tool list
+    /// and the skill switches are deserialised.
+    pub fn strata_state(&self) -> PathBuf {
+        self.strata_home.join("data").join("state.json")
+    }
+
+    /// `$STRATA_HOME/data/skills`: skills written in the app's Skills page.
+    pub fn strata_skills(&self) -> PathBuf {
+        self.strata_home.join("data").join("skills")
+    }
+
+    /// `$STRATA_HOME/data/agent/home`: the `DSH_HOME` the app gives its agent.
+    pub fn strata_agent_home(&self) -> PathBuf {
+        self.strata_home.join("data").join("agent").join("home")
+    }
+
     /// Files acm must never open. `.env` files are refused by name in
-    /// [`crate::safefs`].
-    pub fn denied_files(&self) -> [PathBuf; 4] {
-        [
+    /// [`crate::safefs`]. Default locations are listed as well as moved ones.
+    pub fn denied_files(&self) -> Vec<PathBuf> {
+        let mut out = vec![
             self.claude_credentials(),
             self.codex_auth(),
+            self.home.join(".codex").join("auth.json"),
             self.dsh_credentials(),
+            self.home.join(".dsh").join(".credentials.yaml"),
+            self.strata_agent_home().join(".credentials.yaml"),
             self.copilot_config(),
-        ]
+            self.opencode_auth(),
+            self.home
+                .join(".local")
+                .join("share")
+                .join("opencode")
+                .join("auth.json"),
+        ];
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Creates `~/.acm` if it does not exist.
@@ -332,6 +478,70 @@ mod tests {
         assert_eq!(
             p.shared_skills(),
             Path::new("h").join(".agents").join("skills")
+        );
+        assert_eq!(
+            p.opencode_dir(),
+            Path::new("h").join(".config").join("opencode")
+        );
+        assert_eq!(
+            p.codex_config(),
+            Path::new("h").join(".codex").join("config.toml")
+        );
+        assert_eq!(
+            p.strata_state(),
+            Path::new("h")
+                .join(".strata")
+                .join("data")
+                .join("state.json")
+        );
+        let p = p
+            .with_config_home("xdg")
+            .with_codex_home("cx")
+            .with_strata_home("st");
+        assert_eq!(p.opencode_dir(), Path::new("xdg").join("opencode"));
+        assert_eq!(p.codex_auth(), Path::new("cx").join("auth.json"));
+        let denied = p.denied_files();
+        assert!(denied.contains(&Path::new("cx").join("auth.json")));
+        assert!(denied.contains(&Path::new("h").join(".codex").join("auth.json")));
+        assert!(
+            denied.contains(
+                &Path::new("st")
+                    .join("data")
+                    .join("agent")
+                    .join("home")
+                    .join(".credentials.yaml")
+            )
+        );
+    }
+
+    /// Moved roots add their credential files; the default locations stay
+    /// denied too.
+    #[test]
+    fn moved_roots_keep_both_credential_locations() {
+        let p = Paths::from_home("h")
+            .with_dsh_home("dsh")
+            .with_data_home("xdg-data");
+        let denied = p.denied_files();
+        for f in [
+            Path::new("dsh").join(".credentials.yaml"),
+            Path::new("h").join(".dsh").join(".credentials.yaml"),
+            Path::new("xdg-data").join("opencode").join("auth.json"),
+            Path::new("h")
+                .join(".local")
+                .join("share")
+                .join("opencode")
+                .join("auth.json"),
+        ] {
+            assert!(denied.contains(&f), "{f:?} missing from {denied:?}");
+        }
+        // Under the fake home, the data root is derived from it.
+        assert_eq!(
+            Paths::from_home("h").opencode_auth(),
+            Path::new("h")
+                .join(".local")
+                .join("share")
+                .join("opencode")
+                .join("auth.json")
         );
     }
 

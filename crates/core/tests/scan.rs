@@ -37,7 +37,7 @@ fn harness_detection() {
             (HarnessId::Copilot, true),
             (HarnessId::Opencode, true),
             (HarnessId::Codex, true),
-            (HarnessId::Strata, false),
+            (HarnessId::Strata, true),
         ]
     );
     let names: Vec<&str> = r.harnesses.iter().map(|h| h.name.as_str()).collect();
@@ -45,18 +45,37 @@ fn harness_detection() {
         names,
         ["Claude Code", "Copilot", "OpenCode", "Codex", "Strata"]
     );
+    assert!(
+        r.harnesses
+            .iter()
+            .all(|h| h.id == HarnessId::Claude || h.errors.is_empty()),
+        "{:?}",
+        r.harnesses
+    );
 
-    // Strata via $DSH_HOME.
-    fs::create_dir_all(fx.home.join("dsh-elsewhere")).unwrap();
-    let p = fx
+    // Strata: neither $DSH_HOME nor $STRATA_HOME → not detected, and it no
+    // longer reads the shared folder.
+    let none = fx
         .paths
         .clone()
-        .with_dsh_home(fx.home.join("dsh-elsewhere"));
-    let r = scan::scan(&p);
-    assert!(r.harnesses[HarnessId::Strata.index()].detected);
-    // Strata now reads the shared folder too.
+        .with_dsh_home(fx.home.join("no-dsh"))
+        .with_strata_home(fx.home.join("no-strata"));
+    let r = scan::scan(&none);
+    assert!(!r.harnesses[HarnessId::Strata.index()].detected);
     let a = find(&r, Kind::Skill, "shared-only");
-    assert!(readers(a).contains(&(HarnessId::Strata, Via::Shared)));
+    assert!(!readers(a).contains(&(HarnessId::Strata, Via::Shared)));
+    assert!(!r.assets.iter().any(|a| a.name == "st-agent-skill"));
+    // Either root alone is enough.
+    fs::create_dir_all(fx.home.join("dsh-elsewhere")).unwrap();
+    for p in [
+        none.clone().with_dsh_home(fx.home.join("dsh-elsewhere")),
+        none.clone().with_strata_home(fx.home.join(".strata")),
+    ] {
+        let r = scan::scan(&p);
+        assert!(r.harnesses[HarnessId::Strata.index()].detected);
+        let a = find(&r, Kind::Skill, "shared-only");
+        assert!(readers(a).contains(&(HarnessId::Strata, Via::Shared)));
+    }
 }
 
 #[test]
@@ -72,6 +91,7 @@ fn skills_are_merged_by_real_path() {
             (HarnessId::Copilot, Via::Link),
             (HarnessId::Opencode, Via::Shared),
             (HarnessId::Codex, Via::Shared),
+            (HarnessId::Strata, Via::Shared),
         ]
     );
     assert!(linked.shared_real_path);
@@ -99,7 +119,9 @@ fn skills_are_merged_by_real_path() {
         readers(real),
         [
             (HarnessId::Claude, Via::Direct),
-            (HarnessId::Copilot, Via::Shared)
+            (HarnessId::Copilot, Via::Shared),
+            // OpenCode reads ~/.claude/skills too.
+            (HarnessId::Opencode, Via::Shared),
         ]
     );
     assert_eq!(real.enabled, Some(true), "name-only is not off");
@@ -116,6 +138,7 @@ fn skills_are_merged_by_real_path() {
             (HarnessId::Copilot, Via::Shared),
             (HarnessId::Opencode, Via::Shared),
             (HarnessId::Codex, Via::Shared),
+            (HarnessId::Strata, Via::Shared),
         ]
     );
 
@@ -137,8 +160,15 @@ fn skills_are_merged_by_real_path() {
 fn enabled_states() {
     let fx = fixture::build();
     let r = scan::scan(&fx.paths);
+    // Off in Claude and Copilot, but OpenCode still reads it.
     let off = find(&r, Kind::Skill, "off-skill");
-    assert_eq!(off.enabled, Some(false));
+    assert_eq!(off.enabled, Some(true));
+    for h in ["Claude Code では無効", "Copilot では無効"] {
+        assert!(off.warnings.iter().any(|w| w.contains(h)), "{h}");
+    }
+    // Off for every harness that reads it.
+    assert_eq!(find(&r, Kind::Skill, "synced-skill").enabled, Some(false));
+    assert_eq!(find(&r, Kind::Skill, "cx-skill-off").enabled, Some(false));
     let partly = find(&r, Kind::Skill, "claude-off");
     assert_eq!(partly.enabled, Some(true));
     assert!(
@@ -540,7 +570,8 @@ fn malformed_json_is_an_error_not_empty() {
         "{ \"servers\": { // x\n",
     );
     let r = scan::scan(&fx.paths);
-    assert!(!r.assets.iter().any(|a| a.kind == Kind::Mcp));
+    assert!(!r.assets.iter().any(|a| a.kind == Kind::Mcp
+        && matches!(a.readers[0].harness, HarnessId::Claude | HarnessId::Copilot)));
     let cop = errors(&r, HarnessId::Copilot);
     assert!(
         cop.contains(
@@ -664,4 +695,428 @@ fn snapshot_of_full_response() {
         .expect("snapshot missing: run with UPDATE_SNAPSHOTS=1")
         .replace("\r\n", "\n");
     assert_eq!(actual, expected);
+}
+
+fn mcp_of(a: &Asset) -> &acm_core::model::McpSummary {
+    a.mcp.as_ref().unwrap()
+}
+
+fn strs(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn opencode_assets() {
+    let fx = fixture::build();
+    let r = scan::scan(&fx.paths);
+    let only_oc = |a: &Asset| readers(a) == [(HarnessId::Opencode, Via::Direct)];
+
+    // Agents: `agent/**`, `agents/`, `mode/`; switches in config and frontmatter.
+    let a = find(&r, Kind::Agent, "oc-agent");
+    assert!(only_oc(a));
+    assert_eq!(a.description, "OpenCode agent");
+    assert_eq!(a.enabled, Some(true));
+    assert_eq!(
+        find(&r, Kind::Agent, "oc-nested-agent").path.as_deref(),
+        Some("~/.config/opencode/agent/team/oc-nested-agent.md")
+    );
+    assert_eq!(find(&r, Kind::Agent, "oc-agent-off").enabled, Some(false));
+    assert_eq!(find(&r, Kind::Agent, "oc-mode").enabled, Some(false));
+    // Commands from both folder spellings.
+    assert!(only_oc(find(&r, Kind::Command, "oc-cmd")));
+    assert!(only_oc(find(&r, Kind::Command, "oc-cmd2")));
+    // Skills: own folders (both spellings, nested) and Claude's folder.
+    assert!(only_oc(find(&r, Kind::Skill, "oc-skill")));
+    assert_eq!(
+        find(&r, Kind::Skill, "oc-grouped").path.as_deref(),
+        Some("~/.config/opencode/skill/group/oc-grouped")
+    );
+    let synced = find(&r, Kind::Skill, "synced-skill");
+    assert_eq!(readers(synced), [(HarnessId::Opencode, Via::Shared)]);
+    assert_eq!(synced.enabled, Some(false), "permission.skill denies it");
+    let real = find(&r, Kind::Skill, "real-skill");
+    assert!(
+        real.warnings
+            .iter()
+            .any(|w| w.contains("OpenCode では無効")),
+        "{:?}",
+        real.warnings
+    );
+
+    // MCP: V1 (opencode.jsonc) and V2 (opencode.json).
+    let m = mcp_of(find(&r, Kind::Mcp, "oc-local"));
+    assert_eq!(m.command.as_deref(), Some("oc-srv.exe"));
+    assert_eq!(m.arg_count, Some(2));
+    assert_eq!(m.env_keys, Some(strs(&["OC_KEY"])));
+    assert_eq!(
+        m.config_file.as_deref(),
+        Some("~/.config/opencode/opencode.jsonc")
+    );
+    let remote = find(&r, Kind::Mcp, "oc-remote");
+    assert_eq!(remote.enabled, Some(true));
+    let m = mcp_of(remote);
+    assert_eq!(m.transport, acm_core::model::Transport::Http);
+    assert_eq!(m.url.as_deref(), Some("https://oc.example.com/mcp?…"));
+    assert_eq!(m.header_keys, Some(strs(&["Authorization"])));
+    assert_eq!(find(&r, Kind::Mcp, "oc-off").enabled, Some(false));
+    let v2 = find(&r, Kind::Mcp, "oc-v2");
+    assert_eq!(v2.enabled, Some(false));
+    assert_eq!(
+        mcp_of(v2).config_file.as_deref(),
+        Some("~/.config/opencode/opencode.json")
+    );
+
+    // Plugins: a local file and an npm spec; other files are not plugins.
+    let p = find(&r, Kind::Plugin, "oc-plugin");
+    assert_eq!(
+        p.path.as_deref(),
+        Some("~/.config/opencode/plugin/oc-plugin.ts")
+    );
+    assert_eq!(p.enabled, Some(true));
+    assert!(only_oc(find(&r, Kind::Plugin, "oc-npm-plugin@1.2.3")));
+    assert!(
+        !r.assets
+            .iter()
+            .any(|a| a.name == "README" && a.kind == Kind::Plugin)
+    );
+}
+
+#[test]
+fn codex_assets() {
+    let fx = fixture::build();
+    let r = scan::scan(&fx.paths);
+    let only_cx = |a: &Asset| readers(a) == [(HarnessId::Codex, Via::Direct)];
+
+    let stdio = find(&r, Kind::Mcp, "cx-stdio");
+    assert!(only_cx(stdio));
+    assert_eq!(stdio.enabled, Some(true));
+    let m = mcp_of(stdio);
+    assert_eq!(m.command.as_deref(), Some("npx"));
+    assert_eq!(m.arg_count, Some(2));
+    assert_eq!(m.env_keys, Some(strs(&["CX_FORWARD", "CX_KEY"])));
+    assert_eq!(m.config_file.as_deref(), Some("~/.codex/config.toml"));
+    let m = mcp_of(find(&r, Kind::Mcp, "cx-http"));
+    assert_eq!(m.transport, acm_core::model::Transport::Http);
+    assert_eq!(m.url.as_deref(), Some("https://cx.example.com/mcp?…"));
+    assert_eq!(m.header_keys, Some(strs(&["Authorization", "X-Api-Key"])));
+    let off = find(&r, Kind::Mcp, "cx-off");
+    assert_eq!(off.enabled, Some(false));
+    assert_eq!(mcp_of(off).command.as_deref(), Some("cx-off.exe"));
+
+    // Plugins: the config's switches, the cache's manifests.
+    let p = find(&r, Kind::Plugin, "cx-plugin");
+    assert_eq!(p.enabled, Some(true));
+    assert_eq!(p.description, "Codex plugin from its manifest");
+    assert_eq!(p.source.label, "cx-market");
+    assert_eq!(find(&r, Kind::Plugin, "cx-plugin-off").enabled, Some(false));
+    let orphan = find(&r, Kind::Plugin, "cx-orphan");
+    assert_eq!(orphan.enabled, None);
+    assert!(orphan.warnings.iter().any(|w| w.contains("記録がない")));
+    let ps = find(&r, Kind::Skill, "cx-plugin-skill");
+    assert_eq!(readers(ps), [(HarnessId::Codex, Via::Plugin)]);
+    assert_eq!(ps.source.label, "cx-plugin");
+
+    // Skills, prompts (top level only), agents (TOML).
+    assert!(only_cx(find(&r, Kind::Skill, "cx-skill")));
+    assert!(
+        !r.assets.iter().any(|a| a.name == "sys-skill"),
+        "hidden .system"
+    );
+    let prompt = find(&r, Kind::Command, "cx-prompt");
+    assert!(only_cx(prompt));
+    assert_eq!(prompt.description, "Codex custom prompt");
+    assert!(!r.assets.iter().any(|a| a.name == "deeper"));
+    let agent = find(&r, Kind::Agent, "cx-agent");
+    assert!(only_cx(agent));
+    assert_eq!(agent.description, "Codex custom agent");
+    // A TOML agent may carry config with secrets: no raw content is served.
+    assert_eq!(agent.content_file, None);
+    assert!(matches!(
+        acm_core::content::read(&fx.paths, agent),
+        Ok(None)
+    ));
+}
+
+#[test]
+fn strata_assets() {
+    let fx = fixture::build();
+    let r = scan::scan(&fx.paths);
+    let own = [(HarnessId::Strata, Via::Direct)];
+    assert_eq!(readers(find(&r, Kind::Skill, "dsh-skill")), own);
+    assert_eq!(readers(find(&r, Kind::Skill, "st-agent-skill")), own);
+    let created = find(&r, Kind::Skill, "st-created");
+    assert_eq!(readers(created), own);
+    assert_eq!(created.enabled, Some(false), "skillPreferences switch");
+
+    let http = find(&r, Kind::Mcp, "st-http");
+    assert_eq!(readers(http), own);
+    assert_eq!(http.enabled, Some(true));
+    assert_eq!(http.description, "Strata web tool server");
+    let m = mcp_of(http);
+    assert_eq!(m.url.as_deref(), Some("https://st.example.com/mcp?…"));
+    assert_eq!(m.config_file.as_deref(), Some("~/.strata/data/state.json"));
+    let prog = find(&r, Kind::Mcp, "st-prog");
+    assert_eq!(prog.enabled, Some(false));
+    assert_eq!(mcp_of(prog).command.as_deref(), Some("st-srv.exe"));
+    assert_eq!(mcp_of(prog).arg_count, Some(2));
+    // Instruction and command tools are not MCP servers of their own.
+    assert!(!r.assets.iter().any(|a| a.name == "st-instr"));
+}
+
+#[test]
+fn malformed_toml_and_jsonc_are_errors_not_empty() {
+    let fx = fixture::build();
+    fixture::write(
+        &fx.home.join(".codex/config.toml"),
+        "[mcp_servers.x\ncommand = \"SECRET-cmd\"\n",
+    );
+    fixture::write(
+        &fx.home.join(".config/opencode/opencode.jsonc"),
+        "{\n  // x\n  \"mcp\": {\"a\": SECRET-value,\n",
+    );
+    fixture::write(
+        &fx.home.join(".strata/data/state.json"),
+        "{\"agentTools\": [SECRET",
+    );
+    let r = scan::scan(&fx.paths);
+    let cx = errors(&r, HarnessId::Codex);
+    assert_eq!(
+        cx,
+        ["~/.codex/config.toml を読めませんでした(TOML の形式が正しくありません)"],
+        "{cx:?}"
+    );
+    let oc = errors(&r, HarnessId::Opencode);
+    assert_eq!(
+        oc,
+        ["~/.config/opencode/opencode.jsonc を読めませんでした(JSONC の形式が正しくありません)"]
+    );
+    let st = errors(&r, HarnessId::Strata);
+    assert_eq!(
+        st,
+        ["~/.strata/data/state.json を読めませんでした(JSON の形式が正しくありません)"]
+    );
+    // Nothing from the broken files; the rest still works.
+    for n in ["cx-stdio", "oc-local", "st-http"] {
+        assert!(!r.assets.iter().any(|a| a.name == n), "{n}");
+    }
+    assert!(
+        r.assets.iter().any(|a| a.name == "oc-v2"),
+        "opencode.json is fine"
+    );
+    assert!(r.assets.iter().any(|a| a.name == "cx-skill"));
+    assert!(!serde_json::to_string(&r).unwrap().contains("SECRET"));
+
+    // Valid files with unexpected shapes are errors too.
+    fixture::write(
+        &fx.home.join(".codex/config.toml"),
+        "mcp_servers = 3\nplugins = []\n",
+    );
+    fixture::write(
+        &fx.home.join(".config/opencode/opencode.jsonc"),
+        r#"{"mcp": {"no-type": {"enabled": true}}, "plugin": "x"}"#,
+    );
+    fixture::write(
+        &fx.home.join(".strata/data/state.json"),
+        r#"{"agentTools": {"custom": {"x": 1}}}"#,
+    );
+    let r = scan::scan(&fx.paths);
+    let cx = errors(&r, HarnessId::Codex);
+    assert!(
+        cx.iter()
+            .any(|e| e.contains("mcp_servers を読めませんでした")),
+        "{cx:?}"
+    );
+    assert!(
+        cx.iter().any(|e| e.contains("plugins を読めませんでした")),
+        "{cx:?}"
+    );
+    let oc = errors(&r, HarnessId::Opencode);
+    assert!(oc.iter().any(|e| e.contains("「no-type」")), "{oc:?}");
+    assert!(
+        oc.iter().any(|e| e.contains("plugin を読めませんでした")),
+        "{oc:?}"
+    );
+    let st = errors(&r, HarnessId::Strata);
+    assert!(st.iter().any(|e| e.contains("agentTools.custom")), "{st:?}");
+}
+
+/// Codex and the Strata app follow their moved homes.
+#[test]
+fn moved_homes_are_followed() {
+    let fx = fixture::build();
+    let cx = fx.home.join("cx-elsewhere");
+    fixture::write(
+        &cx.join("config.toml"),
+        "[mcp_servers.moved]\ncommand = \"node\"\n",
+    );
+    let st = fx.home.join("st-elsewhere");
+    fixture::write(
+        &st.join("data/state.json"),
+        r#"{"agentTools":{"custom":[{"name":"st-moved","kind":"server","address":"node"}]}}"#,
+    );
+    let oc = fx.home.join("xdg");
+    fixture::write(
+        &oc.join("opencode/opencode.json"),
+        r#"{"mcp":{"oc-moved":{"type":"local","command":["node"]}}}"#,
+    );
+    let p = fx
+        .paths
+        .clone()
+        .with_codex_home(&cx)
+        .with_strata_home(&st)
+        .with_config_home(&oc);
+    let r = scan::scan(&p);
+    for n in ["moved", "st-moved", "oc-moved"] {
+        assert!(r.assets.iter().any(|a| a.name == n), "{n}");
+    }
+    for n in ["cx-stdio", "st-http", "oc-local", "cx-skill", "oc-skill"] {
+        assert!(!r.assets.iter().any(|a| a.name == n), "{n}");
+    }
+}
+
+/// The credential files of OpenCode, Codex and DeepSeek Harness are never
+/// read, even through a hard link that looks like a skill.
+#[test]
+fn other_harness_credentials_are_denied() {
+    let fx = fixture::build();
+    for (i, cred) in [
+        ".dsh/.credentials.yaml",
+        ".strata/data/agent/home/.credentials.yaml",
+        ".local/share/opencode/auth.json",
+        ".codex/auth.json",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = fx.home.join(format!(".agents/skills/cred-{i}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::hard_link(fx.home.join(cred), dir.join("SKILL.md")).unwrap();
+    }
+    let r = scan::scan(&fx.paths);
+    for i in 0..4 {
+        let a = find(&r, Kind::Skill, &format!("cred-{i}"));
+        assert!(
+            a.warnings.iter().any(|w| w.contains("読みません")),
+            "{i}: {:?}",
+            a.warnings
+        );
+        assert!(matches!(
+            acm_core::content::read(&fx.paths, a),
+            Err(acm_core::safefs::ReadError::Denied)
+        ));
+    }
+    assert!(!serde_json::to_string(&r).unwrap().contains("SECRET"));
+}
+
+/// A plugin key from config.toml must not reach files outside the plugin
+/// cache (review finding: `[plugins."..\..\..\X@m"]`).
+#[test]
+fn codex_plugin_names_cannot_leave_the_cache() {
+    let fx = fixture::build();
+    // `cache/m/..\..\..\X` would be `~/.codex/X`.
+    fixture::write(
+        &fx.home.join(".codex/X/1.0/.codex-plugin/plugin.json"),
+        r#"{"name":"X","description":"OUTSIDE-CACHE"}"#,
+    );
+    let cfg = fs::read_to_string(fx.home.join(".codex/config.toml")).unwrap();
+    fixture::write(
+        &fx.home.join(".codex/config.toml"),
+        &format!(
+            "{cfg}\n[plugins.'..\\..\\..\\X@m']\nenabled = true\n\n[plugins.'../../../X@m']\nenabled = true\n\n[plugins.'X@..']\nenabled = true\n"
+        ),
+    );
+    let r = scan::scan(&fx.paths);
+    let text = serde_json::to_string(&r).unwrap();
+    assert!(!text.contains("OUTSIDE-CACHE"), "read outside the cache");
+    for name in [r"..\..\..\X", "../../../X", "X"] {
+        let a = r
+            .assets
+            .iter()
+            .find(|a| a.kind == Kind::Plugin && a.name == name)
+            .unwrap_or_else(|| panic!("{name} missing"));
+        assert!(
+            a.warnings.iter().any(|w| w.contains("区切り文字")),
+            "{name}: {:?}",
+            a.warnings
+        );
+        assert_eq!(a.path.as_deref(), Some("~/.codex/config.toml"));
+        assert_eq!(a.enabled, Some(true));
+    }
+    // Ordinary names still find their cache.
+    assert_eq!(
+        find(&r, Kind::Plugin, "cx-plugin").description,
+        "Codex plugin from its manifest"
+    );
+}
+
+/// `**/SKILL.md` readers stop at a folder that is a skill, and never enter
+/// `node_modules`; folders without a SKILL.md are searched.
+#[test]
+fn nested_skill_search_rules() {
+    let fx = fixture::build();
+    let s = |rel: &str, name: &str| {
+        fixture::write(
+            &fx.home.join(".agents/skills").join(rel).join("SKILL.md"),
+            &format!("---\nname: {name}\ndescription: x\n---\n"),
+        );
+    };
+    s("outer", "outer");
+    s("outer/inner", "inner-of-a-skill");
+    s("group/grouped", "grouped-shared");
+    s("node_modules/pkg", "from-node-modules");
+    let r = scan::scan(&fx.paths);
+    assert!(r.assets.iter().any(|a| a.name == "outer"));
+    assert!(
+        !r.assets.iter().any(|a| a.name == "inner-of-a-skill"),
+        "a skill folder is not searched further"
+    );
+    assert!(!r.assets.iter().any(|a| a.name == "from-node-modules"));
+    // Only the harnesses that search `**/SKILL.md` see the grouped skill.
+    assert_eq!(
+        readers(find(&r, Kind::Skill, "grouped-shared")),
+        [
+            (HarnessId::Opencode, Via::Shared),
+            (HarnessId::Codex, Via::Shared),
+        ]
+    );
+}
+
+/// With `DSH_HOME` and `XDG_DATA_HOME` moved, the credential files at the
+/// moved and at the default locations are both refused.
+#[test]
+fn moved_credential_locations_are_denied() {
+    let fx = fixture::build();
+    let dsh = fx.home.join("dsh-moved");
+    let data = fx.home.join("xdg-data");
+    fixture::write(&dsh.join(".credentials.yaml"), "key: MOVED-DSH-SECRET\n");
+    fixture::write(
+        &data.join("opencode/auth.json"),
+        r#"{"k":"MOVED-OC-SECRET"}"#,
+    );
+    let paths = fx.paths.clone().with_dsh_home(&dsh).with_data_home(&data);
+    let creds = [
+        dsh.join(".credentials.yaml"),
+        fx.home.join(".dsh/.credentials.yaml"),
+        data.join("opencode/auth.json"),
+        fx.home.join(".local/share/opencode/auth.json"),
+    ];
+    for (i, cred) in creds.iter().enumerate() {
+        let dir = fx.home.join(format!(".agents/skills/moved-cred-{i}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::hard_link(cred, dir.join("SKILL.md")).unwrap();
+    }
+    let r = scan::scan(&paths);
+    for i in 0..creds.len() {
+        let a = find(&r, Kind::Skill, &format!("moved-cred-{i}"));
+        assert!(
+            a.warnings.iter().any(|w| w.contains("読みません")),
+            "{i}: {:?}",
+            a.warnings
+        );
+        assert!(matches!(
+            acm_core::content::read(&paths, a),
+            Err(acm_core::safefs::ReadError::Denied)
+        ));
+    }
+    assert!(!serde_json::to_string(&r).unwrap().contains("SECRET"));
 }
