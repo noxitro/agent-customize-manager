@@ -1,0 +1,1051 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-14T16:52:48.854Z",
+  "title": "Design System: Agent Customize Manager",
+  "extensions": {
+    "colorMeta": {
+      "bg": {
+        "role": "neutral",
+        "displayName": "墨の地(Ink Ground) / ダーク",
+        "canonical": "#1b1b1d",
+        "cssVar": "--bg",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.002 0)",
+          "oklch(26% 0.003 286)",
+          "oklch(38% 0.003 286)",
+          "oklch(49% 0.004 286)",
+          "oklch(61% 0.004 286)",
+          "oklch(72% 0.003 286)",
+          "oklch(84% 0.003 286)",
+          "oklch(95% 0.002 0)"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "一段上の面(Raised Panel) / ダーク",
+        "canonical": "#202023",
+        "cssVar": "--surface",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.003 286)",
+          "oklch(26% 0.004 286)",
+          "oklch(38% 0.005 286)",
+          "oklch(49% 0.006 286)",
+          "oklch(61% 0.006 286)",
+          "oklch(72% 0.005 286)",
+          "oklch(84% 0.004 286)",
+          "oklch(95% 0.003 286)"
+        ]
+      },
+      "field": {
+        "role": "neutral",
+        "displayName": "入力の台(Field) / ダーク",
+        "canonical": "#202023",
+        "cssVar": "--field",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.003 286)",
+          "oklch(26% 0.004 286)",
+          "oklch(38% 0.005 286)",
+          "oklch(49% 0.006 286)",
+          "oklch(61% 0.006 286)",
+          "oklch(72% 0.005 286)",
+          "oklch(84% 0.004 286)",
+          "oklch(95% 0.003 286)"
+        ]
+      },
+      "raised": {
+        "role": "neutral",
+        "displayName": "持ち上げの灰(Lift Grey) / ダーク",
+        "canonical": "#2a2a2e",
+        "cssVar": "--raised",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.004 286)",
+          "oklch(26% 0.005 286)",
+          "oklch(38% 0.007 286)",
+          "oklch(49% 0.007 286)",
+          "oklch(61% 0.007 286)",
+          "oklch(72% 0.007 286)",
+          "oklch(84% 0.005 286)",
+          "oklch(95% 0.004 286)"
+        ]
+      },
+      "hover": {
+        "role": "neutral",
+        "displayName": "なぞりの灰(Hover Grey) / ダーク",
+        "canonical": "#232327",
+        "cssVar": "--hover",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.004 286)",
+          "oklch(26% 0.005 286)",
+          "oklch(38% 0.007 286)",
+          "oklch(49% 0.007 286)",
+          "oklch(61% 0.007 286)",
+          "oklch(72% 0.007 286)",
+          "oklch(84% 0.005 286)",
+          "oklch(95% 0.004 286)"
+        ]
+      },
+      "selected": {
+        "role": "neutral",
+        "displayName": "選択の藍(Selection Indigo) / ダーク",
+        "canonical": "#232d40",
+        "cssVar": "--selected",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.018 263)",
+          "oklch(26% 0.028 263)",
+          "oklch(38% 0.034 263)",
+          "oklch(49% 0.037 263)",
+          "oklch(61% 0.037 263)",
+          "oklch(72% 0.034 263)",
+          "oklch(84% 0.028 263)",
+          "oklch(95% 0.018 263)"
+        ]
+      },
+      "tile-sel": {
+        "role": "neutral",
+        "displayName": "選択の藍・タイル(Selection Indigo Tile) / ダーク",
+        "canonical": "#2c3b57",
+        "cssVar": "--tile-sel",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.026 262)",
+          "oklch(26% 0.039 262)",
+          "oklch(38% 0.048 262)",
+          "oklch(49% 0.052 262)",
+          "oklch(61% 0.052 262)",
+          "oklch(72% 0.048 262)",
+          "oklch(84% 0.039 262)",
+          "oklch(95% 0.026 262)"
+        ]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "罫線(Rule) / ダーク",
+        "canonical": "#3a3a40",
+        "cssVar": "--border",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.005 286)",
+          "oklch(26% 0.008 286)",
+          "oklch(38% 0.009 286)",
+          "oklch(49% 0.010 286)",
+          "oklch(61% 0.010 286)",
+          "oklch(72% 0.009 286)",
+          "oklch(84% 0.008 286)",
+          "oklch(95% 0.005 286)"
+        ]
+      },
+      "border-strong": {
+        "role": "neutral",
+        "displayName": "強い罫線(Strong Rule) / ダーク",
+        "canonical": "#4a4a52",
+        "cssVar": "--border-strong",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.006 286)",
+          "oklch(26% 0.010 286)",
+          "oklch(38% 0.012 286)",
+          "oklch(49% 0.013 286)",
+          "oklch(61% 0.013 286)",
+          "oklch(72% 0.012 286)",
+          "oklch(84% 0.010 286)",
+          "oklch(95% 0.006 286)"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "本文の白(Paper Text) / ダーク",
+        "canonical": "#e6e6e6",
+        "cssVar": "--text",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "補助の灰(Quiet Text) / ダーク",
+        "canonical": "#a0a0a8",
+        "cssVar": "--muted",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.006 286)",
+          "oklch(26% 0.008 286)",
+          "oklch(38% 0.010 286)",
+          "oklch(49% 0.011 286)",
+          "oklch(61% 0.011 286)",
+          "oklch(72% 0.010 286)",
+          "oklch(84% 0.008 286)",
+          "oklch(95% 0.006 286)"
+        ]
+      },
+      "faint": {
+        "role": "neutral",
+        "displayName": "奥の灰(Far Text) / ダーク",
+        "canonical": "#8b8b94",
+        "cssVar": "--faint",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.006 286)",
+          "oklch(26% 0.010 286)",
+          "oklch(38% 0.012 286)",
+          "oklch(49% 0.013 286)",
+          "oklch(61% 0.013 286)",
+          "oklch(72% 0.012 286)",
+          "oklch(84% 0.010 286)",
+          "oklch(95% 0.006 286)"
+        ]
+      },
+      "badge": {
+        "role": "neutral",
+        "displayName": "バッジの地(Badge Ground) / ダーク",
+        "canonical": "#34343a",
+        "cssVar": "--badge",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.005 286)",
+          "oklch(26% 0.008 286)",
+          "oklch(38% 0.010 286)",
+          "oklch(49% 0.010 286)",
+          "oklch(61% 0.010 286)",
+          "oklch(72% 0.010 286)",
+          "oklch(84% 0.008 286)",
+          "oklch(95% 0.005 286)"
+        ]
+      },
+      "badge-border": {
+        "role": "neutral",
+        "displayName": "バッジの枠(Badge Rule) / ダーク",
+        "canonical": "#4a4a52",
+        "cssVar": "--badge-border",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.006 286)",
+          "oklch(26% 0.010 286)",
+          "oklch(38% 0.012 286)",
+          "oklch(49% 0.013 286)",
+          "oklch(61% 0.013 286)",
+          "oklch(72% 0.012 286)",
+          "oklch(84% 0.010 286)",
+          "oklch(95% 0.006 286)"
+        ]
+      },
+      "badge-on": {
+        "role": "neutral",
+        "displayName": "反転バッジの地(Badge On) / ダーク",
+        "canonical": "#d4d4da",
+        "cssVar": "--badge-on",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.004 286)",
+          "oklch(26% 0.006 286)",
+          "oklch(38% 0.007 286)",
+          "oklch(49% 0.008 286)",
+          "oklch(61% 0.008 286)",
+          "oklch(72% 0.007 286)",
+          "oklch(84% 0.006 286)",
+          "oklch(95% 0.004 286)"
+        ]
+      },
+      "badge-on-text": {
+        "role": "neutral",
+        "displayName": "反転バッジの文字(Badge On Text) / ダーク",
+        "canonical": "#1b1b1d",
+        "cssVar": "--badge-on-text",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.002 0)",
+          "oklch(26% 0.003 286)",
+          "oklch(38% 0.003 286)",
+          "oklch(49% 0.004 286)",
+          "oklch(61% 0.004 286)",
+          "oklch(72% 0.003 286)",
+          "oklch(84% 0.003 286)",
+          "oklch(95% 0.002 0)"
+        ]
+      },
+      "knob-off": {
+        "role": "neutral",
+        "displayName": "つまみ・オフ(Knob Off) / ダーク",
+        "canonical": "#a0a0a8",
+        "cssVar": "--knob-off",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.006 286)",
+          "oklch(26% 0.008 286)",
+          "oklch(38% 0.010 286)",
+          "oklch(49% 0.011 286)",
+          "oklch(61% 0.011 286)",
+          "oklch(72% 0.010 286)",
+          "oklch(84% 0.008 286)",
+          "oklch(95% 0.006 286)"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "台帳の青(Ledger Blue) / ダーク",
+        "canonical": "#4c8df6",
+        "cssVar": "--accent",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.083 260)",
+          "oklch(26% 0.126 260)",
+          "oklch(38% 0.154 260)",
+          "oklch(49% 0.169 260)",
+          "oklch(61% 0.169 260)",
+          "oklch(72% 0.154 260)",
+          "oklch(84% 0.126 260)",
+          "oklch(95% 0.083 260)"
+        ]
+      },
+      "accent-text": {
+        "role": "primary",
+        "displayName": "読める青(Readable Blue) / ダーク",
+        "canonical": "#8db6fa",
+        "cssVar": "--accent-text",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.052 260)",
+          "oklch(26% 0.079 260)",
+          "oklch(38% 0.098 260)",
+          "oklch(49% 0.107 260)",
+          "oklch(61% 0.107 260)",
+          "oklch(72% 0.098 260)",
+          "oklch(84% 0.079 260)",
+          "oklch(95% 0.052 260)"
+        ]
+      },
+      "focus": {
+        "role": "primary",
+        "displayName": "焦点の青(Focus Blue) / ダーク",
+        "canonical": "#6ea2f8",
+        "cssVar": "--focus",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.067 260)",
+          "oklch(26% 0.102 260)",
+          "oklch(38% 0.125 260)",
+          "oklch(49% 0.137 260)",
+          "oklch(61% 0.137 260)",
+          "oklch(72% 0.125 260)",
+          "oklch(84% 0.102 260)",
+          "oklch(95% 0.067 260)"
+        ]
+      },
+      "danger": {
+        "role": "secondary",
+        "displayName": "警告の赤(Alert Rose) / ダーク",
+        "canonical": "#f1707f",
+        "cssVar": "--danger",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.077 15)",
+          "oklch(26% 0.117 15)",
+          "oklch(38% 0.144 15)",
+          "oklch(49% 0.157 15)",
+          "oklch(61% 0.157 15)",
+          "oklch(72% 0.144 15)",
+          "oklch(84% 0.117 15)",
+          "oklch(95% 0.077 15)"
+        ]
+      },
+      "shadow": {
+        "role": "neutral",
+        "displayName": "影(Shadow) / ダーク",
+        "canonical": "rgb(0 0 0 / 0.35)",
+        "cssVar": "--shadow",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      },
+      "scroll": {
+        "role": "neutral",
+        "displayName": "スクロールバー(Scroll Thumb) / ダーク",
+        "canonical": "#4a4a52",
+        "cssVar": "--scroll",
+        "theme": "dark",
+        "tonalRamp": [
+          "oklch(15% 0.006 286)",
+          "oklch(26% 0.010 286)",
+          "oklch(38% 0.012 286)",
+          "oklch(49% 0.013 286)",
+          "oklch(61% 0.013 286)",
+          "oklch(72% 0.012 286)",
+          "oklch(84% 0.010 286)",
+          "oklch(95% 0.006 286)"
+        ]
+      },
+      "on-accent": {
+        "role": "neutral",
+        "displayName": "青の上の白(On Accent)",
+        "canonical": "#ffffff",
+        "cssVar": null,
+        "theme": "both",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ],
+        "note": "カスタムプロパティではなく、主ボタンの文字とスイッチ(オン)のつまみにリテラルの #fff として書かれている。"
+      },
+      "bg-light": {
+        "role": "neutral",
+        "displayName": "墨の地(Ink Ground) / ライト",
+        "canonical": "#f7f7f8",
+        "cssVar": "--bg",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.001 0)",
+          "oklch(26% 0.001 0)",
+          "oklch(38% 0.001 0)",
+          "oklch(49% 0.001 0)",
+          "oklch(61% 0.001 0)",
+          "oklch(72% 0.001 0)",
+          "oklch(84% 0.001 0)",
+          "oklch(95% 0.001 0)"
+        ]
+      },
+      "surface-light": {
+        "role": "neutral",
+        "displayName": "一段上の面(Raised Panel) / ライト",
+        "canonical": "#ffffff",
+        "cssVar": "--surface",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      },
+      "field-light": {
+        "role": "neutral",
+        "displayName": "入力の台(Field) / ライト",
+        "canonical": "#ffffff",
+        "cssVar": "--field",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      },
+      "raised-light": {
+        "role": "neutral",
+        "displayName": "持ち上げの灰(Lift Grey) / ライト",
+        "canonical": "#ececef",
+        "cssVar": "--raised",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.002 0)",
+          "oklch(26% 0.003 286)",
+          "oklch(38% 0.004 286)",
+          "oklch(49% 0.004 286)",
+          "oklch(61% 0.004 286)",
+          "oklch(72% 0.004 286)",
+          "oklch(84% 0.003 286)",
+          "oklch(95% 0.002 0)"
+        ]
+      },
+      "hover-light": {
+        "role": "neutral",
+        "displayName": "なぞりの灰(Hover Grey) / ライト",
+        "canonical": "#efeff2",
+        "cssVar": "--hover",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.002 0)",
+          "oklch(26% 0.003 286)",
+          "oklch(38% 0.004 286)",
+          "oklch(49% 0.004 286)",
+          "oklch(61% 0.004 286)",
+          "oklch(72% 0.004 286)",
+          "oklch(84% 0.003 286)",
+          "oklch(95% 0.002 0)"
+        ]
+      },
+      "selected-light": {
+        "role": "neutral",
+        "displayName": "選択の藍(Selection Indigo) / ライト",
+        "canonical": "#e7eefc",
+        "cssVar": "--selected",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.010 264)",
+          "oklch(26% 0.015 264)",
+          "oklch(38% 0.018 264)",
+          "oklch(49% 0.020 264)",
+          "oklch(61% 0.020 264)",
+          "oklch(72% 0.018 264)",
+          "oklch(84% 0.015 264)",
+          "oklch(95% 0.010 264)"
+        ]
+      },
+      "tile-sel-light": {
+        "role": "neutral",
+        "displayName": "選択の藍・タイル(Selection Indigo Tile) / ライト",
+        "canonical": "#d6e2fa",
+        "cssVar": "--tile-sel",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.017 264)",
+          "oklch(26% 0.026 264)",
+          "oklch(38% 0.032 264)",
+          "oklch(49% 0.035 264)",
+          "oklch(61% 0.035 264)",
+          "oklch(72% 0.032 264)",
+          "oklch(84% 0.026 264)",
+          "oklch(95% 0.017 264)"
+        ]
+      },
+      "border-light": {
+        "role": "neutral",
+        "displayName": "罫線(Rule) / ライト",
+        "canonical": "#dcdce1",
+        "cssVar": "--border",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.003 286)",
+          "oklch(26% 0.005 286)",
+          "oklch(38% 0.006 286)",
+          "oklch(49% 0.007 286)",
+          "oklch(61% 0.007 286)",
+          "oklch(72% 0.006 286)",
+          "oklch(84% 0.005 286)",
+          "oklch(95% 0.003 286)"
+        ]
+      },
+      "border-strong-light": {
+        "role": "neutral",
+        "displayName": "強い罫線(Strong Rule) / ライト",
+        "canonical": "#c4c4cc",
+        "cssVar": "--border-strong",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.005 286)",
+          "oklch(26% 0.008 286)",
+          "oklch(38% 0.010 286)",
+          "oklch(49% 0.011 286)",
+          "oklch(61% 0.011 286)",
+          "oklch(72% 0.010 286)",
+          "oklch(84% 0.008 286)",
+          "oklch(95% 0.005 286)"
+        ]
+      },
+      "text-light": {
+        "role": "neutral",
+        "displayName": "本文の白(Paper Text) / ライト",
+        "canonical": "#1b1b1d",
+        "cssVar": "--text",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.002 0)",
+          "oklch(26% 0.003 286)",
+          "oklch(38% 0.003 286)",
+          "oklch(49% 0.004 286)",
+          "oklch(61% 0.004 286)",
+          "oklch(72% 0.003 286)",
+          "oklch(84% 0.003 286)",
+          "oklch(95% 0.002 0)"
+        ]
+      },
+      "muted-light": {
+        "role": "neutral",
+        "displayName": "補助の灰(Quiet Text) / ライト",
+        "canonical": "#5d5d66",
+        "cssVar": "--muted",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.007 286)",
+          "oklch(26% 0.011 286)",
+          "oklch(38% 0.013 286)",
+          "oklch(49% 0.014 286)",
+          "oklch(61% 0.014 286)",
+          "oklch(72% 0.013 286)",
+          "oklch(84% 0.011 286)",
+          "oklch(95% 0.007 286)"
+        ]
+      },
+      "faint-light": {
+        "role": "neutral",
+        "displayName": "奥の灰(Far Text) / ライト",
+        "canonical": "#6b6b74",
+        "cssVar": "--faint",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.007 286)",
+          "oklch(26% 0.010 286)",
+          "oklch(38% 0.013 286)",
+          "oklch(49% 0.014 286)",
+          "oklch(61% 0.014 286)",
+          "oklch(72% 0.013 286)",
+          "oklch(84% 0.010 286)",
+          "oklch(95% 0.007 286)"
+        ]
+      },
+      "badge-light": {
+        "role": "neutral",
+        "displayName": "バッジの地(Badge Ground) / ライト",
+        "canonical": "#e2e2e7",
+        "cssVar": "--badge",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.003 286)",
+          "oklch(26% 0.005 286)",
+          "oklch(38% 0.006 286)",
+          "oklch(49% 0.007 286)",
+          "oklch(61% 0.007 286)",
+          "oklch(72% 0.006 286)",
+          "oklch(84% 0.005 286)",
+          "oklch(95% 0.003 286)"
+        ]
+      },
+      "badge-border-light": {
+        "role": "neutral",
+        "displayName": "バッジの枠(Badge Rule) / ライト",
+        "canonical": "#b9b9c2",
+        "cssVar": "--badge-border",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.006 286)",
+          "oklch(26% 0.009 286)",
+          "oklch(38% 0.011 286)",
+          "oklch(49% 0.012 286)",
+          "oklch(61% 0.012 286)",
+          "oklch(72% 0.011 286)",
+          "oklch(84% 0.009 286)",
+          "oklch(95% 0.006 286)"
+        ]
+      },
+      "badge-on-light": {
+        "role": "neutral",
+        "displayName": "反転バッジの地(Badge On) / ライト",
+        "canonical": "#3a3a40",
+        "cssVar": "--badge-on",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.005 286)",
+          "oklch(26% 0.008 286)",
+          "oklch(38% 0.009 286)",
+          "oklch(49% 0.010 286)",
+          "oklch(61% 0.010 286)",
+          "oklch(72% 0.009 286)",
+          "oklch(84% 0.008 286)",
+          "oklch(95% 0.005 286)"
+        ]
+      },
+      "badge-on-text-light": {
+        "role": "neutral",
+        "displayName": "反転バッジの文字(Badge On Text) / ライト",
+        "canonical": "#ffffff",
+        "cssVar": "--badge-on-text",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      },
+      "knob-off-light": {
+        "role": "neutral",
+        "displayName": "つまみ・オフ(Knob Off) / ライト",
+        "canonical": "#ffffff",
+        "cssVar": "--knob-off",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      },
+      "accent-light": {
+        "role": "primary",
+        "displayName": "台帳の青(Ledger Blue) / ライト",
+        "canonical": "#2f6fe4",
+        "cssVar": "--accent",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.092 261)",
+          "oklch(26% 0.140 261)",
+          "oklch(38% 0.172 261)",
+          "oklch(49% 0.188 261)",
+          "oklch(61% 0.188 261)",
+          "oklch(72% 0.172 261)",
+          "oklch(84% 0.140 261)",
+          "oklch(95% 0.092 261)"
+        ]
+      },
+      "accent-text-light": {
+        "role": "primary",
+        "displayName": "読める青(Readable Blue) / ライト",
+        "canonical": "#2459c2",
+        "cssVar": "--accent-text",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.085 262)",
+          "oklch(26% 0.129 262)",
+          "oklch(38% 0.158 262)",
+          "oklch(49% 0.172 262)",
+          "oklch(61% 0.172 262)",
+          "oklch(72% 0.158 262)",
+          "oklch(84% 0.129 262)",
+          "oklch(95% 0.085 262)"
+        ]
+      },
+      "focus-light": {
+        "role": "primary",
+        "displayName": "焦点の青(Focus Blue) / ライト",
+        "canonical": "#2f6fe4",
+        "cssVar": "--focus",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.092 261)",
+          "oklch(26% 0.140 261)",
+          "oklch(38% 0.172 261)",
+          "oklch(49% 0.188 261)",
+          "oklch(61% 0.188 261)",
+          "oklch(72% 0.172 261)",
+          "oklch(84% 0.140 261)",
+          "oklch(95% 0.092 261)"
+        ]
+      },
+      "danger-light": {
+        "role": "secondary",
+        "displayName": "警告の赤(Alert Rose) / ライト",
+        "canonical": "#c4314b",
+        "cssVar": "--danger",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.089 16)",
+          "oklch(26% 0.135 16)",
+          "oklch(38% 0.165 16)",
+          "oklch(49% 0.181 16)",
+          "oklch(61% 0.181 16)",
+          "oklch(72% 0.165 16)",
+          "oklch(84% 0.135 16)",
+          "oklch(95% 0.089 16)"
+        ]
+      },
+      "shadow-light": {
+        "role": "neutral",
+        "displayName": "影(Shadow) / ライト",
+        "canonical": "rgb(0 0 0 / 0.08)",
+        "cssVar": "--shadow",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      },
+      "scroll-light": {
+        "role": "neutral",
+        "displayName": "スクロールバー(Scroll Thumb) / ライト",
+        "canonical": "#c4c4cc",
+        "cssVar": "--scroll",
+        "theme": "light",
+        "tonalRamp": [
+          "oklch(15% 0.005 286)",
+          "oklch(26% 0.008 286)",
+          "oklch(38% 0.010 286)",
+          "oklch(49% 0.011 286)",
+          "oklch(61% 0.011 286)",
+          "oklch(72% 0.010 286)",
+          "oklch(84% 0.008 286)",
+          "oklch(95% 0.005 286)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "brand": {
+        "displayName": "Brand",
+        "purpose": "上端の製品名だけ。"
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "詳細ペインの資産名。画面で最大の文字。"
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "本文の基準。検索欄、種類タブ、詳細ペインの値。"
+      },
+      "body-strong": {
+        "displayName": "Body Strong",
+        "purpose": "一覧の資産名と選択中の種類タブ。"
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "説明・出所・範囲・列見出し・ボタン・セグメント・チップ・状態バー。"
+      },
+      "label-strong": {
+        "displayName": "Label Strong",
+        "purpose": "詳細ペインのセクション見出し(muted)と主ボタンの文字。"
+      },
+      "figures": {
+        "displayName": "Figures",
+        "purpose": "件数と更新日。等幅数字で桁をそろえる。"
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "状態ピルと、チップ内の「未検出」。"
+      },
+      "badge": {
+        "displayName": "Badge",
+        "purpose": "ハーネスの文字バッジ C/P/O/X/S。"
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "詳細ペインのファイルの場所だけ。"
+      }
+    },
+    "themes": {
+      "note": "無印のキーはダーク、-light はライト。どちらも同じカスタムプロパティ名で定義される。:root の既定値はライトで、prefers-color-scheme: dark か data-theme=\"dark\" でダークに切り替わる。",
+      "source": "ui/src/app.css"
+    },
+    "shadows": [
+      {
+        "name": "segment-thumb",
+        "value": "0 1px 2px var(--shadow)",
+        "purpose": "セグメントで選ばれている項目の下の薄い影。落ち影はこれだけ。"
+      },
+      {
+        "name": "search-focus",
+        "value": "0 0 0 1px var(--accent)",
+        "purpose": "焦点が入った検索欄の枠を太らせる輪。"
+      },
+      {
+        "name": "listbox-focus",
+        "value": "inset 0 0 0 2px var(--focus)",
+        "purpose": "一覧(listbox)全体に焦点があるときの内側の輪。"
+      }
+    ],
+    "focusRing": {
+      "value": "outline: 2px solid var(--focus); outline-offset: 2px",
+      "purpose": ":focus-visible 全体の焦点表示。"
+    },
+    "motion": [],
+    "motionNote": "トランジションもアニメーションも持たない。状態は瞬時に切り替わる。prefers-reduced-motion: reduce では念のため全て無効化している。",
+    "breakpoints": [
+      {
+        "name": "compact-pane",
+        "value": "1180px",
+        "note": "max-width。詳細ペイン 340px、検索欄 280px。"
+      },
+      {
+        "name": "overlay-pane",
+        "value": "899px",
+        "note": "max-width。詳細ペインが一覧に重なる全面表示になり、上端の帯が折り返す。"
+      },
+      {
+        "name": "phone",
+        "value": "520px",
+        "note": "max-width。絞り込みを畳み、種類タブの右端を溶かす。"
+      },
+      {
+        "name": "list-no-source",
+        "value": "900px",
+        "note": "一覧の container query(max-width)。出所の列を消す。"
+      },
+      {
+        "name": "list-two-line",
+        "value": "700px",
+        "note": "一覧の container query。説明と範囲の列を消し、説明を名前の下へ。行 50px。"
+      },
+      {
+        "name": "list-minimal",
+        "value": "480px",
+        "note": "一覧の container query。列見出し・更新日・状態の列を消し、状態ピルを説明の頭へ。"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "通常のボタン。終了・再試行・絞り込みの解除・無効にする。",
+      "html": "<button class=\"ds-btn\" type=\"button\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.5V8\"/><path d=\"M4.82 4.5a4.75 4.75 0 1 0 6.36 0\"/></svg>終了</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border: 1px solid var(--border-strong, #4a4a52); border-radius: 6px; background: transparent; color: var(--text, #e6e6e6); font: 12px/1.4 var(--font, 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', system-ui, sans-serif); white-space: nowrap; cursor: pointer; } .ds-btn:hover:not(:disabled) { background: var(--hover, #232327); } .ds-btn:focus-visible { outline: 2px solid var(--focus, #6ea2f8); outline-offset: 2px; } .ds-btn:disabled { opacity: 0.55; cursor: not-allowed; }"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "画面に 1 つだけの主操作。詳細ペインの「更新を確認」。",
+      "html": "<button class=\"ds-btn-pri\" type=\"button\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M13 8a5 5 0 1 1-1.46-3.54\"/><path d=\"M13 2.75V5.5h-2.75\"/></svg>更新を確認</button>",
+      "css": ".ds-btn-pri { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border: 1px solid var(--accent, #4c8df6); border-radius: 6px; background: var(--accent, #4c8df6); color: #fff; font: 600 12px/1.4 var(--font, 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', system-ui, sans-serif); white-space: nowrap; cursor: pointer; } .ds-btn-pri:hover:not(:disabled) { background: color-mix(in srgb, var(--accent, #4c8df6) 88%, #000); } .ds-btn-pri:focus-visible { outline: 2px solid var(--focus, #6ea2f8); outline-offset: 2px; } .ds-btn-pri:disabled { opacity: 0.55; cursor: not-allowed; }"
+    },
+    {
+      "name": "Search Field",
+      "kind": "input",
+      "refersTo": "search-field",
+      "description": "上端の検索欄。名前・説明・出所で絞る。",
+      "html": "<label class=\"ds-search\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"7\" cy=\"7\" r=\"4.25\"/><path d=\"M10.25 10.25 13.5 13.5\"/></svg><input type=\"search\" placeholder=\"名前・説明・出所で検索\" aria-label=\"検索\"></label>",
+      "css": ".ds-search { display: flex; align-items: center; gap: 8px; width: 360px; max-width: 100%; height: 30px; padding: 0 10px; border: 1px solid var(--border, #3a3a40); border-radius: 6px; background: var(--field, #202023); color: var(--muted, #a0a0a8); } .ds-search:focus-within { border-color: var(--accent, #4c8df6); box-shadow: 0 0 0 1px var(--accent, #4c8df6); } .ds-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text, #e6e6e6); caret-color: var(--accent, #4c8df6); font: 13px/1.4 var(--font, 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', system-ui, sans-serif); } .ds-search input::placeholder { color: var(--muted, #a0a0a8); }"
+    },
+    {
+      "name": "Segmented Control",
+      "kind": "custom",
+      "refersTo": "segmented",
+      "description": "自分のもの/探索、言語、範囲、状態の切り替え。件数を添えられる。",
+      "html": "<div class=\"ds-seg\" role=\"radiogroup\" aria-label=\"状態\"><button type=\"button\" role=\"radio\" aria-checked=\"true\" class=\"on\">すべて</button><button type=\"button\" role=\"radio\" aria-checked=\"false\">更新あり<span class=\"ds-seg-count\">3</span></button><button type=\"button\" role=\"radio\" aria-checked=\"false\">無効<span class=\"ds-seg-count\">2</span></button></div>",
+      "css": ".ds-seg { display: inline-flex; gap: 2px; padding: 2px; background: var(--field, #202023); border: 1px solid var(--border, #3a3a40); border-radius: 6px; } .ds-seg button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px; border: 0; border-radius: 4px; background: transparent; color: var(--muted, #a0a0a8); font: 12px/1.4 var(--font, 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', system-ui, sans-serif); white-space: nowrap; cursor: pointer; } .ds-seg button:hover { color: var(--text, #e6e6e6); } .ds-seg button:focus-visible { outline: 2px solid var(--focus, #6ea2f8); outline-offset: 2px; } .ds-seg button.on { background: var(--raised, #2a2a2e); color: var(--text, #e6e6e6); box-shadow: 0 1px 2px var(--shadow, rgb(0 0 0 / 0.35)); } .ds-seg-count { color: var(--muted, #a0a0a8); font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Kind Tabs",
+      "kind": "nav",
+      "refersTo": "kind-tab",
+      "description": "資産の種類タブ。件数付き、選択中は持ち上げの地と青い短い下線。",
+      "html": "<div class=\"ds-tabs\" role=\"tablist\" aria-label=\"種類\"><button type=\"button\" role=\"tab\" aria-selected=\"true\" class=\"ds-tab\">Skills<span class=\"ds-tab-count\">14</span></button><button type=\"button\" role=\"tab\" aria-selected=\"false\" class=\"ds-tab\">MCP<span class=\"ds-tab-count\">4</span></button><button type=\"button\" role=\"tab\" aria-selected=\"false\" class=\"ds-tab\">Agents<span class=\"ds-tab-count\">2</span></button></div>",
+      "css": ".ds-tabs { display: flex; align-items: center; gap: 4px; } .ds-tab { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: 15px; background: transparent; color: var(--muted, #a0a0a8); font: 13px/1.4 var(--font, 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', system-ui, sans-serif); cursor: pointer; } .ds-tab:hover { color: var(--text, #e6e6e6); background: var(--hover, #232327); } .ds-tab:focus-visible { outline: 2px solid var(--focus, #6ea2f8); outline-offset: 2px; } .ds-tab[aria-selected='true'] { background: var(--raised, #2a2a2e); color: var(--text, #e6e6e6); font-weight: 600; } .ds-tab[aria-selected='true']::after { content: ''; position: absolute; left: 50%; bottom: 3px; width: 16px; height: 2px; margin-left: -8px; border-radius: 1px; background: var(--accent, #4c8df6); } .ds-tab-count { color: var(--muted, #a0a0a8); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Harness Chip",
+      "kind": "chip",
+      "refersTo": "harness-chip",
+      "description": "ハーネスの絞り込み。通常・選択中・未検出(破線と文字)の 3 状態。",
+      "html": "<div class=\"ds-chips\"><button type=\"button\" class=\"ds-chip\" aria-pressed=\"false\"><i aria-hidden=\"true\">C</i>Claude Code</button><button type=\"button\" class=\"ds-chip on\" aria-pressed=\"true\"><i aria-hidden=\"true\">P</i>Copilot</button><button type=\"button\" class=\"ds-chip na\" disabled><i aria-hidden=\"true\">S</i>Strata<small>未検出</small></button></div>",
+      "css": ".ds-chips { display: flex; flex-wrap: wrap; gap: 6px; } .ds-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 5px; border: 1px solid var(--border, #3a3a40); border-radius: 6px; background: transparent; color: var(--text, #e6e6e6); font: 12px/1.4 var(--font, 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', system-ui, sans-serif); white-space: nowrap; cursor: pointer; } .ds-chip:hover:not(:disabled) { background: var(--hover, #232327); } .ds-chip:focus-visible { outline: 2px solid var(--focus, #6ea2f8); outline-offset: 2px; } .ds-chip i { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--badge-border, #4a4a52); background: var(--badge, #34343a); font-size: 10px; font-style: normal; font-weight: 600; } .ds-chip.on { border-color: var(--accent, #4c8df6); background: var(--selected, #232d40); } .ds-chip.na { border-style: dashed; color: var(--muted, #a0a0a8); cursor: default; } .ds-chip.na i { background: transparent; border: 1px dashed var(--border-strong, #4a4a52); color: var(--faint, #8b8b94); } .ds-chip small { color: var(--muted, #a0a0a8); font-size: 11px; }"
+    },
+    {
+      "name": "Asset List Row",
+      "kind": "custom",
+      "refersTo": "list-row",
+      "description": "台帳の 1 行。頭文字タイル・名前・説明・読み込み表示・更新日・状態ピル・スイッチ。選択中の行と、無効の行。",
+      "html": "<ul class=\"ds-rows\" role=\"listbox\" aria-label=\"Skills\"><li role=\"option\" aria-selected=\"true\" class=\"ds-row sel\"><span class=\"ds-tile\" aria-hidden=\"true\">i</span><span class=\"ds-name\">impeccable</span><span class=\"ds-muted\">フロントエンドの設計・批評・仕上げ</span><span class=\"ds-readers\" role=\"img\" aria-label=\"Claude Code・Copilot が読み込み\"><i class=\"on\">C</i><i class=\"on\">P</i><i>O</i><i>X</i><i class=\"missing\">S</i></span><span class=\"ds-muted ds-num\">11/12</span><span><em class=\"ds-pill up\">更新あり</em></span><span class=\"ds-sw on\" aria-hidden=\"true\"></span></li><li role=\"option\" aria-selected=\"false\" class=\"ds-row off\"><span class=\"ds-tile\" aria-hidden=\"true\">w</span><span class=\"ds-name\">webapp-testing</span><span class=\"ds-muted\">Playwright でローカルの Web アプリを検証</span><span class=\"ds-readers\" role=\"img\" aria-label=\"Claude Code・Copilot・OpenCode が読み込み\"><i class=\"on\">C</i><i class=\"on\">P</i><i class=\"on\">O</i><i>X</i><i class=\"missing\">S</i></span><span class=\"ds-muted ds-num\">9/15</span><span><em class=\"ds-pill\">無効</em></span><span class=\"ds-sw\" aria-hidden=\"true\"></span></li></ul>",
+      "css": ".ds-rows { list-style: none; margin: 0; padding: 0; font: 13px/1.4 var(--font, 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', system-ui, sans-serif); color: var(--text, #e6e6e6); } .ds-row { display: grid; grid-template-columns: 24px minmax(100px, 150px) minmax(0, 1fr) 96px 44px 76px 28px; column-gap: 10px; align-items: center; height: 38px; padding: 0 10px; border-radius: 6px; white-space: nowrap; cursor: pointer; } .ds-row > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .ds-row:hover { background: var(--hover, #232327); } .ds-row.sel { background: var(--selected, #232d40); } .ds-tile { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; background: var(--raised, #2a2a2e); border: 1px solid var(--border, #3a3a40); font-size: 12px; font-weight: 600; } .ds-row.sel .ds-tile { background: var(--tile-sel, #2c3b57); } .ds-name { font-weight: 600; } .ds-row.off .ds-name { color: var(--muted, #a0a0a8); } .ds-muted { color: var(--muted, #a0a0a8); font-size: 12px; } .ds-num { text-align: right; font-variant-numeric: tabular-nums; } .ds-readers { display: inline-flex; gap: 3px; } .ds-readers i { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--border, #3a3a40); font-size: 10px; font-style: normal; font-weight: 600; line-height: 1; color: var(--faint, #8b8b94); } .ds-readers i.on { background: var(--badge-on, #d4d4da); border-color: var(--badge-on, #d4d4da); color: var(--badge-on-text, #1b1b1d); } .ds-readers i.missing { border-style: dashed; } .ds-pill { display: inline-block; padding: 0 7px; border: 1px solid var(--border-strong, #4a4a52); border-radius: 9px; color: var(--muted, #a0a0a8); font-size: 11px; font-style: normal; line-height: 18px; } .ds-pill.up { border-color: var(--accent, #4c8df6); color: var(--accent-text, #8db6fa); } .ds-sw { position: relative; width: 28px; height: 16px; border-radius: 8px; background: var(--border-strong, #4a4a52); opacity: 0.6; } .ds-sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--knob-off, #a0a0a8); } .ds-sw.on { background: var(--accent, #4c8df6); } .ds-sw.on::after { left: 14px; background: #fff; }"
+    },
+    {
+      "name": "Status Pills",
+      "kind": "chip",
+      "refersTo": "status-pill",
+      "description": "行の状態。「更新あり」だけが青、「無効」「更新元不明」は灰。",
+      "html": "<div class=\"ds-pills\"><em class=\"ds-st up\">更新あり</em><em class=\"ds-st\">無効</em><em class=\"ds-st\">更新元不明</em></div>",
+      "css": ".ds-pills { display: flex; gap: 8px; align-items: center; } .ds-st { display: inline-block; padding: 0 7px; border: 1px solid var(--border-strong, #4a4a52); border-radius: 9px; color: var(--muted, #a0a0a8); font: 11px/18px var(--font, 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', system-ui, sans-serif); font-style: normal; } .ds-st.up { border-color: var(--accent, #4c8df6); color: var(--accent-text, #8db6fa); }"
+    },
+    {
+      "name": "Detail Readers Table",
+      "kind": "card",
+      "refersTo": "detail-pane",
+      "description": "詳細ペインの「読んでいるハーネス」。全ハーネスを固定順に並べ、経路と未検出を文字で出す。",
+      "html": "<section class=\"ds-pane\"><h3>読んでいるハーネス</h3><ul class=\"ds-hr\"><li><i class=\"on\" aria-hidden=\"true\">C</i><span>Claude Code</span><span class=\"ds-note\">リンク経由</span></li><li class=\"off\"><i aria-hidden=\"true\">O</i><span>OpenCode</span><span class=\"ds-note\">—</span></li><li class=\"off\"><i class=\"missing\" aria-hidden=\"true\">S</i><span>Strata</span><span class=\"ds-note\">未検出</span></li></ul></section>",
+      "css": ".ds-pane { width: 344px; padding: 14px 20px 20px; background: var(--surface, #202023); border-left: 1px solid var(--border, #3a3a40); color: var(--text, #e6e6e6); font: 13px/1.4 var(--font, 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', system-ui, sans-serif); } .ds-pane h3 { margin: 0 0 8px; color: var(--muted, #a0a0a8); font-size: 12px; font-weight: 600; } .ds-hr { list-style: none; margin: 0; padding: 0; } .ds-hr li { display: grid; grid-template-columns: 16px 104px 1fr; gap: 10px; align-items: center; height: 28px; } .ds-hr li.off span:nth-child(2) { color: var(--muted, #a0a0a8); } .ds-hr i { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--border, #3a3a40); font-size: 10px; font-style: normal; font-weight: 600; color: var(--faint, #8b8b94); } .ds-hr i.on { background: var(--badge-on, #d4d4da); border-color: var(--badge-on, #d4d4da); color: var(--badge-on-text, #1b1b1d); } .ds-hr i.missing { border-style: dashed; } .ds-note { color: var(--muted, #a0a0a8); font-size: 12px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "静かな台帳(The Quiet Ledger)",
+    "overview": "この画面は、手元に入っている拡張の台帳である。行は 1 件ずつ同じ高さで並び、名前・説明・出所・どのハーネスが読んでいるか・範囲・更新日・状態・スイッチが、決まった列に収まる。見る人は数秒で目的の行を見つけ、右の詳細で中身を確かめてから操作する。台帳に装飾は要らない。濃い灰色の地と 1px の罫線、一段明るい面の重なりだけで構造を作り、青は「いま選んでいる」「押せる」「新しい版がある」場所にだけ置く。\n\n見た目の水準は、Claude デスクトップの「カスタマイズ」画面や GitHub Copilot アプリの Browse / Installed 画面と並べて違和感のない、定番の拡張機能マネージャーである。独自の意匠で驚かせることはせず、定番の型(種類タブ、自分のもの/探索の切り替え、絞り込みの帯、密な一覧と右の詳細、最下段の要約)を、寸法と色の役割をそろえて丁寧に作る。密度は高い。1440×900 のダークテーマで 38px の行が 14 行見え、余白で間を持たせる一覧や、設定ファイルのパスが前面に出る一覧は採らない。\n\nダークとライトは同じ役割を持つ 2 つの地で、どちらも同じ CSS カスタムプロパティ名(`--bg`、`--accent` など)で引く。既定は OS の配色設定に従い、`data-theme` で固定もできる。書体は OS のものだけを使い、Web フォントは読み込まない。状態の変化には動きを付けず、瞬時に切り替わる。",
+    "keyCharacteristics": [
+      "1 行 1 件、行の高さ 38px、列の位置は全行で同じ",
+      "面は罫線(1px)と明度の一段差で分け、影はほぼ使わない",
+      "青は選択・主ボタン・スイッチのオン・更新あり・焦点にだけ使う",
+      "未検出は破線と「未検出」の文字で示し、薄い灰色だけに頼らない",
+      "文字は 13px と 12px の 2 段が中心、最大でも 16px",
+      "ダークとライトは同じ役割名で入れ替わる"
+    ],
+    "rules": [
+      {
+        "name": "The Blue Means Act Rule",
+        "body": "青は「いま選ばれている」「これを押す」「新しい版がある」「焦点がここにある」の 4 つの意味にだけ使う。見出し・アイコン・装飾・リンク風の強調には使わない。1 画面の青は、選択中の行の地を除けば数か所の点と線に収まる。",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Grounds Rule",
+        "body": "ダークとライトは同じ役割名の入れ替えで作る。部品は `var(--bg)` のようにカスタムプロパティで色を引き、テーマごとの値を部品側に書かない。",
+        "section": "colors"
+      },
+      {
+        "name": "The Dashed For Missing Rule",
+        "body": "入っていないハーネスは、破線の枠と「未検出」の文字の両方で示す(絞り込みチップ、一覧の文字バッジ、詳細ペインの読み込み表)。薄い灰色だけで「無い」を表さない。",
+        "section": "colors"
+      },
+      {
+        "name": "The Weight Not Size Rule",
+        "body": "新しい階層が欲しくなったら、大きさを足す前に 600 と `muted` で分ける。運用画面に 16px を超える文字は置かない。",
+        "section": "typography"
+      },
+      {
+        "name": "The Tabular Figures Rule",
+        "body": "件数・日付など並べて比べる数字には `font-variant-numeric: tabular-nums` を付ける。",
+        "section": "typography"
+      },
+      {
+        "name": "The Fourteen Rows Rule",
+        "body": "1440×900 の画面で、一覧は 14 行以上を見せる。行を太らせたり、行の間に余白を挟んだりして、この行数を下回らせない。",
+        "section": "layout"
+      },
+      {
+        "name": "The Flat Ledger Rule",
+        "body": "面・行・ペインに落ち影を付けない。影はセグメントのつまみ 1 か所だけで、他は焦点の輪としての box-shadow に限る。",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** 色は必ず `var(--bg)`、`var(--accent)` などのカスタムプロパティで引き、ダークとライトの両方で同じ役割になるようにする。",
+      "**Do** 一覧の行は 38px、角丸 6px、列の位置は全行共通に保ち、1440×900 で 14 行以上を見せる。",
+      "**Do** 状態は文字でも示す(「更新あり」「無効」「更新元不明」「未検出」)。未検出は破線の枠も併せて使う。",
+      "**Do** 青は選択・主ボタン・スイッチのオン・更新あり・焦点に限り、青を文字に使うときは `accent-text` を使う。",
+      "**Do** 件数と日付は等幅数字(`tabular-nums`)でそろえ、日付は右寄せにする。",
+      "**Do** 新しい部品はまず既存の型(6px の角丸、1px の枠、12px の文字、28px のボタン、24px のセグメント項目)に合わせる。",
+      "**Do** ファイルの場所は詳細ペインの中で、等幅・`muted`・12px の補助情報として見せる。"
+    ],
+    "donts": [
+      "**Don't** パスや設定キーを一覧の主役にしない。一覧に出すのは名前・説明・出所・読み込み・状態で、パスは詳細ペインに置く。",
+      "**Don't** 行の高さや余白を広げて、1 画面に見える件数を減らさない。",
+      "**Don't** 状態を薄い灰色だけで表さない。",
+      "**Don't** 面・行・ペインに落ち影を付けない。影はセグメントのつまみだけ。",
+      "**Don't** Web フォントを読み込まない。OS の書体だけで表示する。",
+      "**Don't** 青を見出し・アイコン・装飾に広げない。",
+      "**Don't** 部品の中にテーマごとの色の値を直接書かない。"
+    ]
+  }
+}
