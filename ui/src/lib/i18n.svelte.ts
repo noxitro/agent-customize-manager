@@ -5,7 +5,7 @@ const ja = {
   'nav.mine': '自分のもの',
   'nav.explore': '探索',
   'nav.view': '表示',
-  'search.placeholder': '名前・説明・出所で検索',
+  'search.placeholder': '名前・説明・出所で検索…',
   'search.label': '検索',
   'lang.label': '言語',
   quit: '終了',
@@ -74,7 +74,7 @@ const ja = {
   'list.count': '{shown} 件を表示中',
   'list.countOf': '{total} 件中 {shown} 件を表示中',
   'list.missingNote': '未検出のハーネスは破線で表示',
-  'list.loading': '読み込んでいます',
+  'list.loading': '読み込んでいます…',
   'list.error': '手元のサーバーから一覧を受け取れませんでした。',
   'list.errorHint': 'acm.exe が終了している場合は、もう一度起動してから再試行してください。',
   'list.retry': '再試行',
@@ -110,6 +110,25 @@ const ja = {
   'auth.expired': 'このページの有効期限が切れました。acm.exe をもう一度起動してください。',
   'quit.done': '終了しました。このタブは閉じてかまいません。',
   'quit.failed': '終了できませんでした。もう一度押してください。',
+  'quit.running': '終了しています…',
+  'summary.all': 'すべての種類で {n} 件',
+  'status.unknown': '状態不明 {n} 件',
+  'via.none': '読まない',
+  'detail.state': '状態',
+  'detail.real': '実体',
+  'detail.title': '詳細',
+  'detail.content': '中身',
+  'detail.update': '更新',
+  'detail.realOneShort': '1 つ({n} つのハーネスが同じ実体を読む)',
+  'detail.back': '一覧に戻る',
+  'list.legend': '読み込みの記号',
+  'list.switchNote': 'スイッチは次の版で使えます',
+  'harness.errorsTitle': '設定を読めなかったハーネスがあります',
+  'content.loading': '読み込んでいます…',
+  'explore.back': '自分のものに戻る',
+  'auth.title': 'ページの有効期限切れ',
+  'quit.doneTitle': 'acm.exe を終了しました',
+  'list.errorTitle': '一覧を読み込めませんでした',
 } as const;
 
 export type Key = keyof typeof ja;
@@ -119,7 +138,7 @@ const en: Record<Key, string> = {
   'nav.mine': 'Installed',
   'nav.explore': 'Explore',
   'nav.view': 'View',
-  'search.placeholder': 'Search name, description, source',
+  'search.placeholder': 'Search name, description, source…',
   'search.label': 'Search',
   'lang.label': 'Language',
   quit: 'Quit',
@@ -188,7 +207,7 @@ const en: Record<Key, string> = {
   'list.count': 'Showing {shown}',
   'list.countOf': 'Showing {shown} of {total}',
   'list.missingNote': 'Harnesses not found are dashed',
-  'list.loading': 'Loading',
+  'list.loading': 'Loading…',
   'list.error': 'The local server did not return the list.',
   'list.errorHint': 'If acm.exe has stopped, launch it again and retry.',
   'list.retry': 'Retry',
@@ -224,6 +243,25 @@ const en: Record<Key, string> = {
   'auth.expired': 'This page has expired. Launch acm.exe again.',
   'quit.done': 'Stopped. You can close this tab.',
   'quit.failed': 'Could not stop. Try again.',
+  'quit.running': 'Stopping…',
+  'summary.all': '{n} across all kinds',
+  'status.unknown': '{n} unknown',
+  'via.none': 'Not read',
+  'detail.state': 'State',
+  'detail.real': 'On disk',
+  'detail.title': 'Details',
+  'detail.content': 'Contents',
+  'detail.update': 'Updates',
+  'detail.realOneShort': 'One copy ({n} harnesses read the same files)',
+  'detail.back': 'Back to the list',
+  'list.legend': 'Read-path marks',
+  'list.switchNote': 'Switches arrive in the next version',
+  'harness.errorsTitle': 'Some harness settings could not be read',
+  'content.loading': 'Loading…',
+  'explore.back': 'Back to Installed',
+  'auth.title': 'Page expired',
+  'quit.doneTitle': 'acm.exe has stopped',
+  'list.errorTitle': 'Could not load the list',
 };
 
 const dict: Record<Lang, Record<Key, string>> = { ja, en };
@@ -254,6 +292,14 @@ export function t(key: Key, params?: Record<string, string | number>): string {
   let s = dict[i18n.lang][key];
   if (params) for (const [k, v] of Object.entries(params)) s = s.replaceAll(`{${k}}`, String(v));
   return s;
+}
+
+/** title 用の省略しない日付(言語に合わせる) */
+export function fmtDateLong(iso: string | null | undefined): string | undefined {
+  if (!iso) return undefined;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return undefined;
+  return new Intl.DateTimeFormat(i18n.lang === 'ja' ? 'ja-JP' : 'en-US', { dateStyle: 'long' }).format(d);
 }
 
 export function fmtDate(iso: string | null | undefined): string {

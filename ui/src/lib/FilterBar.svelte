@@ -1,0 +1,283 @@
+<script lang="ts">
+  import Icon from './Icon.svelte';
+  import { t } from './i18n.svelte';
+  import { HARNESS_LETTER, HARNESS_ORDER, HARNESS_NAME, type Harness, type HarnessId } from './types';
+  import type { ScopeFilter, SortKey, StateFilter } from './filters';
+
+  let {
+    scope = $bindable(),
+    harnessSel = $bindable(),
+    status = $bindable(),
+    sort = $bindable(),
+    harnesses,
+    counts,
+    shown,
+    kindTotal,
+    narrow,
+  }: {
+    scope: ScopeFilter;
+    harnessSel: HarnessId[];
+    status: StateFilter;
+    sort: SortKey;
+    harnesses: Harness[];
+    counts: { all: number; update: number; disabled: number; unknown: number };
+    shown: number;
+    kindTotal: number;
+    narrow: boolean;
+  } = $props();
+
+  let open = $state(false);
+
+  const detected = (id: HarnessId) => harnesses.find((h) => h.id === id)?.detected ?? false;
+  const scopes: ScopeFilter[] = ['all', 'user', 'project', 'local'];
+  const states: StateFilter[] = ['all', 'update', 'disabled'];
+  const scopeLabel = (s: ScopeFilter) => (s === 'all' ? t('filter.all') : t(`scope.${s}`));
+  const stateLabel = (s: StateFilter) =>
+    s === 'all' ? t('filter.all') : s === 'update' ? t('state.update') : t('state.disabled');
+  const stateCount = (s: StateFilter) => (s === 'all' ? counts.all : s === 'update' ? counts.update : counts.disabled);
+
+  const active = $derived(
+    (scope !== 'all' ? 1 : 0) +
+      (status !== 'all' ? 1 : 0) +
+      (HARNESS_ORDER.some((h) => detected(h) && !harnessSel.includes(h)) ? 1 : 0),
+  );
+
+  function toggleHarness(id: HarnessId, on: boolean) {
+    harnessSel = on ? [...harnessSel, id] : harnessSel.filter((h) => h !== id);
+  }
+</script>
+
+<div class="filters">
+  {#if narrow}
+    <button type="button" class="toggle" aria-expanded={open} aria-controls="filter-groups" onclick={() => (open = !open)}>
+      <Icon name="filter" size={14} />{t('filter.toggle')}{#if active}<span class="badge num">{active}</span>{/if}
+      <Icon name="chevron" size={14} />
+    </button>
+  {/if}
+
+  <div class="groups" id="filter-groups" hidden={narrow && !open}>
+    <fieldset>
+      <legend>{t('filter.state')}</legend>
+      {#each states as s (s)}
+        <label class="chip" class:flag={s === 'update' && counts.update > 0}>
+          <input type="radio" name="state" value={s} bind:group={status} />
+          <span>{stateLabel(s)}<b class="num">{stateCount(s)}</b></span>
+        </label>
+      {/each}
+    </fieldset>
+
+    <fieldset>
+      <legend>{t('filter.scope')}</legend>
+      {#each scopes as s (s)}
+        <label class="chip">
+          <input type="radio" name="scope" value={s} bind:group={scope} />
+          <span>{scopeLabel(s)}</span>
+        </label>
+      {/each}
+    </fieldset>
+
+    <fieldset>
+      <legend>{t('filter.harness')}</legend>
+      {#each HARNESS_ORDER as id (id)}
+        {@const ok = detected(id)}
+        <label class="chip harness" class:missing={!ok} title={ok ? HARNESS_NAME[id] : t('harness.missing', { name: HARNESS_NAME[id] })}>
+          <input
+            type="checkbox"
+            checked={ok && harnessSel.includes(id)}
+            disabled={!ok}
+            onchange={(e) => toggleHarness(id, e.currentTarget.checked)}
+          />
+          <span><i aria-hidden="true">{HARNESS_LETTER[id]}</i>{HARNESS_NAME[id]}{#if !ok}<em>{t('harness.notDetected')}</em>{/if}</span>
+        </label>
+      {/each}
+    </fieldset>
+
+    <label class="sort">
+      <span>{t('sort.label')}</span>
+      <span class="select">
+        <select bind:value={sort}>
+          <option value="updated">{t('sort.updated')}</option>
+          <option value="state">{t('sort.state')}</option>
+          <option value="name">{t('sort.name')}</option>
+        </select>
+        <Icon name="chevron" size={14} />
+      </span>
+    </label>
+  </div>
+
+  <p class="sum num" aria-live="polite">
+    {shown === kindTotal ? t('list.count', { shown }) : t('list.countOf', { total: kindTotal, shown })}
+    {#if counts.unknown > 0}<span class="unk">{t('status.unknown', { n: counts.unknown })}</span>{/if}
+  </p>
+</div>
+
+<style>
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 24px;
+    padding: 12px 0 10px;
+  }
+  .groups {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 24px;
+  }
+  .groups:not([hidden]) {
+    display: contents;
+  }
+  .groups[hidden] {
+    display: none;
+  }
+  fieldset {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border: 0;
+    margin: 0;
+    padding: 0;
+  }
+  legend {
+    float: left;
+    font-weight: 800;
+    font-size: var(--fs-1);
+    margin-right: 6px;
+    padding: 0;
+  }
+  .chip {
+    position: relative;
+  }
+  .chip input {
+    position: absolute;
+    opacity: 0;
+    inset: 0;
+    margin: 0;
+    cursor: pointer;
+  }
+  .chip span {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    padding: 2px 9px;
+    border: 1px solid var(--rule);
+    font-size: var(--fs-1);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .chip b {
+    font-weight: 400;
+  }
+  .chip i {
+    font-style: normal;
+    font-weight: 800;
+    padding-right: 5px;
+    border-right: 1px solid currentColor;
+  }
+  .chip em {
+    font-style: normal;
+    font-weight: 400;
+  }
+  .chip:hover span {
+    background: var(--hover);
+  }
+  .chip input:checked + span {
+    background: var(--ink);
+    color: var(--label);
+  }
+  .chip.flag input:not(:checked) + span b {
+    background: var(--flag);
+    color: var(--flag-ink);
+    padding: 0 4px;
+    font-weight: 700;
+  }
+  .chip input:focus-visible + span {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .chip.missing span {
+    border-style: dashed;
+    border-color: var(--ink-3);
+    color: var(--ink-3);
+    background: none;
+  }
+  .chip.missing input {
+    cursor: not-allowed;
+  }
+  .sort {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-1);
+    font-weight: 800;
+  }
+  .select {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+  .select select {
+    appearance: none;
+    border: 1px solid var(--rule);
+    background: var(--label);
+    padding: 4px 26px 4px 9px;
+    font-size: var(--fs-1);
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .select select:hover {
+    background: var(--hover);
+  }
+  .select :global(svg) {
+    position: absolute;
+    right: 6px;
+    pointer-events: none;
+  }
+  .sum {
+    margin-left: auto;
+    color: var(--ink-2);
+    font-size: var(--fs-1);
+    white-space: nowrap;
+  }
+  .unk {
+    margin-left: 10px;
+    border-bottom: 1.5px dotted currentColor;
+  }
+  .toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--rule);
+    background: var(--label);
+    padding: 4px 10px;
+    font-weight: 700;
+  }
+  .toggle[aria-expanded='true'] :global(svg:last-child) {
+    transform: rotate(180deg);
+  }
+  .badge {
+    background: var(--ink);
+    color: var(--label);
+    padding: 0 6px;
+    font-size: var(--fs-1);
+  }
+  @media (max-width: 1023px) {
+    .groups:not([hidden]) {
+      display: flex;
+    }
+    .groups {
+      flex-basis: 100%;
+      flex-direction: column;
+      align-items: flex-start;
+      order: 3;
+    }
+    fieldset {
+      flex-wrap: wrap;
+    }
+    legend {
+      width: 100%;
+      margin-bottom: 4px;
+    }
+  }
+</style>
