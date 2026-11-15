@@ -337,10 +337,12 @@ pub fn build() -> Fixture {
     // ---- Codex (~/.codex) ----
     write(
         &h(".codex/config.toml"),
-        r#"model = "x"
+        r#"# Codex settings of the fake home
+model = "x"
 
+# A stdio server
 [mcp_servers.cx-stdio]
-command = "npx"
+command = "npx" # the launcher
 args = ["-y", "cx-pkg-SECRET"]
 env = { CX_KEY = "CX-ENV-SECRET" }
 env_vars = ["CX_FORWARD"]
@@ -370,6 +372,8 @@ source = "https://github.com/owner/cx-market"
 [[skills.config]]
 name = "cx-skill-off"
 enabled = false
+
+# end of file
 "#,
     );
     write(

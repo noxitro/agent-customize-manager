@@ -1,7 +1,17 @@
 <script lang="ts">
   import Mark from './Mark.svelte';
+  import Switch from './Switch.svelte';
   import { fmtDate, fmtDateLong, t } from './i18n.svelte';
-  import { describe, hasUpdate, isDisabled, isUnknownState, sourceLabel } from './labels';
+  import {
+    describe,
+    hasUpdate,
+    isDisabled,
+    isPartlyOff,
+    isUnknownState,
+    sourceLabel,
+    switchableReaders,
+    switchState,
+  } from './labels';
   import { HARNESS_LETTER, HARNESS_NAME, HARNESS_ORDER, type Asset, type Harness, type HarnessId } from './types';
 
   let {
@@ -11,6 +21,8 @@
     selectedId,
     onselect,
     onopen,
+    ontoggle,
+    busy = false,
   }: {
     rows: Asset[];
     harnesses: Harness[];
@@ -21,6 +33,10 @@
     onselect: (id: string) => void;
     /** Enter・クリックで開く(狭い幅では詳細を重ねる) */
     onopen: (id: string) => void;
+    /** 一覧のスイッチ: 読んでいるハーネスをまとめて切り替える確認を開く */
+    ontoggle: (a: Asset, enabled: boolean) => void;
+    /** 確認の画面が開いている */
+    busy?: boolean;
   } = $props();
 
   const rowEls: Record<string, HTMLElement> = {};
@@ -85,6 +101,9 @@
     {@const off = isDisabled(a)}
     {@const unk = isUnknownState(a)}
     {@const upd = hasUpdate(a)}
+    {@const part = isPartlyOff(a)}
+    {@const sws = switchState(a)}
+    {@const can = switchableReaders(a).length > 0}
     <div
       bind:this={rowEls[a.id]}
       class="row"
@@ -110,16 +129,23 @@
       <span role="gridcell" class="c-scope">{t(`scope.${a.scope}`)}</span>
       <span role="gridcell" class="c-date num" title={fmtDateLong(a.updatedAt)}>{fmtDate(a.updatedAt)}</span>
       <span role="gridcell" class="c-state">
-        {#if off}<span class="st dashed">{t('state.disabled')}</span>{/if}
+        {#if off}<span class="st dashed">{a.stashed ? t('state.stashed') : t('state.disabled')}</span>{/if}
+        {#if part}<span class="st dashed">{t('state.partly')}</span>{/if}
         {#if unk}<span class="st dotted">{t('state.unknown')}</span>{/if}
         {#if upd}<span class="st flag">{t('state.update')}</span>{/if}
-        {#if a.update === 'unknown' && !off}<span class="st quiet">{t('state.unknownSource')}</span>{/if}
-        {#if !off && !unk && !upd && a.update !== 'unknown'}<span class="st quiet">{t('state.enabled')}</span>{/if}
+        {#if a.update === 'unknown' && !off && !part}<span class="st quiet">{t('state.unknownSource')}</span>{/if}
+        {#if !off && !unk && !upd && !part && a.update !== 'unknown'}<span class="st quiet">{t('state.enabled')}</span>{/if}
       </span>
       <span class="c-meta num" aria-hidden="true">{t(`scope.${a.scope}`)} ・ {fmtDate(a.updatedAt)}</span>
       <span role="gridcell" class="c-sw">
-        <span class="sw" class:on={a.enabled === true} class:unknown={unk} aria-hidden="true"></span>
-        <span class="vh">{a.enabled === true ? t('state.enabled') : a.enabled === false ? t('state.disabled') : t('state.unknown')}、{t('detail.notYetShort')}</span>
+        <Switch
+          state={sws}
+          label={t('sw.ariaAll', { name: a.name })}
+          disabled={!can || busy}
+          reason={can ? t('sw.busy') : (a.readers.find((r) => r.reason)?.reason ?? t('sw.cannot'))}
+          tabindex={a.id === tabStop ? 0 : -1}
+          onchange={() => ontoggle(a, sws !== 'on')}
+        />
       </span>
     </div>
   {/each}
@@ -127,7 +153,7 @@
 
 <style>
   .grid {
-    --cols: minmax(130px, 1fr) minmax(0, 1.7fr) minmax(0, 0.9fr) 92px 72px 44px 104px 32px;
+    --cols: minmax(130px, 1fr) minmax(0, 1.7fr) minmax(0, 0.9fr) 92px 72px 44px 112px 34px;
     font-size: var(--fs-2);
   }
   .row {
@@ -235,40 +261,15 @@
   }
   .c-sw {
     align-self: center;
+    margin: -4px 0;
   }
   .c-meta {
     display: none;
   }
-  .sw {
-    display: block;
-    position: relative;
-    width: 28px;
-    height: 14px;
-    border: 1.5px dashed var(--ink-3);
-    border-radius: 7px;
-  }
-  .sw::after {
-    content: '';
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    border: 1.5px solid var(--ink-3);
-  }
-  .sw.on::after {
-    left: 15px;
-    background: var(--ink-3);
-  }
-  .sw.unknown::after {
-    left: 8.5px;
-    border-style: dotted;
-  }
 
   @media (max-width: 1279px) {
     .grid {
-      --cols: minmax(130px, 1fr) minmax(0, 1.8fr) 92px 72px 44px 104px 32px;
+      --cols: minmax(130px, 1fr) minmax(0, 1.8fr) 92px 72px 44px 112px 34px;
     }
     .c-src {
       display: none;

@@ -1,9 +1,10 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import Mark from './Mark.svelte';
+  import Switch from './Switch.svelte';
   import { AuthError, fetchContent } from './api';
   import { fmtDate, t } from './i18n.svelte';
-  import { hasUpdate, isDisabled, isUnknownState, sourceLabel } from './labels';
+  import { hasUpdate, isDisabled, isPartlyOff, isUnknownState, sourceLabel, switchableReaders, switchState } from './labels';
   import { HARNESS_NAME, HARNESS_ORDER, type Asset, type AssetContent, type Harness, type HarnessId } from './types';
 
   let {
@@ -12,12 +13,18 @@
     overlay = false,
     onclose,
     onauth,
+    ontoggle,
+    busy = false,
   }: {
     asset: Asset;
     harnesses: Harness[];
     overlay?: boolean;
     onclose?: () => void;
     onauth: () => void;
+    /** 切り替えの確認を開く(harnesses を省くと、切り替えられるハーネスすべて) */
+    ontoggle: (enabled: boolean, harnesses?: HarnessId[]) => void;
+    /** 確認の画面が開いている */
+    busy?: boolean;
   } = $props();
 
   let heading: HTMLHeadingElement | undefined = $state();
@@ -73,11 +80,25 @@
     return { flag: false, text: t('detail.unchecked') };
   });
 
+  const sw = $derived(switchableReaders(asset));
+  const all = $derived(switchState(asset));
+  const partly = $derived(isPartlyOff(asset));
+  /** 切り替えられないハーネスの理由(同じ理由はまとめる) */
+  const reasons = $derived.by(() => {
+    const out = new Map<string, string[]>();
+    for (const r of asset.readers) {
+      if (r.switchable || !r.reason) continue;
+      out.set(r.reason, [...(out.get(r.reason) ?? []), HARNESS_NAME[r.harness]]);
+    }
+    return [...out].map(([reason, names]) => ({ reason, names: names.join('・') }));
+  });
+  const onCount = $derived(sw.filter((r) => r.enabled === true).length);
   const disableNote = $derived(
-    asset.readers.length === 1
-      ? t('detail.disableNoteOne', { name: HARNESS_NAME[asset.readers[0].harness] })
-      : t('detail.disableNote', { n: asset.readers.length }),
+    onCount === 1
+      ? t('detail.disableNoteOne', { name: HARNESS_NAME[sw.find((r) => r.enabled === true)!.harness] })
+      : t('detail.disableNote', { n: onCount }),
   );
+  const stateOf = (v: boolean | null) => (v === true ? 'on' : v === false ? 'off' : 'unknown') as 'on' | 'off' | 'unknown';
 </script>
 
 <article class="label" class:overlay aria-labelledby="detail-title">
@@ -102,8 +123,8 @@
   <dl class="kv">
     <dt>{t('detail.state')}</dt>
     <dd>
-      <span class="st" class:dashed={off} class:dotted={unk}>
-        {off ? t('state.disabled') : unk ? t('state.unknown') : t('state.enabled')}
+      <span class="st" class:dashed={off || partly} class:dotted={unk}>
+        {asset.stashed ? t('state.stashed') : off ? t('state.disabled') : unk ? t('state.unknown') : partly ? t('state.partly') : t('state.enabled')}
       </span>
       <span class="sep">・</span>{t(`scope.${asset.scope}`)}
       {#if unk}<p class="note">{t('detail.stateUnknown')}</p>{/if}
@@ -119,9 +140,30 @@
             <Mark via={r ? r.via : ok ? 'none' : 'missing'} />
             <span class="hn">{HARNESS_NAME[h]}</span>
             <span class="via">{r ? t(`via.${r.via}`) : ok ? t('via.none') : t('harness.notDetected')}</span>
+            <span class="rs">
+              {#if r}
+                <span class="rstate" class:dashed={r.enabled === false} class:dotted={r.enabled == null}>
+                  {r.enabled === true ? t('state.enabled') : r.enabled === false ? t('state.disabled') : t('state.unknown')}
+                </span>
+                <Switch
+                  state={stateOf(r.enabled)}
+                  label={t('sw.ariaOne', { name: asset.name, harness: HARNESS_NAME[h] })}
+                  disabled={!r.switchable || busy}
+                  reason={r.switchable ? t('sw.busy') : r.reason || t('sw.cannot')}
+                  onchange={() => ontoggle(r.enabled !== true, [h])}
+                />
+              {/if}
+            </span>
           </li>
         {/each}
       </ul>
+      {#if reasons.length}
+        <ul class="reasons">
+          {#each reasons as x (x.reason)}<li><b>{x.names}</b>: {x.reason}</li>{/each}
+        </ul>
+      {:else if sw.length > 1}
+        <p class="note">{t('detail.switchHint')}</p>
+      {/if}
     </dd>
 
     {#if asset.sharedRealPath}
@@ -205,16 +247,18 @@
 
   <footer class="actions">
     <div class="btns">
-      <button type="button" disabled aria-describedby="not-yet">
-        <Icon name="lock" size={13} />{off ? t('detail.enable') : t('detail.disable')}
-      </button>
-      <button type="button" disabled aria-describedby="not-yet">
+      {#if sw.length}
+        <button type="button" class="go" disabled={busy} onclick={() => ontoggle(all !== 'on')}>
+          {all === 'on' ? (sw.length > 1 ? t('detail.allOff') : t('detail.disable')) : sw.length > 1 ? t('detail.allOn') : t('detail.enable')}
+        </button>
+      {/if}
+      <button type="button" class="later" disabled aria-describedby="not-yet">
         <Icon name="lock" size={13} />{t('detail.checkUpdate')}
       </button>
     </div>
     <p class="note" id="not-yet">
-      {t('detail.notYet')}
-      {#if asset.scope !== 'user'}{t('detail.readOnlyScope')}{:else if !off && asset.readers.length}{disableNote}。{/if}
+      {#if asset.stashed}{t('detail.stashedNote')}{:else if !sw.length}{t('detail.noSwitch')}{:else if all === 'on' && onCount}{disableNote}。{/if}
+      {t('detail.updateNotYet')}
     </p>
   </footer>
 </article>
@@ -334,10 +378,38 @@
   }
   .readers li {
     display: grid;
-    grid-template-columns: 12px 1fr auto;
+    grid-template-columns: 12px minmax(0, 1fr) auto auto;
     gap: 8px;
     align-items: center;
-    padding: 1px 0;
+    min-height: 26px;
+  }
+  .readers .hn {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rs {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    min-width: 78px;
+  }
+  .rstate {
+    font-size: var(--fs-1);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .readers li.dim .rs {
+    min-width: 0;
+  }
+  .reasons {
+    margin-top: 4px;
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+  }
+  .reasons b {
+    color: var(--ink);
   }
   .readers li.dim {
     color: var(--ink-3);
@@ -433,19 +505,37 @@
     display: flex;
     gap: 8px;
   }
+  .btns {
+    flex-wrap: wrap;
+  }
   .btns button {
-    flex: 1;
+    flex: 1 1 auto;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
     padding: 7px 10px;
+    font-weight: 700;
+  }
+  .go {
+    border: 1.5px solid var(--rule);
+    background: var(--label);
+  }
+  .go:hover:not(:disabled) {
+    background: var(--ink);
+    color: var(--label);
+  }
+  .go:disabled {
+    cursor: progress;
+    border-style: dashed;
+    color: var(--ink-3);
+  }
+  .later {
     border: 1.5px dashed var(--ink-3);
     background: none;
     color: var(--ink-3);
-    font-weight: 700;
   }
-  .btns button:disabled {
+  .later:disabled {
     cursor: not-allowed;
   }
 </style>

@@ -90,8 +90,11 @@ async fn send_inner(port: u16, req: &Request<'_>) -> io::Result<Response> {
         "Content-Length: {}\r\nConnection: close\r\n\r\n",
         req.body.len()
     ));
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(req.body).await?;
+    // One write: a server that answers before reading the body (a refused
+    // request) may close the connection, and a second write would fail.
+    let mut out = head.into_bytes();
+    out.extend_from_slice(req.body);
+    stream.write_all(&out).await?;
     stream.flush().await?;
 
     let mut raw = Vec::new();

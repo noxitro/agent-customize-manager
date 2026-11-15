@@ -89,7 +89,7 @@ skills / agents / MCP を、1 つのブラウザ画面で一覧・有効/無効�
 
 ## 有効/無効と更新
 
-- **無効化**:
+- **無効化**(P4a で方針を変えた。下の「P4a での方針の変更」が優先):
   - プラグインは公式 CLI に任せる(`claude plugin enable/disable`、`copilot plugin enable/disable`)。設定ファイルを自前で編集しない。
   - MCP は、公式の無効フラグがあるハーネスならそれを使う(OpenCode の `enabled: false`、Codex の `enabled = false`)。フラグがあるかどうかは、各アダプタの最初のタスクで実物と公式文書で確かめる。
   - フラグが無い MCP(Claude の user MCP、Copilot の MCP)は、項目を `~/.acm/disabled/` の台帳へ移し、戻せるようにする。
@@ -100,6 +100,81 @@ skills / agents / MCP を、1 つのブラウザ画面で一覧・有効/無効�
   - `~/.agents/.skill-lock.json` 由来の skill は、GitHub の `skillFolderHash` と比べて更新を検出する。適用は自前で行い、フォルダを取得してバックアップしてから差し替え、ロックファイルの `skillFolderHash` と `updatedAt` を更新する。npx は使わない。
   - リンクの skill は、リンク先の実体が git の作業ツリーなら、その実体で `git pull --ff-only` する。未コミットの変更があれば更新しない。それ以外のリンクは「更新元不明」とする。
   - 更新元が分からない資産は「更新元不明」と表示する(推測で決めない)。
+
+## P4a での方針の変更
+
+計画の「有効/無効と更新」は、skill と agent を `~/.acm/disabled/` へ退避するとしていた。P2 の調査で、多くのハーネスに公式(または実物)の無効の印があると分かったので、P4a で次のように変えた(親の決定)。
+
+- **ハーネス自身の無効の印を最優先で使い、ハーネスごとに切り替える。** 共有の置き場所(`~/.agents/skills`・`~/.claude/skills`)の skill も、読んでいるハーネスごとに無効にできる。上の「複数のハーネスが同じ置き場所を読む skill は、ハーネスごとには無効にできない」は当てはまらなくなった。
+- **退避は、印が無いものだけ**(Claude Code の user の MCP、Copilot の MCP、Copilot・Codex の agent、OpenCode・Codex の command)。
+- **Strata は P4a では書き込まない**(読み取りのまま)。アプリが動いている間に `state.json` を書き戻すため、外から書くと上書きされうる。画面では「Strata ではまだ切り替えられません」と出す。
+- **Claude Code と Copilot のプラグインは P4b**(公式 CLI に任せる予定)。Codex のプラグインだけは `config.toml` のフラグなので P4a に含めた。
+- VS Code の `mcp.json`(Copilot が読む)は P4a では切り替えない(VS Code は状態を自分のデータベースに持つため。推測)。プロジェクト単位の skill・agent・command も読み取りのまま。
+
+## P4a で確かめた無効の印
+
+確度は「公式」(公式文書)、「実測」(この PC にインストール済みのプログラムのコードや実物の設定)、「推測」で示す。acm はこの印を書き、読み取り(P2)も同じ印で状態を出す。
+
+| ハーネス | 種類 | 無効の印(acm が書くもの) | 確度 |
+|---|---|---|---|
+| Claude Code | skill・command | `~/.claude/settings.json#skillOverrides.<名前>` を `"off"`(値は `on`・`name-only`・`user-invocable-only`・`off`)| 実測(Claude Code 2.1.310 の実行ファイル内の設定の定義と文言)。P2a で公式文書も確認 |
+| Claude Code | agent | `~/.claude/settings.json#permissions.deny` に `Agent(<名前>)`(古い `Task(<名前>)` も読む)。名前は frontmatter の `name` | 公式(Subagents の文書: 「deny に `Agent(name)` を足すと使わせない」)。一覧の表示から消えるかは文書に無い |
+| Claude Code | MCP(local) | `~/.claude.json#projects[<パス>].disabledMcpServers` | 公式(MCP の文書)・実測 |
+| Claude Code | MCP(`.mcp.json`) | `~/.claude.json#projects[<パス>].disabledMcpServers`(`/mcp` の切り替えと同じ場所。local のサーバーと同じく名前で判定される)。設定ファイルの `disabledMcpjsonServers`(ユーザーの `~/.claude/settings.json`、プロジェクトの `.claude/settings.local.json` と `.claude/settings.json`)で拒否されているサーバーは、acm では切り替えない(読み取りだけ。理由を出す)。`~/.claude.json#projects[<パス>].disabledMcpjsonServers` / `enabledMcpjsonServers` / `enableAllProjectMcpServers` は旧形式で、Claude Code が起動時に `<プロジェクト>/.claude/settings.local.json` へ移して消す。承認の記録が無ければ、有効に戻すと「承認待ち」になる(acm は承認しない) | 実測(Claude Code 2.1.310 の実行ファイル: 拒否の判定 `rejected` は設定ファイル側を見る、旧形式を移す処理 `migrateEnableAllProjectMcpServersToSettings`、`/mcp` の切り替えは `projects[<パス>].disabledMcpServers` に名前を足す。審査役も同じ結果)。P4a の初版は旧形式の場所に書いていた(審査で修正) |
+| Claude Code | MCP(user) | **印は無い**。`/mcp` の切り替えはプロジェクトごと(`projects[<パス>].disabledMcpServers`)で、全体を止めるフラグは無い。→ 項目を台帳へ退避 | 公式(MCP の文書)・実測(実行ファイル内の切り替えの処理が現在のプロジェクトの設定を見る) |
+| Copilot | skill | `~/.copilot/settings.json#disabledSkills` | 実測のみ(CLI 1.0.18 のコードに `disabledSkills` の設定と `isSkillDisabled`。公式文書には未記載) |
+| Copilot | MCP | **ファイルの印は確認できず**。`/mcp disable` と `--disable-mcp-server` はある(公式)が、保存先は `config.json`(読まない)かセッション内と見られる(推測)→ 台帳へ退避 | 公式(コマンド)・推測(保存先) |
+| Copilot | agent | 印は無い → ファイルを退避 | 推測(文書に無い) |
+| OpenCode | MCP | V1 `mcp.<名前>.enabled: false`、V2 `mcp.servers.<名前>.disabled: true` | 公式(P2b) |
+| OpenCode | agent | V1 `agent.<名前>.disable: true`、V2 `agents.<名前>.disabled: true`。frontmatter の `disable: true` は acm では切り替えない(ファイルの本文を書き換えることになるため) | 公式(P2b) |
+| OpenCode | skill | V1 `permission.skill.<名前>: "deny"`(最後に一致した規則が勝つので、末尾に置く)。ファイルに V2 の `permissions` 配列があれば `{action: "skill", resource: <名前>, effect: "deny"}` を足す | 公式(P2b) |
+| OpenCode | command | 印は無い → ファイルを退避 | 推測(文書に無い) |
+| Codex | MCP | `[mcp_servers.<名前>] enabled = false` | 公式(Config reference: 「設定を消さずに無効にする」) |
+| Codex | skill | `[[skills.config]]` に `name` と `enabled = false`。最後に一致した規則が勝つ | 公式(Config reference) |
+| Codex | plugin | `[plugins."名前@marketplace"] enabled` | 公式(Config reference)。`plugins._default.enabled` もある(公式。acm は未対応) |
+| Codex | agent(`agents/*.toml`)・command(`prompts/*.md`)| 1 件ずつの印は無い(`agents.enabled` は全体のスイッチ)→ ファイルを退避 | 公式(Config reference に 1 件ずつの印が無い) |
+| Strata | すべて | P4a では書かない | — |
+
+切り替えの書き方(`crates/core/src/write/toggle.rs`):
+
+- 有効に戻すときは、acm が入れる形の印を取り除く(印のために作った入れ物が空になれば、それも取り除く)。だから多くの場合「無効 → 有効」で元のバイト列に戻る(下の例外を除く)。ほかの規則がまだ無効にしているとき(OpenCode のワイルドカード、Codex のパス指定の規則)は、名前で有効にする規則を足す。結果を P2 と同じ評価の仕方で確かめ、求めた状態にならない計画は作らない。
+- 例外(有効に戻しても元のバイト列に戻らないもの。すべて):
+  1. OpenCode V1 の MCP で `enabled` が無かったもの: 有効に戻すと `enabled: true` が残る(OpenCode 自身が書くキーなので、`false` を `true` に置き換える方式にした)。
+  2. Claude Code の `skillOverrides` に `name-only` などがあった skill: 無効にすると `off` に置き換わり、有効に戻すと既定(on)になる(確認の画面に注意を出す)。
+  3. OpenCode V1 の `permission.skill` に、その skill の `ask` や `allow` があったもの: 無効にすると `deny` に置き換わって末尾へ移り、有効に戻すとその規則は無くなる(確認の画面に注意を出す)。
+  4. Codex の `[[skills.config]]` で `name` と `enabled = false` だけの、コメントの無い規則: 利用者が書いたものでも「その skill の無効の印」として取り除く(コメントのある規則は残し、`enabled` だけを `true` にする)。
+  5. Codex の MCP で、コメントの無い `enabled = true` があったもの: 無効 → 有効で行ごと無くなる(コメントのある行は、値だけを書き換えて残す)。
+  6. 中身が空白だけの入れ物(`{ }` や `{` 改行 `}`): acm が中に足して消すと `{}` になる。
+  7. ほかの規則がまだ無効にしているために acm が足した「有効にする規則」: Codex の `enabled = true` の規則は、もう一度無効にしても残る(その後ろに無効の規則を足す)。OpenCode の allow は、無効にするときに deny に置き換わる。どちらも、元の規則(ワイルドカードやパス指定)はそのまま。
+  8. 退避したファイルの更新日時は、写した時点になる(中身は同じ)。
+- JSON / JSONC は自前の書式保持の編集器(`write/jsonc_edit.rs`)で、変える項目だけを差し替える。インデント・改行コード(`\r\n` も)・BOM・キーの順序はそのまま。項目を消すときに切り取るのは、その項目と区切りのカンマ、その前の改行とインデント(1 行の中ならその前後の空白)だけで、コメントは切らない(隣の項目の行末のコメント、上の行のコメント、消した項目の行末にあったコメントも残る。最後の項目の後ろのコメントは、その項目の行に付いたまま)。消す項目の行にほかの項目や閉じ括弧が続き、上の行が `//` コメントで終わるときは、改行を残して項目だけを切る(残りがコメントに吸い込まれないように)。行頭にカンマを置く書き方でも、戻すときにカンマを元の位置へ戻す。足すときは、最後の項目の行末のコメントの後ろに新しい行を置き、空の入れ物の中のコメントも残す。足して消すと元のバイト列に戻ることを、先頭・中間・末尾、行コメント・ブロックコメント、空の入れ物、末尾のカンマの形でテストしている(`remove_restore_keeps_comments_everywhere`)。P4a の初版は、消すときに隣のコメントまで切っていた(審査で修正)。
+- 書き込みは、scan と同じ読み方をそろえる。OpenCode の設定と VS Code の `mcp.json` は JSONC、それ以外(`~/.claude.json`・Claude Code と Copilot の設定・`mcp-config.json`)は BOM もコメントも無い厳密な JSON として読み、読めないファイルには計画を作らない(「読めないので切り替えません」)。
+- JSON は、同じ編集を値にも当て(`write/value_ops.rs`。削除は `shift_remove`)、書き換えた文字列を読み直した値と、キーの順序まで一致することを確かめる。元が厳密な JSON なら、書いた後も厳密な JSON であることを確かめる。TOML は `toml_edit` で、値の前後の空白とコメントを保つ。`toml_edit` は `\n` で書き出すので、元のファイルが CRLF なら書き出した後に CRLF へ戻し、BOM もそのまま付け直す。CRLF と LF が混ざったファイルは書式を保てないので、計画を作らない。値を書き換えるとき(`true` ↔ `false`)は、行末のコメントを残す。
+- `jsonc-parser` は使わなかった。挿入と削除が対称で(足して消すと元のバイト列に戻る)、消したものを同じ場所へ戻せることを、自分で保証したかったため。
+
+退避(印が無いもの):
+
+- MCP の項目は、前後の区切りを含めた元の文字列ごと切り取り、`~/.acm/disabled/ledger.json` に「どのファイルのどのキーか・切り取った文字列・前後のキー」を記録する。戻すときは同じ場所へ同じ文字列を入れる(前後のキーが消えていれば末尾に足す)。台帳には値(env など)も入るので、画面や API には出さない。
+- ファイルは `~/.acm/disabled/<記録の id>/<ファイル名>` へ写して元を消す。リンクなら、リンクだけを外して種類とリンク先を記録する(リンク先には触れない)。ファイルのシンボリックリンクを作り直せるかは、Windows の権限や開発者モードによる(管理者の権限か開発者モードが要る)。作れない PC ではリンクを外さない(計画を作るときに `~/.acm` の中で試す)。
+- 退避したものは一覧で「無効(acm が退避)」と出し、元の id のまま選べる。元の場所に同じものが置き直されたときは、重なるので有効にできない(警告を出す)。
+
+書き込みの守り(`crates/core/src/write/engine.rs`。「守り」の節の実装):
+
+- 計画: 変えるパスごとに、いまの状態(無い・ファイルのバイト列・リンクとリンク先)と書いた後の状態を持つ。digest は計画の id と、各パスの前後の状態のハッシュから作る。確認の画面は、書く予定のバイト列を前後とも読み直して作った差分を出す(画面と計画がずれない)。値は伏せ字の規則で隠す(切り替えの値・skill の名前・`enabled` などだけを出し、ほかの文字列と数値は `••••`。コマンドはプログラム名だけ、URL はクエリを伏せる)。
+- 適用: 1 つずつ(プロセス内のロック)。直前に全部のパスを読み直し、計画と違えば「計画の後に変わりました」で止める(何も書かない)。`~/.acm/backups/<日時>-<id>/` へ元の状態と `manifest.json`(何をどこから写したか)を置き、写しを読み直して一致を確かめる。一時ファイルを同じフォルダーに書き、置き換えの直前にもう一度読み直してから rename する。書いた後に全部を読み直して計画と比べ、違えば全部を元に戻して失敗にする。途中のエラーでも、書いたものは元に戻す。
+- 書かないもの: 認証ファイル(SafeFs と同じ拒否リスト。ハードリンクも、元の状態を SafeFs で読むので拒む)と `.env`。リンクの先(書くファイルの途中のフォルダーがリンクなら書かずに止める。対象のファイル自体がリンクのときも止める。親の勧めのとおり)。
+- 戻す: バックアップの時点へ戻すのも計画を作ってから。acm が書いた後にほかのプログラムが変えたファイルには「戻すと、その後の変更も消えます」と出す。戻す操作自体も新しいバックアップを残す。
+- サーバー: `POST /api/plans`・`POST /api/plans/{id}/apply`(digest 付き)・`GET /api/backups`・`POST /api/backups/{id}/restore-plan`。Host・Origin・cookie の守りの内側。計画は 15 分で期限切れ、1 回しか使えない(適用の要求で取り出した時点で消す。digest が違っても作り直しになる)。メモリに持つ計画は 32 件までで、古いものから捨てる。適用中は終了ボタンと 30 分の自動停止が待つ。
+- 途中で失敗したとき: 書いたパスと、acm が実際に手を付けた後に失敗したパス(リンクを外した後にリンクを作れなかった、など)を元に戻す。手を付けたかどうかは書き込みの段階で記録し、手を付ける前に失敗したパス(読めなかった、ほかのプログラムが変えていた)には触らない。さらに、元に戻す前にもう一度読み、中身が「計画時点の内容」でも「acm が書いた内容」(リンクを外した後なら「何も無い」)でもなければ、ほかのプログラムのものとして触らない。触らずに残したパスがあれば、`manifest.json` を `failed` にし、エラー文にバックアップの場所を出す(「元に戻しました」とは言わない)。P4a の 2 回目の版は、読めずに失敗したパスを、書いていないのに計画時点の内容で上書きしていた(審査で修正。審査役の手順そのものを `a_path_that_could_not_be_read_is_not_overwritten` にした)。書いた後の確認で、ほかのプログラムの内容に変わっていたファイルも同じ扱いで、上書きしない(`a_foreign_change_found_after_writing_is_left_alone`)。
+- 戻す計画も同じ検査を通す: バックアップの id は `<日時>-<id>` の形だけ(`..` などで別のフォルダーを指せない)、写しのファイル名は `<番号>.bin` だけ、パスは書き込みと同じ拒否リストとリンクの検査を通す。
+
+P4a に残したこと:
+
+- `~/.claude.json` は Claude Code が頻繁に書き換える。読み直しは置き換えの直前にもするが、その一瞬の間に Claude Code が書いた変更は上書きされうる(OS のファイルの鍵は使っていない)。
+- 置き換えると、ファイルの作成日時とアクセス権は新しいファイルのものになる(親フォルダーから継承)。`~/.acm/backups` と台帳にも明示的なアクセス権は付けていない(P1 からの持ち越しと同じ)。
+- 退避したファイルの更新日時は、写した時点になる。
+- OpenCode で `opencode.json` と `opencode.jsonc` の 2 つに規則が分かれているとき、OpenCode がどう合わせるか(後のファイルのキーで上書きか、規則を足し合わせるか)は確かめていない。acm は「書かれた順に積み、最後に一致した規則が勝つ」として評価し、規則は後のファイル(`opencode.jsonc`)に書く。
+- サーバーが返す理由の文(切り替えられない理由、注意、エラー)は日本語だけ。画面の題やボタンは英語にも切り替わる。
 
 ## 進め方(フェーズとゲート)
 
@@ -121,7 +196,7 @@ P0 と P1 は互いに依存しないので並行して進める。
 3. **P2a 一覧(Claude + Copilot + 共有 skills)**: アダプタ、統合モデル、リンクの重複まとめ、一覧と詳細(SKILL.md の表示、MCP 設定は伏せ字)、プロジェクト単位の MCP の読み取り、偽 HOME での snapshot テスト。
 4. **P2b 一覧(OpenCode + Codex + Strata)**: 残りのアダプタ。
 5. **P3 マーケット閲覧**: 掲載元アダプタ、キャッシュ、Browse 画面、導入済みとの照合(「導入済み」バッジ)。
-6. **P4 有効/無効**: 計画・差分・確認・適用・退避・復元、バックアップ一覧。偽 HOME に対する Playwright の e2e(差分確認 → 適用 → 復元)をゲートに加える。
+6. **P4 有効/無効**: 計画・差分・確認・適用・退避・復元、バックアップ一覧。偽 HOME に対する Playwright の e2e(差分確認 → 適用 → 復元)をゲートに加える。P4a(印と退避、Strata とプラグインを除く)と P4b(Claude・Copilot のプラグインを公式 CLI で)に分けた。
 7. **P5 更新**: 更新の検出、適用、結果の表示。
 8. **納品**: README(日本語と英語。目的・起動・使い方)、LICENSE、`acm.exe` の release ビルド、性能の実測値を記録する。
 
@@ -136,13 +211,13 @@ P0 と P1 は互いに依存しないので並行して進める。
 
 - ~~MCP の `command` で、空白入りのドライブパスを連結したが実在しなかったとき、いまは先頭のトークン(例: `Program`)を出している。誤解を招くので、コマンド名なし(`None`)にする。~~ P2b で対応(連結した候補が実在しなければ `None`)。
 - ~~実在の確認は走査ごと・MCP 1 件ごとに行う。切断中のネットワークドライブを指す設定では待たされるおそれがある(推測、未実測)。ネットワークドライブは確かめないようにするか、結果をキャッシュする。~~ P2b で対応。ドライブの種類を `GetDriveTypeW` で調べ、固定ディスクと RAM ディスクだけを確かめる(ネットワーク・リムーバブル・光学・不明・UNC は確かめずに「実在しない」扱い)。ドライブの種類と各パスの結果は 1 回の走査の中でキャッシュする。リムーバブルを外したのは、空のカードリーダーで「ディスクがありません」の確認が出たり待たされたりしうるため(推測)。
-- 資産の有効・無効はハーネスごとに違いうる(例: Copilot だけ `disabledSkills` で無効)。いまは 1 つでも有効なら有効とし、`warnings` に書いている。P4 で、ハーネスごとの状態を API の型(`Reader` に `enabled` を足すなど)と画面に持たせる。
+- ~~資産の有効・無効はハーネスごとに違いうる(例: Copilot だけ `disabledSkills` で無効)。いまは 1 つでも有効なら有効とし、`warnings` に書いている。P4 で、ハーネスごとの状態を API の型(`Reader` に `enabled` を足すなど)と画面に持たせる。~~ P4a で対応(`Reader` に `enabled`・`switchable`・`reason`。警告の文は出さない)。
 - `.env` への hard link は検出できない(名前でしか判定できないため。原理的な限界)。
 
 
 ## P2b の審査から持ち越す項目
 
-- `serde_json` の `preserve_order` を有効にしたので、P4 で JSON を書き換えるときに `Map::remove` を使うと `swap_remove` になり、キーの順序が変わる。順序を保つ `shift_remove` を使う。
+- ~~`serde_json` の `preserve_order` を有効にしたので、P4 で JSON を書き換えるときに `Map::remove` を使うと `swap_remove` になり、キーの順序が変わる。順序を保つ `shift_remove` を使う。~~ P4a で対応(`write/value_ops.rs` は `shift_remove` / `shift_insert`。キーの順序まで比べる)。
 - 入れ子の skill 探索は、潜るフォルダー数の上限(根ごとに 2,000)で打ち切る。病的に大きな木では、まだ 1 回の走査に約 1.8 秒かかる(審査での実測)。項目数か時間でも打ち切るかを、実際の利用で困ったときに検討する。
 - `node_modules` には潜らない。OpenCode が `node_modules` の中の skill も読む場合、それは一覧に出ない(未確認)。
 ## P2a で確かめた置き場所

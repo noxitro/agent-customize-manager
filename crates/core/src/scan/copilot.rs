@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Ctx, util};
-use crate::model::{HarnessId, Scope};
+use crate::model::{HarnessId, McpForm, Scope};
 
 const H: HarnessId = HarnessId::Copilot;
 
@@ -99,6 +99,7 @@ impl Ctx<'_> {
         if let Some(cfg) = self.read_json::<McpConfig>(H, &path, false) {
             self.push_mcp_map(
                 H,
+                McpForm::Copilot,
                 cfg.mcp_servers.as_ref(),
                 "mcpServers",
                 Scope::User,
@@ -115,6 +116,7 @@ impl Ctx<'_> {
         if let Some(cfg) = self.read_json::<VsCodeMcp>(H, &path, true) {
             self.push_mcp_map(
                 H,
+                McpForm::VsCode,
                 cfg.servers.as_ref(),
                 "servers",
                 Scope::User,

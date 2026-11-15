@@ -223,6 +223,22 @@ impl Paths {
         self.state_dir().join("cache")
     }
 
+    /// `~/.acm/backups`: one folder per applied write (`<id>/manifest.json`
+    /// and the files as they were before).
+    pub fn backups_dir(&self) -> PathBuf {
+        self.state_dir().join("backups")
+    }
+
+    /// `~/.acm/disabled`: what acm moved aside to switch it off.
+    pub fn disabled_dir(&self) -> PathBuf {
+        self.state_dir().join("disabled")
+    }
+
+    /// `~/.acm/disabled/ledger.json`: where each moved item came from.
+    pub fn ledger_file(&self) -> PathBuf {
+        self.disabled_dir().join("ledger.json")
+    }
+
     /// `~/.acm/acm.log`: log file used by release builds.
     pub fn log_file(&self) -> PathBuf {
         self.state_dir().join("acm.log")

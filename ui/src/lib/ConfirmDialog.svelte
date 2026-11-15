@@ -1,0 +1,479 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import Icon from './Icon.svelte';
+  import Modal from './Modal.svelte';
+  import { AuthError, WriteError, applyPlan } from './api';
+  import { t, type Key } from './i18n.svelte';
+  import { HARNESS_NAME, type ApplyResult, type Plan } from './types';
+
+  let {
+    heading,
+    make,
+    onclose,
+    onapplied,
+    onauth,
+  }: {
+    heading: string;
+    /** 計画を作る(差分を出すだけで、まだ書かない) */
+    make: () => Promise<Plan>;
+    onclose: () => void;
+    /** 適用できた(一覧を読み直す) */
+    onapplied: () => void;
+    onauth: () => void;
+  } = $props();
+
+  type Phase = 'loading' | 'ready' | 'planError' | 'applying' | 'done' | 'failed';
+  let phase = $state<Phase>('loading');
+  let plan = $state<Plan | null>(null);
+  let err = $state<{ code: string; message: string } | null>(null);
+  let result = $state<ApplyResult | null>(null);
+  let headingEl: HTMLHeadingElement | undefined = $state();
+  let actionEl: HTMLButtonElement | undefined = $state();
+
+  function toErr(e: unknown) {
+    if (e instanceof WriteError) return { code: e.code, message: e.message };
+    return { code: 'internal', message: '' };
+  }
+
+  async function load() {
+    phase = 'loading';
+    plan = null;
+    err = null;
+    try {
+      plan = await make();
+      phase = 'ready';
+    } catch (e) {
+      if (e instanceof AuthError) return onauth();
+      err = toErr(e);
+      phase = 'planError';
+    }
+    await tick();
+    headingEl?.focus();
+  }
+
+  async function apply() {
+    if (!plan || phase !== 'ready') return;
+    phase = 'applying';
+    try {
+      result = await applyPlan(plan);
+      phase = 'done';
+      onapplied();
+    } catch (e) {
+      if (e instanceof AuthError) return onauth();
+      err = toErr(e);
+      phase = 'failed';
+    }
+    await tick();
+    actionEl?.focus();
+  }
+
+  function escape() {
+    if (phase !== 'applying') onclose();
+  }
+
+  /** 作り直せば通る失敗(ファイルが変わった・期限切れ) */
+  const retryable = $derived(
+    err != null && ['stale', 'digest_mismatch', 'plan_not_found'].includes(err.code),
+  );
+
+  const errText = $derived.by(() => {
+    if (!err) return '';
+    const known: Record<string, Key> = {
+      stale: 'cf.err.stale',
+      verify_failed: 'cf.err.verify',
+      digest_mismatch: 'cf.err.expired',
+      plan_not_found: 'cf.err.expired',
+      network: 'cf.err.network',
+    };
+    const key = known[err.code];
+    return key ? t(key) : err.message || t('cf.err.unknown');
+  });
+  /** サーバーの文(どのファイルかなど)。言い換えと重ならないときだけ添える */
+  const errDetail = $derived(err && known(err.code) && err.message ? err.message : '');
+  function known(code: string) {
+    return ['stale', 'verify_failed'].includes(code);
+  }
+
+  const stateText = (v: boolean | null | undefined, after: boolean) =>
+    v === true ? t('cf.state.on') : v === false ? t('cf.state.off') : after ? t('cf.state.unknown') : t('cf.state.was');
+
+  const masked = $derived(
+    plan?.files.some((f) => f.lines.some((l) => `${l.before ?? ''}${l.after ?? ''}`.includes('••••'))) ?? false,
+  );
+
+  onMount(() => {
+    load();
+  });
+</script>
+
+<Modal labelledby="cf-title" onescape={escape}>
+  <header>
+    <h2 id="cf-title" bind:this={headingEl} tabindex="-1">
+      {phase === 'done' ? t('cf.doneTitle') : phase === 'failed' ? t('cf.failedTitle') : phase === 'planError' ? t('cf.planFailedTitle') : heading}
+    </h2>
+    {#if phase === 'done' || phase === 'failed' || phase === 'planError'}<p class="sub">{heading}</p>{/if}
+  </header>
+
+  <div class="status" role="status" aria-live="polite">
+    {#if phase === 'loading'}
+      <p class="msg">{t('cf.loading')}</p>
+    {:else if phase === 'applying'}
+      <p class="msg">{t('cf.applying')}</p>
+    {:else if phase === 'done' && result}
+      <p class="msg ok">{t('cf.doneBackup', { dir: result.backupDir })}</p>
+    {/if}
+  </div>
+  {#if (phase === 'failed' || phase === 'planError') && err}
+    <div class="alert" role="alert">
+      <Icon name="alert" size={15} />
+      <div>
+        <p>{errText}</p>
+        {#if errDetail}<p class="detail">{errDetail}</p>{/if}
+      </div>
+    </div>
+  {/if}
+
+  {#if plan && phase !== 'done'}
+    <dl class="kv" class:dim={phase === 'failed'}>
+      {#if plan.effects.length}
+        <dt>{t('cf.effects')}</dt>
+        <dd>
+          <ul class="effects">
+            {#each plan.effects as e (e.harness)}
+              <li>
+                <span class="hn">{HARNESS_NAME[e.harness]}</span>
+                <span class="st" class:dashed={e.before === false} class:dotted={e.before == null}>{stateText(e.before, false)}</span>
+                <span class="arrow"><span class="vh">→</span>
+                  <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true"><path d="M1 5h11M8.5 1.5 12 5 8.5 8.5" fill="none" stroke="currentColor" stroke-width="1.5" /></svg>
+                </span>
+                <b class="st" class:dashed={e.after === false} class:dotted={e.after == null}>{stateText(e.after, true)}</b>
+              </li>
+            {/each}
+          </ul>
+        </dd>
+      {/if}
+
+      {#if plan.skipped.length}
+        <dt>{t('cf.skipped')}</dt>
+        <dd>
+          <ul class="skipped">
+            {#each plan.skipped as s (s.harness)}<li><b>{HARNESS_NAME[s.harness]}</b>: {s.reason}</li>{/each}
+          </ul>
+        </dd>
+      {/if}
+
+      <dt>{t('cf.files')}</dt>
+      <dd>
+        <ol class="files">
+          {#each plan.files as f, i (i)}
+            <li class="file">
+              <p class="fhead">
+                <span class="path" translate="no">{f.path}</span>
+                <span class="act">{t(`cf.role.${f.role}`)} ・ {t(`cf.act.${f.action}`)}</span>
+              </p>
+              {#if f.warning}<p class="warn"><Icon name="alert" size={13} />{f.warning}</p>{/if}
+              {#if f.summary}<p class="note">{f.summary}</p>{/if}
+              {#if f.lines.length}
+                <table>
+                  <caption class="vh">{f.path}</caption>
+                  <thead><tr><th scope="col">{t('cf.colKey')}</th><th scope="col">{t('cf.colBefore')}</th><th scope="col">{t('cf.colAfter')}</th></tr></thead>
+                  <tbody>
+                    {#each f.lines as l, j (j)}
+                      <tr>
+                        <th scope="row" translate="no">{l.key}</th>
+                        <td class:none={l.before == null} translate="no">{l.before ?? t('cf.absent')}</td>
+                        <td class:none={l.after == null} class:added={l.after != null} translate="no">{l.after ?? t('cf.absent')}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+                {#if f.truncated}<p class="note">{t('cf.truncated')}</p>{/if}
+              {/if}
+            </li>
+          {/each}
+        </ol>
+        {#if masked}<p class="note">{t('cf.masked')}</p>{/if}
+      </dd>
+
+      {#if plan.notes.length}
+        <dt>{t('cf.notes')}</dt>
+        <dd><ul class="notes">{#each plan.notes as n, i (i)}<li>{n}</li>{/each}</ul></dd>
+      {/if}
+
+      <dt>{t('cf.backup')}</dt>
+      <dd>
+        <span class="path" translate="no">{plan.backupDir}</span>
+        <p class="note">{t('cf.backupNote')}</p>
+      </dd>
+    </dl>
+  {/if}
+
+  <footer class="actions">
+    {#if phase === 'ready' || phase === 'applying'}
+      <button type="button" class="primary" bind:this={actionEl} onclick={apply} aria-disabled={phase === 'applying'} aria-busy={phase === 'applying'}>
+        {phase === 'applying' ? t('cf.applying') : t('cf.apply')}
+      </button>
+      <button type="button" class="plain" onclick={onclose} aria-disabled={phase === 'applying'} disabled={phase === 'applying'}>{t('cf.cancel')}</button>
+    {:else if retryable}
+      <button type="button" class="primary" bind:this={actionEl} onclick={load}><Icon name="refresh" size={14} />{t('cf.replan')}</button>
+      <button type="button" class="plain" onclick={onclose}>{t('cf.cancel')}</button>
+    {:else}
+      <button type="button" class="plain" bind:this={actionEl} onclick={onclose}>{t('cf.close')}</button>
+    {/if}
+  </footer>
+</Modal>
+
+<style>
+  header {
+    border-bottom: var(--bar) solid var(--rule);
+    padding-bottom: 8px;
+  }
+  h2 {
+    font-size: var(--fs-5);
+    font-weight: 900;
+    line-height: 1.15;
+    letter-spacing: -0.01em;
+    overflow-wrap: anywhere;
+  }
+  h2:focus {
+    outline: none;
+  }
+  h2:focus-visible {
+    outline: 2px solid var(--focus);
+  }
+  .sub {
+    margin-top: 4px;
+    color: var(--ink-2);
+  }
+  .status:empty {
+    display: none;
+  }
+  .msg {
+    padding: 10px 0 2px;
+    color: var(--ink-2);
+  }
+  .msg.ok {
+    color: var(--ink);
+    font-weight: 700;
+  }
+  .alert {
+    display: flex;
+    gap: 10px;
+    margin-top: 12px;
+    padding: 8px 12px;
+    background: var(--warn-bg);
+    color: var(--warn);
+    border: 1px solid currentColor;
+  }
+  .alert :global(svg) {
+    flex: none;
+    margin-top: 3px;
+  }
+  .alert p {
+    font-weight: 700;
+  }
+  .alert .detail {
+    font-weight: 400;
+    color: var(--ink);
+    font-size: var(--fs-1);
+    margin-top: 2px;
+    overflow-wrap: anywhere;
+  }
+  .kv {
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr);
+    margin-top: 2px;
+  }
+  .kv.dim {
+    opacity: 0.6;
+  }
+  .kv > dt,
+  .kv > dd {
+    padding: 8px 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .kv > dt {
+    font-weight: 800;
+    border-right: 1px solid var(--rule);
+    padding-right: 8px;
+  }
+  .kv > dd {
+    padding-left: 12px;
+    min-width: 0;
+  }
+  .effects li {
+    display: grid;
+    grid-template-columns: minmax(96px, auto) auto 20px auto;
+    justify-content: start;
+    align-items: center;
+    gap: 8px;
+    padding: 1px 0;
+  }
+  .hn {
+    font-weight: 700;
+  }
+  .arrow {
+    display: inline-flex;
+    color: var(--ink-2);
+  }
+  .st {
+    white-space: nowrap;
+  }
+  .dashed {
+    border-bottom: 2px dashed currentColor;
+  }
+  .dotted {
+    border-bottom: 2px dotted currentColor;
+  }
+  .skipped li,
+  .notes li {
+    color: var(--ink-2);
+    padding: 1px 0;
+  }
+  .skipped b {
+    color: var(--ink);
+  }
+  .notes li + li {
+    margin-top: 4px;
+  }
+  .files {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .file + .file {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--hair);
+  }
+  .fhead {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 2px 12px;
+  }
+  .path {
+    font-family: var(--mono);
+    font-size: var(--fs-1);
+    overflow-wrap: anywhere;
+  }
+  .fhead .path {
+    font-weight: 700;
+  }
+  .act {
+    color: var(--ink-2);
+    font-size: var(--fs-1);
+    white-space: nowrap;
+  }
+  .warn {
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+    color: var(--warn);
+    font-size: var(--fs-1);
+    margin-top: 4px;
+  }
+  .warn :global(svg) {
+    flex: none;
+    margin-top: 2px;
+  }
+  .note {
+    color: var(--ink-2);
+    font-size: var(--fs-1);
+    margin-top: 4px;
+  }
+  table {
+    width: 100%;
+    margin-top: 6px;
+    border-collapse: collapse;
+    font: var(--fs-1) / 1.5 var(--mono);
+    table-layout: fixed;
+  }
+  thead th {
+    font: 800 var(--fs-1) / 1.5 var(--font);
+    text-align: left;
+    border-bottom: var(--mid) solid var(--rule);
+    padding: 2px 8px 2px 0;
+  }
+  thead th:first-child {
+    width: 38%;
+  }
+  tbody th,
+  td {
+    text-align: left;
+    vertical-align: top;
+    padding: 3px 8px 3px 0;
+    border-bottom: 1px solid var(--hair);
+    overflow-wrap: anywhere;
+    font-weight: 400;
+  }
+  tbody th {
+    font-weight: 700;
+  }
+  td.none {
+    color: var(--ink-3);
+    font-family: var(--font);
+  }
+  td.added {
+    background: var(--sel);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: var(--mid) solid var(--rule);
+  }
+  .actions button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 18px;
+    border: 1.5px solid var(--rule);
+    font-weight: 700;
+  }
+  .primary {
+    background: var(--ink);
+    color: var(--label);
+  }
+  .primary:hover:not([aria-disabled='true']) {
+    background: var(--pack);
+    border-color: var(--pack);
+    color: var(--pack-ink);
+  }
+  .primary[aria-disabled='true'] {
+    cursor: progress;
+    border-style: dashed;
+    background: var(--label);
+    color: var(--ink-2);
+  }
+  .plain {
+    background: var(--label);
+  }
+  .plain:hover:not(:disabled) {
+    background: var(--ink);
+    color: var(--label);
+  }
+  .plain:disabled {
+    cursor: not-allowed;
+    border-style: dashed;
+    color: var(--ink-3);
+  }
+  @media (max-width: 759px) {
+    .kv {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .kv > dt {
+      border-right: 0;
+      border-bottom: 0;
+      padding-bottom: 0;
+    }
+    .kv > dd {
+      padding-left: 0;
+    }
+    thead th:first-child {
+      width: 34%;
+    }
+  }
+</style>

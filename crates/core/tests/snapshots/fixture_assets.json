@@ -8,15 +8,21 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "copilot",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "opencode",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -42,15 +48,21 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
         },
         {
           "harness": "copilot",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "opencode",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -63,10 +75,7 @@
       "updatedAt": "2026-01-01T00:00:00Z",
       "path": "~/.claude/skills/claude-off",
       "sharedRealPath": true,
-      "contentFile": "SKILL.md",
-      "warnings": [
-        "Claude Code では無効になっています"
-      ]
+      "contentFile": "SKILL.md"
     },
     {
       "id": "279d3f48b10dec28",
@@ -76,7 +85,9 @@
       "readers": [
         {
           "harness": "copilot",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -98,7 +109,10 @@
       "readers": [
         {
           "harness": "codex",
-          "via": "plugin"
+          "via": "plugin",
+          "enabled": true,
+          "switchable": false,
+          "reason": "プラグインに含まれるものは、プラグインごと切り替えます(次の版)"
         }
       ],
       "scope": "user",
@@ -120,7 +134,9 @@
       "readers": [
         {
           "harness": "codex",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -142,7 +158,9 @@
       "readers": [
         {
           "harness": "codex",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -164,7 +182,10 @@
       "readers": [
         {
           "harness": "strata",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
         }
       ],
       "scope": "user",
@@ -186,23 +207,34 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "link"
+          "via": "link",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "copilot",
-          "via": "link"
+          "via": "link",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "opencode",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "codex",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "strata",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
         }
       ],
       "scope": "user",
@@ -225,15 +257,21 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "copilot",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "opencode",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -259,7 +297,9 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -281,7 +321,9 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -303,15 +345,21 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
         },
         {
           "harness": "copilot",
-          "via": "shared"
+          "via": "shared",
+          "enabled": false,
+          "switchable": true
         },
         {
           "harness": "opencode",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -324,11 +372,7 @@
       "updatedAt": "2026-01-01T00:00:00Z",
       "path": "~/.claude/skills/off-skill",
       "sharedRealPath": true,
-      "contentFile": "SKILL.md",
-      "warnings": [
-        "Claude Code では無効になっています",
-        "Copilot では無効になっています"
-      ]
+      "contentFile": "SKILL.md"
     },
     {
       "id": "b27da93d0f489c2a",
@@ -338,7 +382,10 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "plugin"
+          "via": "plugin",
+          "enabled": true,
+          "switchable": false,
+          "reason": "プラグインに含まれるものは、プラグインごと切り替えます(次の版)"
         }
       ],
       "scope": "user",
@@ -360,15 +407,21 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "copilot",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "opencode",
-          "via": "shared"
+          "via": "shared",
+          "enabled": false,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -381,10 +434,7 @@
       "updatedAt": "2026-01-01T00:00:00Z",
       "path": "~/.claude/skills/real-skill",
       "sharedRealPath": true,
-      "contentFile": "SKILL.md",
-      "warnings": [
-        "OpenCode では無効になっています"
-      ]
+      "contentFile": "SKILL.md"
     },
     {
       "id": "2820bd33682d864f",
@@ -394,19 +444,28 @@
       "readers": [
         {
           "harness": "copilot",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "opencode",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "codex",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
         },
         {
           "harness": "strata",
-          "via": "shared"
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
         }
       ],
       "scope": "user",
@@ -429,7 +488,10 @@
       "readers": [
         {
           "harness": "strata",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
         }
       ],
       "scope": "user",
@@ -451,7 +513,10 @@
       "readers": [
         {
           "harness": "strata",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
         }
       ],
       "scope": "user",
@@ -473,7 +538,9 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "shared"
+          "via": "shared",
+          "enabled": false,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -495,7 +562,9 @@
       "readers": [
         {
           "harness": "copilot",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -525,7 +594,9 @@
       "readers": [
         {
           "harness": "codex",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -555,7 +626,9 @@
       "readers": [
         {
           "harness": "codex",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -582,7 +655,9 @@
       "readers": [
         {
           "harness": "codex",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -613,7 +688,9 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "local",
@@ -643,7 +720,9 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
         }
       ],
       "scope": "local",
@@ -671,7 +750,9 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -701,7 +782,9 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -728,7 +811,9 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -757,7 +842,9 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -786,7 +873,9 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": null,
+          "switchable": true
         }
       ],
       "scope": "project",
@@ -814,7 +903,9 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "project",
@@ -841,7 +932,10 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": false,
+          "reason": "~/.claude.json の旧形式の記録(disabledMcpjsonServers)で無効になっています。Claude Code が次に起動したときにプロジェクトの設定へ移すため、acm では切り替えません"
         }
       ],
       "scope": "project",
@@ -869,7 +963,9 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "project",
@@ -897,7 +993,10 @@
       "readers": [
         {
           "harness": "strata",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
         }
       ],
       "scope": "user",
@@ -923,7 +1022,10 @@
       "readers": [
         {
           "harness": "strata",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
         }
       ],
       "scope": "user",
@@ -950,7 +1052,9 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -981,7 +1085,10 @@
       "readers": [
         {
           "harness": "copilot",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "VS Code の mcp.json は、まだ切り替えられません"
         }
       ],
       "scope": "user",
@@ -1010,7 +1117,9 @@
       "readers": [
         {
           "harness": "copilot",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -1032,7 +1141,9 @@
       "readers": [
         {
           "harness": "codex",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -1053,7 +1164,9 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -1075,7 +1188,9 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -1097,7 +1212,9 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -1119,7 +1236,10 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": false,
+          "reason": "ファイルの frontmatter(disable: true)で無効になっているため、acm では切り替えません"
         }
       ],
       "scope": "user",
@@ -1141,7 +1261,9 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -1163,7 +1285,9 @@
       "readers": [
         {
           "harness": "codex",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -1185,7 +1309,10 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "フォルダーの中のコマンドは、名前の付け方を確かめていないため、まだ切り替えられません"
         }
       ],
       "scope": "user",
@@ -1207,7 +1334,9 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -1229,7 +1358,9 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -1251,7 +1382,9 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -1273,7 +1406,10 @@
       "readers": [
         {
           "harness": "copilot",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": false,
+          "reason": "プラグインの切り替えは次の版で使えます(公式の CLI に任せます)"
         }
       ],
       "scope": "user",
@@ -1294,7 +1430,10 @@
       "readers": [
         {
           "harness": "codex",
-          "via": "direct"
+          "via": "direct",
+          "enabled": null,
+          "switchable": false,
+          "reason": "config.toml に記録が無いプラグインのため、切り替えられません"
         }
       ],
       "scope": "user",
@@ -1318,7 +1457,9 @@
       "readers": [
         {
           "harness": "codex",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -1339,7 +1480,9 @@
       "readers": [
         {
           "harness": "codex",
-          "via": "direct"
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
         }
       ],
       "scope": "user",
@@ -1360,7 +1503,10 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "プラグインの切り替えは次の版で使えます(公式の CLI に任せます)"
         }
       ],
       "scope": "user",
@@ -1381,7 +1527,10 @@
       "readers": [
         {
           "harness": "copilot",
-          "via": "direct"
+          "via": "direct",
+          "enabled": null,
+          "switchable": false,
+          "reason": "プラグインの切り替えは次の版で使えます(公式の CLI に任せます)"
         }
       ],
       "scope": "user",
@@ -1402,7 +1551,10 @@
       "readers": [
         {
           "harness": "claude",
-          "via": "direct"
+          "via": "direct",
+          "enabled": null,
+          "switchable": false,
+          "reason": "プラグインの切り替えは次の版で使えます(公式の CLI に任せます)"
         }
       ],
       "scope": "user",
@@ -1423,7 +1575,10 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "OpenCode のプラグインには無効の印がありません"
         }
       ],
       "scope": "user",
@@ -1444,7 +1599,10 @@
       "readers": [
         {
           "harness": "opencode",
-          "via": "direct"
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "OpenCode のプラグインには無効の印がありません"
         }
       ],
       "scope": "user",

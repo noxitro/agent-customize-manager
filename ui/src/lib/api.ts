@@ -1,6 +1,25 @@
-import type { AssetContent, AssetsResponse, MarketDetail, MarketResponse } from './types';
+import type {
+  ApplyResult,
+  AssetContent,
+  AssetsResponse,
+  BackupsResponse,
+  MarketDetail,
+  MarketResponse,
+  Plan,
+  PlanRequest,
+} from './types';
 
 export class AuthError extends Error {}
+
+/** 書き込みの API が返した失敗(code はサーバーの error、message は画面にそのまま出せる文) */
+export class WriteError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 async function req(path: string, init?: RequestInit): Promise<Response> {
   const res = await fetch(path, { credentials: 'same-origin', ...init });
@@ -18,7 +37,47 @@ function withMode(path: string): string {
 export async function fetchAssets(): Promise<AssetsResponse> {
   const res = await req(withMode('/api/assets'));
   const body = (await res.json()) as Partial<AssetsResponse>;
-  return { assets: body.assets ?? [], harnesses: body.harnesses ?? [] };
+  return { assets: body.assets ?? [], harnesses: body.harnesses ?? [], errors: body.errors ?? [] };
+}
+
+/** 書き込みの API。失敗は WriteError(401 は AuthError)にする */
+async function write<T>(path: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method: 'POST', credentials: 'same-origin' };
+  if (body !== undefined) {
+    init.headers = { 'Content-Type': 'application/json' };
+    init.body = JSON.stringify(body);
+  }
+  let res: Response;
+  try {
+    res = await fetch(withMode(path), init);
+  } catch {
+    throw new WriteError('network', '');
+  }
+  if (res.status === 401) throw new AuthError('unauthorized');
+  const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+  if (!res.ok) throw new WriteError(data.error ?? 'internal', data.message ?? '');
+  return data as T;
+}
+
+/** 計画を作る(差分と影響するハーネス)。まだ何も書かない */
+export function createPlan(r: PlanRequest): Promise<Plan> {
+  return write<Plan>('/api/plans', r);
+}
+
+/** 確認した計画を、その digest を付けて適用する */
+export function applyPlan(p: Plan): Promise<ApplyResult> {
+  return write<ApplyResult>(`/api/plans/${encodeURIComponent(p.id)}/apply`, { digest: p.digest });
+}
+
+export async function fetchBackups(): Promise<BackupsResponse> {
+  const res = await req(withMode('/api/backups'));
+  const body = (await res.json()) as Partial<BackupsResponse>;
+  return { backups: body.backups ?? [] };
+}
+
+/** バックアップの時点へ戻す計画を作る */
+export function restorePlan(id: string): Promise<Plan> {
+  return write<Plan>(`/api/backups/${encodeURIComponent(id)}/restore-plan`);
 }
 
 export async function shutdown(): Promise<void> {

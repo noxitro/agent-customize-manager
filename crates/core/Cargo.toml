@@ -20,6 +20,8 @@ sha2 = "0.11.1"
 thiserror = "2.0.21"
 yaml-rust2 = { version = "0.13.0", default-features = false }
 toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
+toml_edit = { version = "0.25.13", default-features = false, features = ["parse", "display"] }
+junction = "2.1.0"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
@@ -27,4 +29,3 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Stora
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt", "time", "net", "io-util"] }
 tempfile = "3.27.0"
-junction = "2.1.0"

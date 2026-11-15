@@ -1,14 +1,16 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import AssetTable from './lib/AssetTable.svelte';
+  import Backups from './lib/Backups.svelte';
   import Browse from './lib/Browse.svelte';
+  import ConfirmDialog from './lib/ConfirmDialog.svelte';
   import Detail from './lib/Detail.svelte';
   import FilterBar from './lib/FilterBar.svelte';
   import Icon from './lib/Icon.svelte';
   import KindTabs from './lib/KindTabs.svelte';
   import Mark from './lib/Mark.svelte';
   import TopBar from './lib/TopBar.svelte';
-  import { AuthError, fetchAssets, shutdown } from './lib/api';
+  import { AuthError, createPlan, fetchAssets, restorePlan, shutdown } from './lib/api';
   import {
     baseFilter,
     sortAssets,
@@ -27,8 +29,11 @@
     HARNESS_ORDER,
     KINDS,
     MARKET_KINDS,
+    type Asset,
     type AssetsResponse,
+    type Backup,
     type HarnessId,
+    type Plan,
     type Kind,
     type MarketKind,
   } from './lib/types';
@@ -54,6 +59,28 @@
   let searchEl: HTMLInputElement | undefined = $state();
   let table: AssetTable | undefined = $state();
   let endHeading: HTMLHeadingElement | undefined = $state();
+  /** 確認の画面(切り替え・バックアップから戻す) */
+  let confirm = $state<{ heading: string; make: () => Promise<Plan> } | null>(null);
+  let backupsOpen = $state(false);
+  const modal = $derived(confirm !== null || backupsOpen);
+  /** 確認・バックアップの画面を開いた元(閉じたら焦点を戻す) */
+  let opener: HTMLElement | null = null;
+
+  function remember() {
+    // 開くと一覧が inert になり焦点が外れるので、その前に覚える
+    if (!modal && document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+      opener = document.activeElement;
+    }
+  }
+
+  async function closeModal() {
+    confirm = null;
+    backupsOpen = false;
+    await tick();
+    if (opener?.isConnected) opener.focus();
+    else if (selectedId) table?.focusRow(selectedId);
+    opener = null;
+  }
 
   // 終了・期限切れの画面に切り替わったら、見出しへ焦点を移して読み上げさせる
   $effect(() => {
@@ -91,6 +118,29 @@
     }
   }
 
+  /** 適用の後: 骨組みを出さずに読み直し、選んでいる行を保つ */
+  async function refresh() {
+    try {
+      data = await fetchAssets();
+      load = 'ready';
+    } catch (e) {
+      load = e instanceof AuthError ? 'auth' : 'error';
+    }
+  }
+
+  function toggle(a: Asset, enabled: boolean, harnesses?: HarnessId[]) {
+    remember();
+    confirm = {
+      heading: t(enabled ? 'cf.titleOn' : 'cf.titleOff', { name: a.name }),
+      make: () => createPlan({ assetId: a.id, enabled, harnesses }),
+    };
+  }
+
+  function restore(b: Backup) {
+    backupsOpen = false;
+    confirm = { heading: t('cf.titleRestore'), make: () => restorePlan(b.id) };
+  }
+
   async function doQuit() {
     quit = 'running';
     try {
@@ -114,7 +164,7 @@
     })),
   );
   const authLost = $derived(load === 'auth' || market.load === 'auth');
-  const anyOverlay = $derived(overlayOpen || marketOverlay);
+  const anyOverlay = $derived(overlayOpen || marketOverlay || modal);
 
   function clearFilters() {
     queries.mine = '';
@@ -141,6 +191,7 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
+    if (modal) return;
     if (e.key === 'Escape' && overlayOpen && view === 'mine') {
       e.preventDefault();
       closeOverlay();
@@ -192,6 +243,10 @@
         bind:searchEl
         {quit}
         onquit={doQuit}
+        onbackups={() => {
+          remember();
+          backupsOpen = true;
+        }}
       />
       {#if view === 'mine'}
         <KindTabs
@@ -216,7 +271,7 @@
       {/if}
     </header>
 
-    <main class="main">
+    <main class="main" inert={modal}>
       {#if view === 'explore'}
         <Browse
           kind={marketKind}
@@ -228,6 +283,15 @@
       {:else}
         <div class="work" id="work" role="tabpanel" aria-labelledby="tab-{kind}">
           <section class="list" inert={overlayOpen} aria-busy={load === 'loading'}>
+            {#if data.errors?.length}
+              <div class="notice" role="status">
+                <Icon name="alert" size={15} />
+                <div>
+                  <p class="notice-title">{t('harness.errorsTitle')}</p>
+                  <ul>{#each data.errors as err, i (i)}<li>{err}</li>{/each}</ul>
+                </div>
+              </div>
+            {/if}
             {#if harnessErrors.length}
               <div class="notice" role="status">
                 <Icon name="alert" size={15} />
@@ -288,6 +352,8 @@
                   selectedId={current?.id ?? null}
                   onselect={(id) => (selectedId = id)}
                   onopen={open}
+                  ontoggle={(a, on) => toggle(a, on)}
+                  busy={modal}
                 />
               {/if}
             </div>
@@ -298,7 +364,7 @@
                 {#each ['direct', 'link', 'shared', 'plugin', 'none', 'missing'] as const as v (v)}
                   <span class="lg"><Mark via={v} size={11} />{v === 'missing' ? t('harness.notDetected') : t(`via.${v}`)}</span>
                 {/each}
-                <span class="lg sw-note">{t('list.switchNote')}</span>
+                <span class="lg sw-note">{t('list.switchNote2')}</span>
               </p>
             {/if}
           </section>
@@ -306,20 +372,57 @@
           {#if !narrow}
             <aside class="detail" aria-label={t('detail.title')}>
               {#if current}
-                <Detail asset={current} harnesses={data.harnesses} onauth={() => (load = 'auth')} />
+                <Detail
+                  asset={current}
+                  harnesses={data.harnesses}
+                  onauth={() => (load = 'auth')}
+                  ontoggle={(on, hs) => toggle(current!, on, hs)}
+                  busy={modal}
+                />
               {:else if load === 'ready' && rows.length > 0}
                 <p class="none">{t('detail.none')}</p>
               {/if}
             </aside>
           {:else if overlayOpen && current}
             <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="detail-title">
-              <Detail asset={current} harnesses={data.harnesses} overlay onclose={closeOverlay} onauth={() => (load = 'auth')} />
+              <Detail
+                asset={current}
+                harnesses={data.harnesses}
+                overlay
+                onclose={closeOverlay}
+                onauth={() => (load = 'auth')}
+                ontoggle={(on, hs) => toggle(current!, on, hs)}
+                busy={modal}
+              />
             </div>
           {/if}
         </div>
       {/if}
     </main>
   </div>
+
+  {#if confirm}
+    <ConfirmDialog
+      heading={confirm.heading}
+      make={confirm.make}
+      onclose={closeModal}
+      onapplied={refresh}
+      onauth={() => {
+        confirm = null;
+        load = 'auth';
+      }}
+    />
+  {/if}
+  {#if backupsOpen}
+    <Backups
+      onclose={closeModal}
+      onrestore={restore}
+      onauth={() => {
+        backupsOpen = false;
+        load = 'auth';
+      }}
+    />
+  {/if}
 {/if}
 
 <style>
@@ -516,8 +619,9 @@
     .list {
       padding: 0 16px 10px;
     }
+    /* 狭い幅の一覧にはスイッチが無い(詳細で切り替える) */
     .sw-note {
-      margin-left: 0;
+      display: none;
     }
   }
 </style>

@@ -10,6 +10,7 @@
     placeholder,
     quit,
     onquit,
+    onbackups,
     searchEl = $bindable(),
   }: {
     view: View;
@@ -18,6 +19,8 @@
     placeholder: string;
     quit: QuitState;
     onquit: () => void;
+    /** バックアップの一覧を開く */
+    onbackups: () => void;
     searchEl?: HTMLInputElement;
   } = $props();
 
@@ -53,6 +56,9 @@
   </label>
 
   <div class="end">
+    <button type="button" class="pack-btn" onclick={onbackups}>
+      <Icon name="history" size={14} /><span class="bk-label">{t('bk.open')}</span>
+    </button>
     <div class="lang" role="group" aria-label={t('lang.label')}>
       {#each langs as l (l.id)}
         <button
@@ -126,6 +132,7 @@
   }
   .views button:focus-visible,
   .lang button:focus-visible,
+  .pack-btn:focus-visible,
   .quit-btn:focus-visible {
     outline-color: var(--pack-ink);
   }
@@ -180,6 +187,21 @@
     padding: 3px 8px;
     font-weight: 700;
   }
+  .pack-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border: 1.5px solid var(--pack-ink-2);
+    background: none;
+    color: var(--pack-ink);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .pack-btn:hover {
+    background: var(--pack-deep);
+    border-color: var(--pack-ink);
+  }
   .quit-btn {
     display: inline-flex;
     align-items: center;
@@ -216,7 +238,7 @@
   }
   @media (max-width: 759px) {
     .bar {
-      grid-template-columns: 1fr auto;
+      grid-template-columns: minmax(0, 1fr) auto auto;
       gap: 10px;
       padding: 10px 16px;
     }
@@ -227,9 +249,12 @@
       overflow: visible;
       clip-path: none;
       font-size: var(--fs-3);
+      white-space: normal;
     }
     .views {
       grid-row: 2;
+      grid-column: 1;
+      justify-self: start;
     }
     .search {
       grid-row: 3;
@@ -238,13 +263,23 @@
     kbd {
       display: none;
     }
+    /* 狭い幅では、言語と終了を 1 段目、バックアップを 2 段目に置く */
     .end {
+      display: contents;
+    }
+    .lang {
       grid-row: 1;
       grid-column: 2;
-      gap: 10px;
     }
     .quit {
+      grid-row: 1;
+      grid-column: 3;
       flex-direction: row-reverse;
+    }
+    .pack-btn {
+      grid-row: 2;
+      grid-column: 2 / 4;
+      justify-self: end;
     }
     .quit-msg {
       position: absolute;

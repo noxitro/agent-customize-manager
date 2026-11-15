@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::Ctx;
-use crate::model::{HarnessId, Scope};
+use crate::model::{HarnessId, McpForm, Origin, Scope};
 
 const H: HarnessId = HarnessId::Claude;
 
@@ -54,6 +54,17 @@ struct Settings {
     disabled_mcpjson_servers: Option<Value>,
     #[serde(rename = "enableAllProjectMcpServers")]
     enable_all_project_mcp_servers: Option<Value>,
+    /// `deny: ["Agent(name)"]` switches a subagent off (documented).
+    permissions: Option<Value>,
+}
+
+/// `Agent(<name>)` or the older `Task(<name>)` → `<name>`.
+pub(crate) fn denied_agent(rule: &str) -> Option<&str> {
+    let inner = rule
+        .strip_prefix("Agent(")
+        .or_else(|| rule.strip_prefix("Task("))?
+        .strip_suffix(')')?;
+    (!inner.is_empty() && !inner.contains([',', '(', ')'])).then_some(inner.trim())
 }
 
 /// `.mcp.json` approvals from `~/.claude/settings.json`.
@@ -103,6 +114,16 @@ impl Ctx<'_> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         };
+        let deny = s
+            .permissions
+            .as_ref()
+            .and_then(|p| p.get("deny"))
+            .and_then(Value::as_array);
+        for rule in deny.into_iter().flatten().filter_map(Value::as_str) {
+            if let Some(name) = denied_agent(rule) {
+                self.claude_denied_agents.insert(name.to_string());
+            }
+        }
         self.claude_enabled_plugins = s
             .enabled_plugins
             .as_ref()
@@ -122,6 +143,7 @@ impl Ctx<'_> {
         };
         self.push_mcp_map(
             H,
+            McpForm::ClaudeUser,
             cfg.mcp_servers.as_ref(),
             "mcpServers",
             Scope::User,
@@ -137,6 +159,7 @@ impl Ctx<'_> {
             let disabled = string_set(project.disabled_mcp_servers.as_ref());
             self.push_mcp_map(
                 H,
+                McpForm::ClaudeLocal,
                 project.mcp_servers.as_ref(),
                 "projects[].mcpServers",
                 Scope::Local,
@@ -149,29 +172,71 @@ impl Ctx<'_> {
                 continue;
             }
             // Claude Code connects to a `.mcp.json` server only once it is
-            // approved; a rejection anywhere wins. Approvals in the project's
-            // own `.claude/settings*.json` are not read in P2a, so a server
-            // with no record here is "unknown" (null), not "on".
-            let mut rejected = string_set(project.disabled_mcpjson_servers.as_ref());
-            rejected.extend(self.claude_mcpjson.rejected.iter().cloned());
+            // approved. It is off when `projects[<path>].disabledMcpServers`
+            // names it (the `/mcp` switch, which acm writes too), or when a
+            // settings file rejects it (`disabledMcpjsonServers` of the user
+            // settings, or the project's `.claude/settings.local.json` /
+            // `.claude/settings.json`). The same keys under `projects[<path>]`
+            // are an older form that Claude Code moves into
+            // `settings.local.json` at start-up (measured on 2.1.310). A
+            // server with no record is "unknown" (null): it will be asked.
+            let mut rejected: Vec<(String, String)> = Vec::new();
             let mut approved = string_set(project.enabled_mcpjson_servers.as_ref());
             approved.extend(self.claude_mcpjson.approved.iter().cloned());
-            let approve_all = self.claude_mcpjson.approve_all
+            let mut approve_all = self.claude_mcpjson.approve_all
                 || project
                     .enable_all_project_mcp_servers
                     .as_ref()
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+            let shown = self.display.path(&self.paths.claude_settings());
+            for n in &self.claude_mcpjson.rejected {
+                rejected.push((
+                    n.clone(),
+                    format!(
+                        "ユーザーの設定({shown} の disabledMcpjsonServers)で無効になっています。すべてのプロジェクトに効くため、acm では切り替えません"
+                    ),
+                ));
+            }
+            for n in string_set(project.disabled_mcpjson_servers.as_ref()) {
+                rejected.push((
+                    n,
+                    "~/.claude.json の旧形式の記録(disabledMcpjsonServers)で無効になっています。Claude Code が次に起動したときにプロジェクトの設定へ移すため、acm では切り替えません".into(),
+                ));
+            }
+            for name in ["settings.local.json", "settings.json"] {
+                let file = dir.join(".claude").join(name);
+                let Some(s) = self.read_json::<Settings>(H, &file, false) else {
+                    continue;
+                };
+                let shown = self.display.path(&file);
+                for n in string_set(s.disabled_mcpjson_servers.as_ref()) {
+                    rejected.push((
+                        n,
+                        format!(
+                            "プロジェクトの設定({shown})で無効になっています。acm はプロジェクトのファイルを書き換えません"
+                        ),
+                    ));
+                }
+                approved.extend(string_set(s.enabled_mcpjson_servers.as_ref()));
+                approve_all |= s
+                    .enable_all_project_mcp_servers
+                    .as_ref()
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            }
             if let Some(file) = self.read_json::<McpJson>(H, &mcp_json, false) {
+                let first = self.assets.len();
                 self.push_mcp_map(
                     H,
+                    McpForm::ClaudeMcpJson,
                     file.mcp_servers.as_ref(),
                     "mcpServers",
                     Scope::Project,
                     Some(&dir),
                     &mcp_json,
                     &|n| {
-                        if rejected.iter().any(|d| d == n) {
+                        if disabled.iter().any(|d| d == n) || rejected.iter().any(|(d, _)| d == n) {
                             Some(false)
                         } else if approve_all || approved.iter().any(|d| d == n) {
                             Some(true)
@@ -180,6 +245,21 @@ impl Ctx<'_> {
                         }
                     },
                 );
+                for a in &mut self.assets[first..] {
+                    if let Origin::Mcp {
+                        name,
+                        approved: ok,
+                        blocked,
+                        ..
+                    } = &mut a.origin
+                    {
+                        *ok = approve_all || approved.iter().any(|d| d == name);
+                        *blocked = rejected
+                            .iter()
+                            .find(|(d, _)| d == name)
+                            .map(|(_, why)| why.clone());
+                    }
+                }
             }
         }
     }

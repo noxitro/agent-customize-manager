@@ -12,6 +12,12 @@ export type UpdateState = 'available' | 'latest' | 'unchecked' | 'unknown';
 export interface Reader {
   harness: HarnessId;
   via: Via;
+  /** このハーネスでの状態。null は「分からない」 */
+  enabled: boolean | null;
+  /** acm がこのハーネスで切り替えられるか(P4a) */
+  switchable: boolean;
+  /** 切り替えられない理由(switchable が false のとき) */
+  reason?: string;
 }
 
 export interface Source {
@@ -45,6 +51,8 @@ export interface Asset {
   mcp?: McpSummary;
   /** 読み取りで気づいた注意(例: 設定ファイルのパースに失敗) */
   warnings?: string[];
+  /** acm が ~/.acm/disabled/ へ退避して無効にしたもの */
+  stashed?: boolean;
 }
 
 export interface McpSummary {
@@ -80,6 +88,120 @@ export interface Harness {
 export interface AssetsResponse {
   assets: Asset[];
   harnesses: Harness[];
+  /** どのハーネスにも属さない問題(acm の台帳が読めないなど) */
+  errors?: string[];
+}
+
+// ---- 書き込み(P4a)。Rust の acm_core::write::display / engine と 1 対 1 ----
+
+/** POST /api/plans の要求 */
+export interface PlanRequest {
+  assetId: string;
+  enabled: boolean;
+  /** 省略すると、読んでいるハーネスすべて */
+  harnesses?: HarnessId[];
+}
+
+export interface PlanEffect {
+  harness: HarnessId;
+  before: boolean | null;
+  /** null は「承認待ちに戻る」など、状態が決まらないとき */
+  after: boolean | null;
+}
+
+export interface PlanSkipped {
+  harness: HarnessId;
+  reason: string;
+}
+
+/** 書き換える 1 つのキー。値は伏せ字の規則を当てた表示用の文字列 */
+export interface DiffLine {
+  key: string;
+  before?: string;
+  after?: string;
+}
+
+/** config: ハーネスの設定 / file: 移すファイル・リンク / stash: acm の退避先 / ledger: acm の台帳 */
+export type FileRole = 'config' | 'file' | 'stash' | 'ledger';
+/** unlink: リンクだけを外す(リンク先はそのまま)/ link: リンクを作る */
+export type FileAction = 'edit' | 'create' | 'delete' | 'unlink' | 'link';
+
+export interface PlanFile {
+  /** ~ に置き換え済み */
+  path: string;
+  action: FileAction;
+  role: FileRole;
+  lines: DiffLine[];
+  truncated?: boolean;
+  summary?: string;
+  /** 例: acm が書いた後にも変わっている(戻すとその変更も消える) */
+  warning?: string;
+}
+
+/** POST /api/plans と POST /api/backups/{id}/restore-plan の応答 */
+export interface Plan {
+  id: string;
+  /** 適用のときに送り返す。計画の中身と結びついている */
+  digest: string;
+  kind: 'toggle' | 'restore';
+  title: string;
+  assetId?: string;
+  enabled?: boolean;
+  createdAt: string;
+  effects: PlanEffect[];
+  skipped: PlanSkipped[];
+  files: PlanFile[];
+  /** 適用したときに元のファイルを写す場所(~ 置き換え済み) */
+  backupDir: string;
+  notes: string[];
+}
+
+/** POST /api/plans/{id}/apply の成功時 */
+export interface ApplyResult {
+  ok: true;
+  backupId: string;
+  backupDir: string;
+}
+
+/**
+ * 失敗の種類(サーバーの error)。stale: 計画の後にファイルが変わった /
+ * digest_mismatch / plan_not_found / parse: 設定を読めない / denied: 認証情報のため書かない /
+ * link: リンク越しになる / not_switchable / nothing_to_do /
+ * verify_failed: 書いた後の確認で違った(元に戻した)/ network: サーバーに届かない
+ */
+export type WriteErrorCode =
+  | 'stale'
+  | 'digest_mismatch'
+  | 'plan_not_found'
+  | 'parse'
+  | 'denied'
+  | 'link'
+  | 'not_switchable'
+  | 'nothing_to_do'
+  | 'verify_failed'
+  | 'backup_failed'
+  | 'unsupported'
+  | 'not_found'
+  | 'bad_request'
+  | 'io'
+  | 'network'
+  | 'internal';
+
+export interface Backup {
+  id: string;
+  createdAt: string;
+  kind: 'toggle' | 'restore';
+  title: string;
+  /** applied / rolledBack / failed / pending */
+  status: string;
+  assetId?: string | null;
+  /** ~ に置き換え済み */
+  dir: string;
+  files: string[];
+}
+
+export interface BackupsResponse {
+  backups: Backup[];
 }
 
 export const KINDS: Kind[] = ['skill', 'mcp', 'agent', 'command', 'plugin'];

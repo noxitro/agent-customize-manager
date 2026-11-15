@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{Ctx, Extra, Layout, Role, mcp, util};
-use crate::model::{HarnessId, Kind, Scope, Source};
+use crate::model::{HarnessId, Kind, McpForm, Scope, Source};
 use crate::safefs::normalize;
 
 const H: HarnessId = HarnessId::Codex;
@@ -28,13 +28,13 @@ struct SkillRule {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct State {
+pub(crate) struct State {
     skill_rules: Vec<SkillRule>,
 }
 
 impl State {
     /// The last matching rule wins (documented). No rule: on.
-    pub(super) fn skill_enabled(&self, names: &[String], files: &[String]) -> Option<bool> {
+    pub(crate) fn skill_enabled(&self, names: &[String], files: &[String]) -> Option<bool> {
         let hit = self.skill_rules.iter().rev().find(|r| {
             r.name.as_ref().is_some_and(|n| names.contains(n))
                 || r.path.as_ref().is_some_and(|p| files.contains(p))
@@ -90,23 +90,32 @@ fn shape(entry: &Value) -> Option<mcp::Shape<'_>> {
     })
 }
 
-impl Ctx<'_> {
-    /// Parses `config.toml` once and collects the skill switches.
-    pub(super) fn load_codex_config(&mut self) -> Option<Value> {
-        let path = self.paths.codex_config();
-        let cfg = self.read_toml(H, &path)?;
+impl State {
+    /// The skill switches of a parsed `config.toml`.
+    pub(crate) fn from_config(cfg: &Value) -> Self {
         let rules = cfg
             .get("skills")
             .and_then(|s| s.get("config"))
             .and_then(Value::as_array);
+        let mut out = State::default();
         for r in rules.into_iter().flatten() {
             let s = |k: &str| r.get(k).and_then(Value::as_str);
-            self.codex.skill_rules.push(SkillRule {
+            out.skill_rules.push(SkillRule {
                 name: s("name").map(str::to_string),
                 path: s("path").map(|p| normalize(Path::new(p))),
                 enabled: r.get("enabled").and_then(Value::as_bool).unwrap_or(true),
             });
         }
+        out
+    }
+}
+
+impl Ctx<'_> {
+    /// Parses `config.toml` once and collects the skill switches.
+    pub(super) fn load_codex_config(&mut self) -> Option<Value> {
+        let path = self.paths.codex_config();
+        let cfg = self.read_toml(H, &path)?;
+        self.codex = State::from_config(&cfg);
         Some(cfg)
     }
 
@@ -163,6 +172,7 @@ impl Ctx<'_> {
             let enabled = Some(entry.get("enabled").and_then(Value::as_bool) != Some(false));
             self.push_mcp_shape(
                 H,
+                McpForm::Codex,
                 name,
                 shape(entry),
                 String::new(),

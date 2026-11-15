@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Ctx, Extra, Layout, Role, mcp};
-use crate::model::{HarnessId, Kind, Scope};
+use crate::model::{HarnessId, Kind, McpForm, Scope};
 
 const H: HarnessId = HarnessId::Strata;
 
@@ -150,6 +150,7 @@ impl Ctx<'_> {
             let enabled = Some(tool.get("enabled").and_then(Value::as_bool) != Some(false));
             self.push_mcp_shape(
                 H,
+                McpForm::Strata,
                 name,
                 shape(tool),
                 about,

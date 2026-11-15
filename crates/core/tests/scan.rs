@@ -21,6 +21,15 @@ fn readers(a: &Asset) -> Vec<(HarnessId, Via)> {
     a.readers.iter().map(|r| (r.harness, r.via)).collect()
 }
 
+/// State of `a` in harness `h` (`None` when it does not read it or the
+/// state is unknown).
+fn state_in(a: &Asset, h: HarnessId) -> Option<bool> {
+    a.readers
+        .iter()
+        .find(|r| r.harness == h)
+        .and_then(|r| r.enabled)
+}
+
 fn errors(r: &AssetsResponse, h: HarnessId) -> &[String] {
     &r.harnesses[h.index()].errors
 }
@@ -163,20 +172,17 @@ fn enabled_states() {
     // Off in Claude and Copilot, but OpenCode still reads it.
     let off = find(&r, Kind::Skill, "off-skill");
     assert_eq!(off.enabled, Some(true));
-    for h in ["Claude Code では無効", "Copilot では無効"] {
-        assert!(off.warnings.iter().any(|w| w.contains(h)), "{h}");
-    }
+    assert_eq!(state_in(off, HarnessId::Claude), Some(false));
+    assert_eq!(state_in(off, HarnessId::Copilot), Some(false));
+    assert_eq!(state_in(off, HarnessId::Opencode), Some(true));
+    assert!(off.warnings.is_empty(), "{:?}", off.warnings);
     // Off for every harness that reads it.
     assert_eq!(find(&r, Kind::Skill, "synced-skill").enabled, Some(false));
     assert_eq!(find(&r, Kind::Skill, "cx-skill-off").enabled, Some(false));
     let partly = find(&r, Kind::Skill, "claude-off");
     assert_eq!(partly.enabled, Some(true));
-    assert!(
-        partly
-            .warnings
-            .iter()
-            .any(|w| w.contains("Claude Code では無効"))
-    );
+    assert_eq!(state_in(partly, HarnessId::Claude), Some(false));
+    assert_eq!(state_in(partly, HarnessId::Copilot), Some(true));
     // Copilot disables the shared skill only for itself.
     assert_eq!(find(&r, Kind::Plugin, "demo").enabled, Some(true));
     assert_eq!(find(&r, Kind::Plugin, "nodesc").enabled, None);
@@ -735,13 +741,8 @@ fn opencode_assets() {
     assert_eq!(readers(synced), [(HarnessId::Opencode, Via::Shared)]);
     assert_eq!(synced.enabled, Some(false), "permission.skill denies it");
     let real = find(&r, Kind::Skill, "real-skill");
-    assert!(
-        real.warnings
-            .iter()
-            .any(|w| w.contains("OpenCode では無効")),
-        "{:?}",
-        real.warnings
-    );
+    assert_eq!(state_in(real, HarnessId::Opencode), Some(false));
+    assert_eq!(state_in(real, HarnessId::Claude), Some(true));
 
     // MCP: V1 (opencode.jsonc) and V2 (opencode.json).
     let m = mcp_of(find(&r, Kind::Mcp, "oc-local"));

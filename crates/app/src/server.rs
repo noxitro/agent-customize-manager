@@ -13,12 +13,20 @@
 //! The marketplace endpoints (`/api/market*`) are the only ones that reach the
 //! network, and only when the Browse screen asks (opening it, "refresh", or
 //! opening a skill's detail). Nothing is fetched at start-up.
+//!
+//! Writes (P4a) go through three steps, all inside the same guard:
+//! `POST /api/plans` (or `POST /api/backups/{id}/restore-plan`) makes a plan
+//! from the files as they are and returns its diff; `POST /api/plans/{id}/apply`
+//! with the plan's digest applies it (one at a time, with a backup). The
+//! server stops only after a write in progress has finished.
+
+use std::collections::HashMap;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path as UrlPath, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -36,6 +44,9 @@ use acm_core::model::AssetsResponse;
 use acm_core::paths::Paths;
 use acm_core::safefs::ReadError;
 use acm_core::scan::{self, util::is_asset_id};
+use acm_core::write::display::{self, PlanView};
+use acm_core::write::engine::{self, Hooks, Plan, WriteError};
+use acm_core::write::toggle::{self, PlanError, Request as ToggleRequest};
 
 use crate::auth::{Auth, RandomError, ct_eq};
 
@@ -58,6 +69,12 @@ struct Ui;
 /// How long a scan result may be reused to resolve a content request.
 const SCAN_REUSE: Duration = Duration::from_secs(10 * 60);
 
+/// How long a plan waits for its approval.
+pub const PLAN_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// Plans kept waiting at most (the oldest go first).
+pub const MAX_PLANS: usize = 32;
+
 /// Shared server state.
 pub struct AppState {
     port: u16,
@@ -68,6 +85,15 @@ pub struct AppState {
     fetcher: Option<HttpFetcher>,
     /// Last marketplace listing; also serialises loads and refreshes.
     market: tokio::sync::Mutex<Option<Arc<MarketResponse>>>,
+    /// Plans waiting for approval, by id.
+    plans: Mutex<HashMap<String, (Instant, Arc<Plan>)>>,
+    /// Held while a plan is applied: one write at a time, and shutdown
+    /// (by the button or the idle timer) waits for it.
+    write_lock: tokio::sync::Mutex<()>,
+    /// Test seam passed to every application.
+    hooks: Arc<Hooks>,
+    /// How long a plan waits for its approval ([`PLAN_TTL`]).
+    plan_ttl: Duration,
     relaunch_secret: String,
     auth: Mutex<Auth>,
     last_activity: Mutex<Instant>,
@@ -124,6 +150,36 @@ impl AppState {
         let guard = self.last_scan.lock().unwrap_or_else(|e| e.into_inner());
         let (at, scan) = guard.as_ref()?;
         (at.elapsed() < SCAN_REUSE).then(|| scan.clone())
+    }
+
+    fn forget_scan(&self) {
+        *self.last_scan.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn keep_plan(&self, plan: Plan) -> Arc<Plan> {
+        let plan = Arc::new(plan);
+        let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        plans.retain(|_, (at, _)| at.elapsed() < self.plan_ttl);
+        while plans.len() >= MAX_PLANS {
+            let Some(oldest) = plans
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(id, _)| id.clone())
+            else {
+                break;
+            };
+            plans.remove(&oldest);
+        }
+        plans.insert(plan.id.clone(), (Instant::now(), plan.clone()));
+        plan
+    }
+
+    /// Takes the plan out (one use, whatever happens next). `None` when it
+    /// is unknown, already used or expired.
+    fn take_plan(&self, id: &str) -> Option<Arc<Plan>> {
+        let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, plan) = plans.remove(id)?;
+        (at.elapsed() < self.plan_ttl).then_some(plan)
     }
 
     fn has_session(&self, headers: &HeaderMap) -> bool {
@@ -183,6 +239,68 @@ pub async fn start_with_policy(
     paths: Paths,
     policy: Policy,
 ) -> std::io::Result<RunningServer> {
+    start_with_hooks(
+        listener,
+        relaunch_secret,
+        idle_timeout,
+        paths,
+        policy,
+        Hooks::default(),
+    )
+    .await
+}
+
+/// Test seams of the write API.
+#[doc(hidden)]
+pub struct Options {
+    /// Write hooks (a disk that changes a file behind acm's back, ...).
+    pub hooks: Hooks,
+    pub plan_ttl: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            hooks: Hooks::default(),
+            plan_ttl: PLAN_TTL,
+        }
+    }
+}
+
+/// [`start_with_policy`] with write hooks.
+#[doc(hidden)]
+pub async fn start_with_hooks(
+    listener: TcpListener,
+    relaunch_secret: String,
+    idle_timeout: Duration,
+    paths: Paths,
+    policy: Policy,
+    hooks: Hooks,
+) -> std::io::Result<RunningServer> {
+    start_with_options(
+        listener,
+        relaunch_secret,
+        idle_timeout,
+        paths,
+        policy,
+        Options {
+            hooks,
+            ..Options::default()
+        },
+    )
+    .await
+}
+
+/// [`start_with_policy`] with the write API's test seams.
+#[doc(hidden)]
+pub async fn start_with_options(
+    listener: TcpListener,
+    relaunch_secret: String,
+    idle_timeout: Duration,
+    paths: Paths,
+    policy: Policy,
+    options: Options,
+) -> std::io::Result<RunningServer> {
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() {
         return Err(std::io::Error::other("127.0.0.1 以外では待ち受けません"));
@@ -198,6 +316,10 @@ pub async fn start_with_policy(
         last_scan: Mutex::new(None),
         fetcher,
         market: tokio::sync::Mutex::new(None),
+        plans: Mutex::new(HashMap::new()),
+        write_lock: tokio::sync::Mutex::new(()),
+        hooks: Arc::new(options.hooks),
+        plan_ttl: options.plan_ttl,
         relaunch_secret,
         auth: Mutex::new(Auth::default()),
         last_activity: Mutex::new(Instant::now()),
@@ -231,22 +353,31 @@ async fn idle_watch(state: Arc<AppState>, idle: Duration) {
             let _ = rx.wait_for(|stop| *stop).await;
             return;
         };
-        tokio::select! {
-            _ = tokio::time::sleep_until(deadline.into()) => {
-                let expired = state
-                    .last_activity()
-                    .checked_add(idle)
-                    .is_some_and(|d| d <= Instant::now());
-                if expired {
-                    log::info!("{} 秒間操作が無かったため停止します", idle.as_secs());
-                    state.request_shutdown();
-                    return;
-                }
-            }
+        let slept = tokio::select! {
+            _ = tokio::time::sleep_until(deadline.into()) => true,
             r = rx.wait_for(|stop| *stop) => {
-                let _ = r;
-                return;
+                let _ = r.is_ok();
+                false
             }
+        };
+        if !slept {
+            return;
+        }
+        let expired = |state: &AppState| {
+            state
+                .last_activity()
+                .checked_add(idle)
+                .is_some_and(|d| d <= Instant::now())
+        };
+        if expired(&state) {
+            // A write in progress finishes first (it counts as activity).
+            let _writing = state.write_lock.lock().await;
+            if !expired(&state) {
+                continue;
+            }
+            log::info!("{} 秒間操作が無かったため停止します", idle.as_secs());
+            state.request_shutdown();
+            return;
         }
     }
 }
@@ -259,6 +390,10 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/market", get(market_list))
         .route("/api/market/refresh", post(market_refresh))
         .route("/api/market/items/{id}", get(market_item))
+        .route("/api/plans", post(create_plan))
+        .route("/api/plans/{id}/apply", post(apply_plan))
+        .route("/api/backups", get(backups))
+        .route("/api/backups/{id}/restore-plan", post(restore_plan))
         .route("/api/shutdown", post(shutdown))
         .route(LAUNCH_CODE_PATH, post(launch_code))
         .route("/api", any(api_not_found))
@@ -557,6 +692,8 @@ async fn market_item(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<St
 
 async fn shutdown(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     log::info!("画面からの終了要求を受け付けました");
+    // A write in progress finishes first.
+    let _writing = state.write_lock.lock().await;
     state.request_shutdown();
     Json(json!({ "ok": true }))
 }
@@ -575,6 +712,185 @@ async fn launch_code(State(state): State<Arc<AppState>>) -> Response {
                 "起動コードを発行できませんでした",
             )
         }
+    }
+}
+
+// ---- writes ----------------------------------------------------------------
+
+fn write_status(code: &str) -> StatusCode {
+    match code {
+        "not_found" | "plan_not_found" => StatusCode::NOT_FOUND,
+        "stale" | "digest_mismatch" | "nothing_to_do" => StatusCode::CONFLICT,
+        "denied" => StatusCode::FORBIDDEN,
+        "not_switchable" | "parse" | "link" | "unsupported" | "bad_request" => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+fn plan_error(e: &PlanError) -> Response {
+    json_error(write_status(e.code()), e.code(), &e.to_string())
+}
+
+fn engine_error(e: &WriteError) -> Response {
+    json_error(write_status(e.code()), e.code(), &e.to_string())
+}
+
+fn bad_request() -> Response {
+    json_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "bad_request",
+        "要求の形式が正しくありません",
+    )
+}
+
+fn internal() -> Response {
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        "処理が異常終了しました",
+    )
+}
+
+fn plan_response(state: &AppState, plan: Plan) -> Response {
+    let plan = state.keep_plan(plan);
+    let view: PlanView = display::view(&state.paths, &plan);
+    log::info!(
+        "計画を作りました({} 件のパス): {}",
+        plan.changes.len(),
+        plan.title
+    );
+    Json(view).into_response()
+}
+
+/// `POST /api/plans` `{assetId, enabled, harnesses?}`: a plan from a fresh scan.
+async fn create_plan(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    let Ok(req) = serde_json::from_slice::<ToggleRequest>(&body) else {
+        return bad_request();
+    };
+    if !is_asset_id(&req.asset_id) {
+        return plan_error(&PlanError::NotFound);
+    }
+    let paths = state.paths.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        let scan = scan::scan(&paths);
+        toggle::plan_toggle(&paths, &scan, &req)
+    })
+    .await;
+    match made {
+        Ok(Ok(plan)) => plan_response(&state, plan),
+        Ok(Err(e)) => plan_error(&e),
+        Err(_) => internal(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ApplyBody {
+    digest: String,
+}
+
+/// `POST /api/plans/{id}/apply` `{digest}`: applies the approved plan.
+async fn apply_plan(
+    State(state): State<Arc<AppState>>,
+    UrlPath(id): UrlPath<String>,
+    body: Bytes,
+) -> Response {
+    let Ok(body) = serde_json::from_slice::<ApplyBody>(&body) else {
+        return bad_request();
+    };
+    let Some(plan) = state.take_plan(&id) else {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "plan_not_found",
+            "計画の期限が切れたか、すでに使われました。作り直してください",
+        );
+    };
+    if !ct_eq(&body.digest, &plan.digest) {
+        return json_error(
+            StatusCode::CONFLICT,
+            "digest_mismatch",
+            "確認した内容と計画が一致しません。作り直してください",
+        );
+    }
+    let _writing = state.write_lock.lock().await;
+    let paths = state.paths.clone();
+    let hooks = state.hooks.clone();
+    let applied = {
+        let plan = plan.clone();
+        tokio::task::spawn_blocking(move || engine::apply(&paths, &plan, &hooks)).await
+    };
+    state.forget_scan();
+    state.touch();
+    match applied {
+        Ok(Ok(done)) => Json(json!({
+            "ok": true,
+            "backupId": done.backup_id,
+            "backupDir": acm_core::scan::util::Display::new(state.paths.home()).path(&done.backup_dir),
+        }))
+        .into_response(),
+        Ok(Err(e)) => engine_error(&e),
+        Err(_) => internal(),
+    }
+}
+
+/// `GET /api/backups`: newest first.
+async fn backups(State(state): State<Arc<AppState>>) -> Response {
+    let paths = state.paths.clone();
+    let Ok(list) = tokio::task::spawn_blocking(move || engine::list_backups(&paths)).await else {
+        return internal();
+    };
+    let home = acm_core::scan::util::Display::new(state.paths.home());
+    let items: Vec<serde_json::Value> = list
+        .iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "createdAt": m.created_at,
+                "kind": m.kind,
+                "title": m.title,
+                "status": m.status,
+                "assetId": m.asset_id,
+                "dir": home.path(&state.paths.backups_dir().join(&m.id)),
+                "files": m.entries.iter().map(|e| home.path(&e.path)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Json(json!({ "backups": items })).into_response()
+}
+
+/// `POST /api/backups/{id}/restore-plan`: a plan that puts that backup back.
+async fn restore_plan(
+    State(state): State<Arc<AppState>>,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    if !engine::is_backup_id(&id) {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "このバックアップは見つかりません",
+        );
+    }
+    let paths = state.paths.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        engine::read_backup(&paths, &id).map(|_| engine::plan_restore(&paths, &id))
+    })
+    .await;
+    let made = match made {
+        Ok(Some(r)) => Ok(r),
+        Ok(None) => {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "このバックアップは見つかりません",
+            );
+        }
+        Err(e) => Err(e),
+    };
+    match made {
+        Ok(Ok(plan)) => plan_response(&state, plan),
+        Ok(Err(e)) => engine_error(&e),
+        Err(_) => internal(),
     }
 }
 

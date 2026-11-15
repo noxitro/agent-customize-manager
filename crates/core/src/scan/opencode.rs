@@ -16,13 +16,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Ctx, Extra, Layout, Role, mcp, util, wildcard};
-use crate::model::{HarnessId, Kind, Scope};
+use crate::model::{HarnessId, Kind, McpForm, Scope};
 
 const H: HarnessId = HarnessId::Opencode;
 
 /// The keys acm reads; everything else (providers, keys) is skipped by serde.
 #[derive(Deserialize, Default)]
-pub(super) struct Config {
+pub(crate) struct Config {
     mcp: Option<Value>,
     /// V1: `{tool: effect | {pattern: effect}}`, or one effect for everything.
     permission: Option<Value>,
@@ -39,7 +39,7 @@ pub(super) struct Config {
 
 /// Switches collected from every config file, in load order.
 #[derive(Debug, Default)]
-pub(super) struct State {
+pub(crate) struct State {
     /// V1 `permission.skill` rules: (pattern, effect).
     v1_skill: Vec<(String, String)>,
     /// V2 `permissions` rules for skills: (pattern, effect).
@@ -60,7 +60,7 @@ impl State {
     /// `deny` hides a skill and refuses to load it; `ask` still lists it. The
     /// last matching rule wins (documented for V2; the same order is assumed
     /// for V1). A valid V2 rule takes precedence over V1.
-    pub(super) fn skill_denied(&self, names: &[String]) -> bool {
+    pub(crate) fn skill_denied(&self, names: &[String]) -> bool {
         names.iter().any(|n| {
             Self::effect(&self.v2_skill, n)
                 .or_else(|| Self::effect(&self.v1_skill, n))
@@ -68,13 +68,13 @@ impl State {
         })
     }
 
-    pub(super) fn agent_disabled(&self, names: &[String]) -> bool {
+    pub(crate) fn agent_disabled(&self, names: &[String]) -> bool {
         names
             .iter()
             .any(|n| self.agents_off.get(n).copied().unwrap_or(false))
     }
 
-    fn absorb(&mut self, cfg: &Config) {
+    pub(crate) fn absorb(&mut self, cfg: &Config) {
         // Rules are kept in the order they are written (`serde_json` is built
         // with `preserve_order`), because the last matching rule wins.
         match cfg.permission.as_ref() {
@@ -362,21 +362,21 @@ impl Ctx<'_> {
             self.error(H, msg);
             return;
         };
-        let mut entries: Vec<(&String, &Value)> = Vec::new();
+        let mut entries: Vec<(&String, &Value, McpForm)> = Vec::new();
         // V2: `mcp.servers.<name>`. A V1 server that happens to be named
         // `servers` has a `type` (or a command / URL) of its own.
         let v2 = obj
             .get("servers")
             .filter(|v| v.is_object() && !is_server(v));
         if let Some(servers) = v2.and_then(Value::as_object) {
-            entries.extend(servers.iter());
+            entries.extend(servers.iter().map(|(n, v)| (n, v, McpForm::OpencodeV2)));
         }
         for (name, v) in obj {
             if v2.is_some() && name == "servers" {
                 continue;
             }
             if is_server(v) {
-                entries.push((name, v));
+                entries.push((name, v, McpForm::OpencodeV1));
             } else if v.is_object() {
                 let msg = format!(
                     "{} の MCP サーバー「{name}」の設定が想定と違う形式です",
@@ -386,10 +386,11 @@ impl Ctx<'_> {
             }
             // Scalars are format-wide settings, not servers.
         }
-        for (name, entry) in entries {
+        for (name, entry, form) in entries {
             let enabled = Some(server_enabled(entry));
             self.push_mcp_shape(
                 H,
+                form,
                 name,
                 shape(entry),
                 String::new(),

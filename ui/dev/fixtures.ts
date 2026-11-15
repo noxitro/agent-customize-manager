@@ -3,6 +3,19 @@ import type { Asset, AssetsResponse, HarnessId, Reader, Scope, Source, UpdateSta
 
 const via = (h: HarnessId): Reader['via'] => (h === 'claude' || h === 'copilot' ? 'link' : 'shared');
 
+/** 切り替えられるか(実際の規則に近い合成。理由の文は開発用) */
+function switchOf(kind: Kind, h: HarnessId, scope: Scope): Pick<Reader, 'switchable' | 'reason'> {
+  if (h === 'strata') return { switchable: false, reason: 'Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)' };
+  if (kind === 'plugin' && h !== 'codex') return { switchable: false, reason: 'プラグインの切り替えは次の版で使えます(公式の CLI に任せます)' };
+  if (scope !== 'user' && kind !== 'mcp') return { switchable: false, reason: 'プロジェクト単位の資産は、まだ切り替えられません' };
+  return { switchable: true };
+}
+
+/** 一部のハーネスだけ無効にする */
+function partly(x: Asset, off: HarnessId[]): Asset {
+  return { ...x, readers: x.readers.map((r) => (off.includes(r.harness) ? { ...r, enabled: false } : r)) };
+}
+
 function a(
   kind: Kind,
   name: string,
@@ -13,7 +26,14 @@ function a(
   state: 'on' | 'off' | UpdateState,
   updatedAt: string,
 ): Asset {
-  const readers = hs.map((harness) => ({ harness, via: kind === 'skill' ? via(harness) : 'direct' }) as Reader);
+  const readers = hs.map(
+    (harness): Reader => ({
+      harness,
+      via: kind === 'skill' ? via(harness) : 'direct',
+      enabled: state !== 'off',
+      ...switchOf(kind, harness, scope),
+    }),
+  );
   return {
     id: `${kind}:${name}`,
     kind,
@@ -66,7 +86,7 @@ export const fixture: AssetsResponse = {
   assets: [
     a('skill', 'impeccable', 'フロントエンドの設計・批評・仕上げ', ['claude', 'copilot'], 'user', gh('pbakaus/impeccable'), 'available', '2026-11-12'),
     a('skill', 'web-design-guidelines', 'Web Interface Guidelines への適合を確認', ['claude', 'copilot'], 'user', gh('vercel-labs/agent-skills'), 'on', '2026-08-13'),
-    a('skill', 'find-skills', '目的に合う skill を探して導入を案内', ['claude', 'copilot', 'opencode', 'codex'], 'user', gh('vercel-labs/skills'), 'on', '2026-09-02'),
+    partly(a('skill', 'find-skills', '目的に合う skill を探して導入を案内', ['claude', 'copilot', 'opencode', 'codex'], 'user', gh('vercel-labs/skills'), 'on', '2026-09-02'), ['copilot']),
     a('skill', 'pptx-generator', 'PowerPoint の作成・編集・読み取り', ['claude', 'copilot'], 'user', manual, 'on', '2026-07-21'),
     a('skill', 'skill-creator', 'skill の作成・改善・評価', ['claude'], 'user', gh('anthropics/skills'), 'available', '2026-10-29'),
     a('skill', 'pdf', 'PDF の読み取り・結合・分割・フォーム入力', ['claude', 'codex'], 'user', gh('anthropics/skills'), 'on', '2026-09-15'),
@@ -77,7 +97,7 @@ export const fixture: AssetsResponse = {
     a('skill', 'code-review', '差分の正しさを確認するレビュー手順', ['copilot'], 'user', plugin('independent-review'), 'available', '2026-11-08'),
     a('skill', 'release-notes', '変更履歴からリリースノートを作る', ['opencode', 'codex'], 'local', manual, 'on', '2026-06-30'),
     a('skill', 'db-migrate', 'マイグレーションの計画と検証', ['claude'], 'project', manual, 'off', '2026-05-18'),
-    a('skill', 'commit-style', 'コミットメッセージの書式を揃える', ['claude', 'copilot', 'opencode', 'codex'], 'user', manual, 'on', '2026-04-09'),
+    a('skill', 'commit-style', 'コミットメッセージの書式を揃える', ['claude', 'copilot', 'opencode', 'codex', 'strata'], 'user', manual, 'on', '2026-04-09'),
 
     mcp(a('mcp', 'playwright', '', ['claude'], 'project', manual, 'on', '2026-10-20'), {
       transport: 'stdio', command: 'npx', argCount: 2, configFile: '~/dev/sample-app/.mcp.json',
@@ -91,6 +111,13 @@ export const fixture: AssetsResponse = {
     mcp(a('mcp', 'filesystem', '', ['opencode'], 'user', manual, 'off', '2026-08-02'), {
       transport: 'stdio', command: 'npx', argCount: 3, configFile: '~/.config/opencode/opencode.jsonc',
     }),
+    {
+      ...mcp(a('mcp', 'sqlite', '', ['claude'], 'user', manual, 'off', '2026-07-12'), {
+        transport: 'stdio', command: 'uvx', argCount: 2, envKeys: ['DB_PATH'], configFile: '~/.claude.json',
+      }),
+      stashed: true,
+      path: '~/.claude.json',
+    },
 
     a('agent', 'reviewer', '実装をゲートで検証して判定を返す', ['claude'], 'user', manual, 'on', '2026-10-11'),
     a('agent', 'implementer', '割り当てられたタスクを実装して自己検証', ['claude'], 'user', manual, 'on', '2026-10-11'),

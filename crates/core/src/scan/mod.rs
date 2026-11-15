@@ -14,13 +14,14 @@
 //! failures become `harnesses[].errors` (never "empty"); MCP values are reduced
 //! to their shape in [`mcp`].
 
-mod claude;
-mod codex;
+pub(crate) mod claude;
+pub(crate) mod codex;
 mod copilot;
 pub mod frontmatter;
 pub mod jsonc;
 pub mod mcp;
-mod opencode;
+pub(crate) mod opencode;
+mod stashed;
 mod strata;
 pub mod util;
 
@@ -30,7 +31,9 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::model::{Asset, AssetsResponse, Harness, HarnessId, Kind, Reader, Scope, Source, Via};
+use crate::model::{
+    Asset, AssetsResponse, Harness, HarnessId, Kind, McpForm, Origin, Reader, Scope, Source, Via,
+};
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs, normalize, real_path};
 use util::Display;
@@ -147,6 +150,10 @@ struct Ctx<'a> {
     strata_tools: Option<Value>,
     /// Existence checks of MCP commands (local fixed drives only, cached).
     probe: mcp::FileProbe,
+    /// `permissions.deny` names of `Agent(<name>)` / `Task(<name>)` rules.
+    claude_denied_agents: HashSet<String>,
+    /// Errors that belong to no harness (acm's ledger).
+    global_errors: Vec<String>,
     /// Budget of folders for the nested skill search of one root.
     nested_limit: usize,
     nested_left: usize,
@@ -206,6 +213,8 @@ impl<'a> Ctx<'a> {
             strata_skill_prefs: HashMap::new(),
             strata_tools: None,
             probe: mcp::FileProbe::new(),
+            claude_denied_agents: HashSet::new(),
+            global_errors: Vec::new(),
             nested_limit: MAX_NESTED_DIRS,
             nested_left: MAX_NESTED_DIRS,
             nested_cut: false,
@@ -639,7 +648,7 @@ impl<'a> Ctx<'a> {
                     } else {
                         Some(pref.unwrap_or(true))
                     };
-                    (Reader { harness: *h, via }, enabled)
+                    (Reader::new(*h, via, None), enabled)
                 })
                 .collect();
             self.locations.push(Location {
@@ -678,6 +687,10 @@ impl<'a> Ctx<'a> {
                     .get(n)
                     .is_some_and(|v| v.eq_ignore_ascii_case("off"))
             })),
+            // `permissions.deny: ["Agent(name)"]` keeps Claude from using it.
+            (HarnessId::Claude, Kind::Agent) => {
+                Some(!names.iter().any(|n| self.claude_denied_agents.contains(n)))
+            }
             (HarnessId::Copilot, Kind::Skill) => Some(
                 !names
                     .iter()
@@ -789,8 +802,9 @@ impl<'a> Ctx<'a> {
                 fm_disabled,
             };
 
-            // One reader per harness, with its best `via`.
-            let mut per_harness: BTreeMap<HarnessId, (Via, Option<bool>)> = BTreeMap::new();
+            // One reader per harness, with its best `via` and its own state.
+            let mut per_harness: BTreeMap<HarnessId, (Via, Option<bool>, PathBuf)> =
+                BTreeMap::new();
             for loc in &locs {
                 for (r, loc_enabled) in &loc.readers {
                     let enabled = if r.via == Via::Plugin {
@@ -800,27 +814,27 @@ impl<'a> Ctx<'a> {
                     } else {
                         self.reader_enabled(kind, r.harness, &names, &info)
                     };
-                    let slot = per_harness.entry(r.harness).or_insert((r.via, enabled));
+                    let slot =
+                        per_harness
+                            .entry(r.harness)
+                            .or_insert((r.via, enabled, loc.seen.clone()));
                     if r.via < slot.0 {
-                        *slot = (r.via, enabled);
+                        *slot = (r.via, enabled, loc.seen.clone());
                     }
                 }
             }
             let readers: Vec<Reader> = per_harness
                 .iter()
-                .map(|(h, (via, _))| Reader {
-                    harness: *h,
-                    via: *via,
-                })
+                .map(|(h, (via, e, _))| Reader::new(*h, *via, *e))
+                .collect();
+            let seen: Vec<(HarnessId, PathBuf)> = per_harness
+                .iter()
+                .map(|(h, (_, _, p))| (*h, p.clone()))
                 .collect();
             let states: Vec<(HarnessId, Option<bool>)> =
-                per_harness.iter().map(|(h, (_, e))| (*h, *e)).collect();
+                per_harness.iter().map(|(h, (_, e, _))| (*h, *e)).collect();
+            // Any harness on: on (each harness's own state is in `readers`).
             let enabled = if states.iter().any(|(_, e)| *e == Some(true)) {
-                for (h, e) in &states {
-                    if *e == Some(false) {
-                        warnings.push(format!("{} では無効になっています", h.name()));
-                    }
-                }
                 Some(true)
             } else if !states.is_empty() && states.iter().all(|(_, e)| *e == Some(false)) {
                 Some(false)
@@ -859,7 +873,13 @@ impl<'a> Ctx<'a> {
                 content_file: (!is_toml).then_some(file_label),
                 mcp: None,
                 warnings,
+                stashed: false,
                 content_path: (!is_toml).then(|| first.content.clone()),
+                origin: Origin::Files {
+                    names: names.clone(),
+                    seen,
+                    fm_disabled,
+                },
                 readers,
             });
         }
@@ -867,6 +887,8 @@ impl<'a> Ctx<'a> {
 
     fn finish(mut self) -> AssetsResponse {
         self.merge_locations();
+        // After every other asset, to notice one that is back in its place.
+        self.scan_ledger();
         let mut assets = std::mem::take(&mut self.assets);
         assets.sort_by(|a, b| {
             (a.kind, a.name.to_lowercase(), &a.path, &a.id).cmp(&(
@@ -885,7 +907,13 @@ impl<'a> Ctx<'a> {
                 errors: std::mem::take(&mut self.errors[h.index()]),
             })
             .collect();
-        AssetsResponse { assets, harnesses }
+        let mut resp = AssetsResponse {
+            assets,
+            harnesses,
+            errors: std::mem::take(&mut self.global_errors),
+        };
+        crate::write::toggle::annotate(&mut resp);
+        resp
     }
 
     // ---- shared helpers for MCP / plugins ------------------------------------------
@@ -894,6 +922,7 @@ impl<'a> Ctx<'a> {
     fn push_mcp(
         &mut self,
         harness: HarnessId,
+        form: McpForm,
         name: &str,
         entry: &Value,
         scope: Scope,
@@ -904,6 +933,7 @@ impl<'a> Ctx<'a> {
         let shape = mcp::json_shape(entry);
         self.push_mcp_shape(
             harness,
+            form,
             name,
             shape,
             String::new(),
@@ -920,6 +950,7 @@ impl<'a> Ctx<'a> {
     fn push_mcp_shape(
         &mut self,
         harness: HarnessId,
+        form: McpForm,
         name: &str,
         shape: Option<mcp::Shape<'_>>,
         description: String,
@@ -937,6 +968,7 @@ impl<'a> Ctx<'a> {
             );
             return;
         };
+        let project_key = project.and_then(|p| p.to_str()).map(str::to_string);
         let project = project.map(|p| self.display.path(p));
         let key = format!(
             "{}|{}|{}|{}|{}",
@@ -952,10 +984,7 @@ impl<'a> Ctx<'a> {
             kind: Kind::Mcp,
             name: name.to_string(),
             description,
-            readers: vec![Reader {
-                harness,
-                via: Via::Direct,
-            }],
+            readers: vec![Reader::new(harness, Via::Direct, enabled)],
             scope,
             update: source.update_state(),
             source,
@@ -967,7 +996,16 @@ impl<'a> Ctx<'a> {
             content_file: None,
             mcp: Some(summary),
             warnings: Vec::new(),
+            stashed: false,
             content_path: None,
+            origin: Origin::Mcp {
+                form,
+                config: config_file.to_path_buf(),
+                name: name.to_string(),
+                project_key,
+                approved: enabled == Some(true),
+                blocked: None,
+            },
         });
     }
 
@@ -976,6 +1014,7 @@ impl<'a> Ctx<'a> {
     fn push_mcp_map(
         &mut self,
         harness: HarnessId,
+        form: McpForm,
         servers: Option<&Value>,
         key_name: &str,
         scope: Scope,
@@ -994,7 +1033,16 @@ impl<'a> Ctx<'a> {
         };
         for (name, entry) in map {
             let enabled = enabled_of(name);
-            self.push_mcp(harness, name, entry, scope, project, config_file, enabled);
+            self.push_mcp(
+                harness,
+                form,
+                name,
+                entry,
+                scope,
+                project,
+                config_file,
+                enabled,
+            );
         }
     }
 
@@ -1028,10 +1076,7 @@ impl<'a> Ctx<'a> {
             kind: Kind::Plugin,
             name: name.to_string(),
             description,
-            readers: vec![Reader {
-                harness,
-                via: Via::Direct,
-            }],
+            readers: vec![Reader::new(harness, Via::Direct, enabled)],
             scope,
             update: source.update_state(),
             source,
@@ -1043,7 +1088,12 @@ impl<'a> Ctx<'a> {
             content_file: None,
             mcp: None,
             warnings: Vec::new(),
+            stashed: false,
             content_path: None,
+            origin: Origin::Plugin {
+                key: key.to_string(),
+                config: dir.to_path_buf(),
+            },
         });
         self.assets.len() - 1
     }
@@ -1133,14 +1183,14 @@ impl<'a> Ctx<'a> {
 type Manifest = (String, Option<String>, PathBuf);
 
 /// TOML text → JSON value (read-only use). `None` for invalid UTF-8 or TOML.
-fn parse_toml(bytes: &[u8]) -> Option<Value> {
+pub(crate) fn parse_toml(bytes: &[u8]) -> Option<Value> {
     let text = std::str::from_utf8(bytes).ok()?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     toml::from_str::<Value>(text).ok()
 }
 
 /// `*` / `?` wildcard match (OpenCode permission patterns).
-fn wildcard(pattern: &str, text: &str) -> bool {
+pub(crate) fn wildcard(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0, 0);

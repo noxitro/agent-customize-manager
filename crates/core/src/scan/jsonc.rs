@@ -68,7 +68,9 @@ pub fn strip(src: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
+/// Parses JSONC text (a leading byte order mark is allowed).
 pub fn parse(src: &str) -> Result<serde_json::Value, serde_json::Error> {
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     serde_json::from_str(&strip(src))
 }
 
