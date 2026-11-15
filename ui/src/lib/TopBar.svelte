@@ -7,6 +7,7 @@
     view,
     onview,
     query = $bindable(''),
+    placeholder,
     quit,
     onquit,
     searchEl = $bindable(),
@@ -14,6 +15,7 @@
     view: View;
     onview: (v: View) => void;
     query: string;
+    placeholder: string;
     quit: QuitState;
     onquit: () => void;
     searchEl?: HTMLInputElement;
@@ -43,10 +45,9 @@
       bind:this={searchEl}
       bind:value={query}
       type="search"
-      placeholder={t('search.placeholder')}
+      {placeholder}
       autocomplete="off"
       spellcheck="false"
-      disabled={view !== 'mine'}
     />
     <kbd aria-hidden="true">/</kbd>
   </label>
@@ -152,9 +153,6 @@
   }
   .search input::placeholder {
     color: var(--ink-3);
-  }
-  .search input:disabled {
-    cursor: not-allowed;
   }
   .search input::-webkit-search-cancel-button {
     filter: grayscale(1);

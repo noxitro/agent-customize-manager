@@ -75,7 +75,7 @@ skills / agents / MCP を、1 つのブラウザ画面で一覧・有効/無効�
 掲載元:
 - 公式 MCP Registry API
 - Claude プラグインの marketplace(`known_marketplaces.json` に登録済みのもの。`plugin-catalog-cache.json` も使う)
-- Copilot プラグインの marketplace(`copilot plugin marketplace browse <名前>`。既定は `github/awesome-copilot`)
+- Copilot プラグインの marketplace(既定は `github/awesome-copilot`。P3 では外部コマンドを起動せず、Copilot のキャッシュにある写しを読む。「P3 で確かめた置き場所と API」を参照)
 - skills リポジトリ(既定は `anthropics/skills`、`vercel-labs/agent-skills`。設定で追加できる)
 
 取得結果は `~/.acm/cache` に ETag 付きで 24 時間保存する。
@@ -192,6 +192,52 @@ P0 と P1 は互いに依存しないので並行して進める。
 - 入れ子の skill の探索(OpenCode と Codex)には上限を設けた。`SKILL.md` の無いフォルダーに潜るのは、根ごとに 2,000 個まで。超えたら打ち切り、そのハーネスの `errors` に「〜の下が大きすぎるため、途中までしか読んでいません」と出す。`node_modules` と隠しフォルダーには潜らず、`SKILL.md` のあるフォルダーより下も探さない。上限は実測で決めた: 66,820 個のフォルダーを置いた偽 HOME で、上限なしだと審査では 7.5 秒、5,000 個では約 0.52 秒、2,000 個では約 0.22 秒(release ビルド)。`node_modules` に潜らないのは OpenCode と Codex の探索規則には無い(推測: 実害のない差)。
 - 置き場所を変える環境変数: `XDG_CONFIG_HOME`(OpenCode)、`XDG_DATA_HOME`(OpenCode の認証情報。deny-list だけに使う)、`CODEX_HOME`、`DSH_HOME`、`STRATA_HOME` に従う。`ACM_HOME` を設定したときは、どれも偽 HOME の下に固定する。
 - 未対応(後の版): OpenCode の `OPENCODE_CONFIG` / `OPENCODE_CONFIG_DIR` と設定の中の agent 定義(ファイルの無いもの)、Codex の `[agents.<名前>]`(設定で宣言するロール)とプロジェクト単位の `.codex/config.toml`、プラグインが持つ MCP(Codex の `.mcp.json`、OpenCode)、DeepSeek Harness 単体(CLI)の MCP 設定と `$DSH_AGENTS_HOME` の変更、フラットな `<名前>.md` の skill、Strata のモデルごとの MCP(実行設定 `strata-<モデル>.json` の `mcpServers`)とアプリ内蔵の skill。
+
+## P3 で確かめた置き場所と API
+
+公式文書・この PC の実物(読み取りのみ)・実際の応答と突き合わせた結果。確度は「公式」「実測」「既報」「推測」で示す。
+
+- 公式 MCP Registry
+  - 版とパス: `GET https://registry.modelcontextprotocol.io/v0.1/servers`(公式: 2026-11 時点の `openapi.yaml`。`/v0/` も同じ形で残っている)。パラメータは `cursor`・`limit`(既定 30、最大 100)・`search`(名前の部分一致、3 文字以上)・`updated_since`・`version`(`latest` で最新版だけ)・`include_deleted`(公式)。応答は `{ servers: [{ server, _meta }], metadata: { nextCursor, count } }`。`server` は `name`(`名前空間/名前`)・`title`・`description`・`version`・`websiteUrl`・`repository.url`・`remotes[].{type,url}`・`packages[].{registryType,identifier,version,transport.type}`、`_meta["io.modelcontextprotocol.registry/official"]` に `status`(`active`/`deprecated`/`deleted`)・`updatedAt` など(公式)。
+  - 件数: `version=latest` でも 2 万件を超える(実測: 100 件 × 200 ページを 161 秒で取得してもまだ続いた)。1 ページは約 80KB で、接続を毎回張り直すと約 0.8 秒(実測)。acm は接続を使い回すので 5 ページで約 1.8 秒(実測)。ETag と Last-Modified は返らない(実測)。
+  - acm の扱い: 名前順の先頭 5 ページ(500 件)だけを取り、まとめて 1 つのキャッシュにして 24 時間使う(条件付き取得はできないため)。版に依存するのは `crates/core/src/market/registry.rs` だけで、知らない形の応答はこの掲載元だけを「取得できませんでした(API の版が変わった可能性があります)」にする。`deleted` は出さず、`deprecated` は「非推奨」と出す。サーバー側の検索(`search`)は、通信を「探索を開いたとき・「更新」を押したとき・SKILL.md の取得ボタンを押したとき」の 3 つに限る決まりのため使っていない(後の版の候補)。
+- Claude Code のプラグイン marketplace
+  - 登録は `~/.claude/plugins/known_marketplaces.json`(キーが marketplace の名前、`source.{source,repo}`・`installLocation`・`lastUpdated`)。写しは `<installLocation>/.claude-plugin/marketplace.json`(実測。`claude-plugins-official` の 317 件)。
+  - `marketplace.json` の `plugins[]` は `name`・`description`・`source`(`./plugins/x` の文字列、または `{source: github|url|git-subdir, repo|url, path, ref, sha}`)・`homepage`・`author`・`category`・`version` など(実測)。
+  - `~/.claude/plugins/plugin-catalog-cache.json` は `{version, fetchedAt, catalog: {plugins: {"名前@marketplace": {version, unique_installs, last_updated, marketplace_entry, ...}}}}`(実測。公式文書は見当たらない)。版と導入数をここから足す。
+  - 写しが無い marketplace だけ、GitHub の `raw.githubusercontent.com/<repo>/HEAD/.claude-plugin/marketplace.json` を取る(推測: Claude Code が使う場所と同じ。この PC では写しがあるので通信しない)。
+  - 導入済みは `installed_plugins.json` のキー(`名前@marketplace`)と一致したとき(実測)。
+- Copilot のプラグイン marketplace
+  - P3 では外部コマンド(`copilot plugin marketplace browse`)を起動しない。代わりに Copilot のキャッシュを読む。キャッシュは `%LOCALAPPDATA%/copilot`(`COPILOT_CACHE_HOME` で変わる。公式: CLI の設定フォルダーの文書)。marketplace の写しは `marketplaces/<キー>/.github/plugin/marketplace.json` と `marketplaces/_pinned/<キー>/...`(実測。キーは `github-awesome-copilot`・`https---github-com-<owner>-<repo>`・`url+<名前>-<ハッシュ>` などで、同じ marketplace の古い写しも残る)。同じ `name` の写しは更新日時が新しいものを使う(この PC では `_pinned` の方が新しかった。実測)。
+  - 登録済みの一覧は `~/.copilot/config.json` にあり(公式: 内部の状態を置くファイル)、acm は読まない。だから「写しがあるもの全部」と、既定の `awesome-copilot`(公式: 既定で入っている)と `~/.copilot/settings.json#extraKnownMarketplaces`(実物で確認。公式文書は `.claude/settings.json` 側の同名のキーだけを挙げる)を出す。登録を外した marketplace の写しが残っていれば、それも出てしまう(推測)。
+  - 写しが無い登録済みの marketplace は `raw.githubusercontent.com/<repo>/HEAD/.github/plugin/marketplace.json`(無ければ `.claude-plugin/marketplace.json`)を取る。`github/awesome-copilot` の場所は実測(`.github/plugin/marketplace.json` は 200、ほかは 404)。`directory` の marketplace は、そのフォルダーを読む。
+  - 導入済みは `~/.copilot/installed-plugins/<marketplace>/<名前>/` があるとき(公式: 置き場所の文書)。
+- Codex の marketplace
+  - `~/.codex/config.toml` の `[marketplaces.<名前>]` は `source_type` と `source`(実測。この PC は `local` が 2 つ)。`local` のフォルダーに `.agents/plugins/marketplace.json`(`name`・`plugins[].{name, source.{source: local, path}, category, policy}`)があり、各プラグインの `.codex-plugin/plugin.json` に `description`・`version`・`interface.{displayName, shortDescription}`(実測)。`local` 以外は読まずに注意を出す(この PC には無い)。通信はしない。
+  - 導入済みは `config.toml` の `[plugins."名前@marketplace"]` か `~/.codex/plugins/cache/<marketplace>/<名前>/` があるとき(実測)。
+- skill のリポジトリ
+  - 一覧はリポジトリごとに API 1 回: `GET https://api.github.com/repos/<owner>/<repo>/git/trees/HEAD?recursive=1`(公式: Git trees API)。`truncated` が真なら注意を出す。ETag を返し、`If-None-Match` で 304 になる(実測)。未認証の上限は 1 時間に 60 回で、304 でも残りの回数が減った(実測。公式文書は条件付き要求の 304 は数えないとするが、未認証では減った)。
+  - `skills/` の下に `SKILL.md` があるリポジトリでは、その下だけを出す(`anthropics/skills` の `template/SKILL.md` を除くため。推測による決め方)。
+  - `SKILL.md` は `https://raw.githubusercontent.com/<owner>/<repo>/HEAD/<path>` から、詳細の「SKILL.md を取得して表示」を押したときに取る(実測: `HEAD` で既定のブランチを指せる。ETag と 304 も使える)。一度取ったものは一覧にも説明を出す。
+  - 導入済みは `~/.agents/.skill-lock.json` の `source`(`owner/repo`)と `skillPath` が一致したとき(実測)。名前だけ一致は「同じ名前あり」。
+- MCP の照合: 手元の MCP の接続先 URL(走査の結果。クエリは伏せたまま)と、Registry の `remotes[].url` を、スキーム・ホスト・パスで比べる。npm などのパッケージ名での照合は、`args` の値を使うことになるので P3 ではしない。
+- 通信の時機: 探索を開いたとき・「更新」を押したとき・詳細の「SKILL.md を取得して表示」を押したときの 3 つだけ(README と同じ)。起動しただけでは通信しない(実測: 起動直後に `~/.acm/cache` が作られない)。
+- 通信の守り(`crates/core/src/market/net.rs`): `https` で 3 つのホストだけ、既定のポートだけ、ユーザー情報入りの URL は拒否。転送は 5 回までで(6 回目で止める)、行き先も同じ条件。プロキシは使わない(`no_proxy`。環境変数のプロキシを経由すると、許可リストの外のホストへつなぐことになるため)。応答は 5MB まで(`Content-Length` と読みながらの両方)、接続 10 秒・全体 20 秒。User-Agent は `agent-customize-manager/<版>`。cookie・Referer・認証ヘッダーは送らない。TLS は P1 で決めた native-tls(`reqwest` 0.13、既定の機能は切る)。
+- 手元の写し(marketplace.json・plugin.json・設定)は P2 と同じ SafeFs で読む(認証ファイルの拒否リストとハードリンクの照合を通す)。marketplace の場所がネットワーク上(`\\server\share`・`\\?\UNC\`・`\\.\`)なら開かずに注意を出す(P2b の MCP の実在確認と同じ考え)。Codex が書く `\\?\C:\...` は手元のドライブとして読む。
+- 掲載元の状態: 一部の marketplace / リポジトリだけ読めなかったときは `partial`(画面は「取得済み(一部失敗)」と錆色の印)、全部だめなら `error`、通信に失敗して前回の分を出すなら `stale`。
+- キャッシュ: `~/.acm/cache/<掲載元>/<URL のハッシュ>.json`(`ACM_HOME` に従う)。本文・ETag・Last-Modified・確認した日時を持ち、一時ファイル(名前はプロセス番号と連番で一意)に書いてから rename で置き換える。24 時間以内は通信しない。過ぎたら条件付きで確かめ、304 なら日時だけ更新する。失敗したら前回の分を「前回の取得分」として出す。
+- 測った数字(この PC、release ビルド、2026-11-15、実測): キャッシュなしで探索を開くと全掲載元で約 1.8 秒・1,081 件(MCP Registry 500 件 1,760 ms、Claude Code 317 件 12 ms、Copilot 223 件 4 ms、Codex 13 件 1 ms、skill 28 件 543 ms。掲載元は並行に読む)。「更新」は約 1.9 秒(Registry は ETag が無いので毎回 5 ページを取り直す。skill は 304 で 41 ms)。24 時間以内に開き直すと約 30 ms。探索を使った後の常駐メモリは約 19MB(ワーキングセット)。exe は 1.83MB(P2b から約 0.6MB 増。`reqwest` と native-tls)。
+
+## P3 の審査から持ち越す項目
+
+- MCP Registry の全件を見る手段(サーバー側の検索を「検索ボタンを押したときだけ」通信する形で入れるか)。
+- 掲載元(skill のリポジトリ)を設定で足す形。
+- Copilot の登録済み marketplace を、`config.json` を読まずに判定する方法(公式 CLI に任せるなら、P4 の外部コマンドの守りの後)。
+- 一時ファイル名の一意化(プロセス番号と連番)には、壊すと落ちるテストが無い。同時に書いて壊れても、次回に取り直すだけ。
+- Copilot の `directory` の marketplace に、ネットワーク上の場所の判定が効くことを守るテストが無い(実装は効いている。審査で確認)。
+- ネットワーク上の場所の判定は、パスの先頭の形(UNC・`\.\`)だけを見る。ドライブ文字に割り当てたネットワークドライブ(`Z:\` など)は判定にかからない。P2b の MCP の実在確認のように、ドライブの種類で判定するかを決める。
+- `\.\` のデバイスパスにも「ネットワーク上の場所にあるため読みません」と出る。文言が実態と少しずれる。
+- 狭い幅(390px)で「一部失敗」のとき、取得の列が細く折り返す。`partial` と `error` は色と下線が同じで、区別は文言だけ。
 
 ## 検証
 

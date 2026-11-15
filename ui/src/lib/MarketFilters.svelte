@@ -1,0 +1,222 @@
+<script lang="ts">
+  import Icon from './Icon.svelte';
+  import { fmtCount, t } from './i18n.svelte';
+  import type { InstalledFilter, MarketSort } from './market.svelte';
+  import type { MarketKind } from './types';
+
+  let {
+    origin = $bindable(),
+    installed = $bindable(),
+    sort = $bindable(),
+    origins,
+    kind,
+    counts,
+    shown,
+    total,
+    narrow,
+  }: {
+    /** 選んだ掲載元(掲載元が 1 つの種類では、掲載先) */
+    origin: string;
+    installed: InstalledFilter;
+    sort: MarketSort;
+    origins: { id: string; label: string; count: number }[];
+    kind: MarketKind;
+    counts: { all: number; yes: number; no: number };
+    shown: number;
+    total: number;
+    narrow: boolean;
+  } = $props();
+
+  let open = $state(false);
+  const installedOptions: InstalledFilter[] = ['all', 'yes', 'no'];
+  const instLabel = (v: InstalledFilter) => (v === 'all' ? t('filter.all') : v === 'yes' ? t('mfilter.yes') : t('mfilter.no'));
+  const active = $derived((origin !== 'all' ? 1 : 0) + (installed !== 'all' ? 1 : 0));
+</script>
+
+<div class="filters">
+  {#if narrow}
+    <button type="button" class="toggle" aria-expanded={open} aria-controls="mfilter-groups" onclick={() => (open = !open)}>
+      <Icon name="filter" size={14} />{t('filter.toggle')}{#if active}<span class="badge num">{active}</span>{/if}
+      <Icon name="chevron" size={14} />
+    </button>
+  {/if}
+
+  <div class="groups" id="mfilter-groups" hidden={narrow && !open}>
+    {#if origins.length > 1}
+      <fieldset>
+        <legend>{t('mfilter.source')}</legend>
+        <label class="chip">
+          <input type="radio" name="morigin" value="all" bind:group={origin} />
+          <span>{t('filter.all')}</span>
+        </label>
+        {#each origins as o (o.id)}
+          <label class="chip">
+            <input type="radio" name="morigin" value={o.id} bind:group={origin} />
+            <span translate="no">{o.label}<b class="num">{fmtCount(o.count)}</b></span>
+          </label>
+        {/each}
+      </fieldset>
+    {/if}
+
+    <fieldset>
+      <legend>{t('mfilter.installed')}</legend>
+      {#each installedOptions as v (v)}
+        <label class="chip">
+          <input type="radio" name="minstalled" value={v} bind:group={installed} />
+          <span>{instLabel(v)}<b class="num">{fmtCount(counts[v])}</b></span>
+        </label>
+      {/each}
+    </fieldset>
+
+    <label class="sort">
+      <span>{t('sort.label')}</span>
+      <span class="select">
+        <select bind:value={sort}>
+          <option value="name">{t('msort.name')}</option>
+          {#if kind !== 'skill'}<option value="updated">{t('msort.updated')}</option>{/if}
+          {#if kind === 'plugin'}<option value="installs">{t('msort.installs')}</option>{/if}
+        </select>
+        <Icon name="chevron" size={14} />
+      </span>
+    </label>
+  </div>
+
+  <p class="sum num" aria-live="polite">
+    {shown === total ? t('list.count', { shown: fmtCount(shown) }) : t('list.countOf', { total: fmtCount(total), shown: fmtCount(shown) })}
+  </p>
+</div>
+
+<style>
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 24px;
+    padding: 12px 0 10px;
+  }
+  .groups:not([hidden]) {
+    display: contents;
+  }
+  .groups[hidden] {
+    display: none;
+  }
+  fieldset {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    border: 0;
+    margin: 0;
+    padding: 0;
+  }
+  legend {
+    float: left;
+    font-weight: 800;
+    font-size: var(--fs-1);
+    margin-right: 6px;
+    padding: 0;
+  }
+  .chip {
+    position: relative;
+  }
+  .chip input {
+    position: absolute;
+    opacity: 0;
+    inset: 0;
+    margin: 0;
+    cursor: pointer;
+  }
+  .chip span {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    padding: 2px 9px;
+    border: 1px solid var(--rule);
+    font-size: var(--fs-1);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .chip b {
+    font-weight: 400;
+  }
+  .chip:hover span {
+    background: var(--hover);
+  }
+  .chip input:checked + span {
+    background: var(--ink);
+    color: var(--label);
+  }
+  .chip input:focus-visible + span {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .sort {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-1);
+    font-weight: 800;
+  }
+  .select {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+  .select select {
+    appearance: none;
+    border: 1px solid var(--rule);
+    background: var(--label);
+    padding: 4px 26px 4px 9px;
+    font-size: var(--fs-1);
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .select select:hover {
+    background: var(--hover);
+  }
+  .select :global(svg) {
+    position: absolute;
+    right: 6px;
+    pointer-events: none;
+  }
+  .sum {
+    margin-left: auto;
+    color: var(--ink-2);
+    font-size: var(--fs-1);
+    white-space: nowrap;
+  }
+  .toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--rule);
+    background: var(--label);
+    padding: 4px 10px;
+    font-weight: 700;
+  }
+  .toggle[aria-expanded='true'] :global(svg:last-child) {
+    transform: rotate(180deg);
+  }
+  .badge {
+    background: var(--ink);
+    color: var(--label);
+    padding: 0 6px;
+    font-size: var(--fs-1);
+  }
+  @media (max-width: 1023px) {
+    .groups:not([hidden]) {
+      display: flex;
+    }
+    .groups {
+      flex-basis: 100%;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 10px;
+      order: 3;
+    }
+    legend {
+      width: 100%;
+      margin-bottom: 4px;
+    }
+  }
+</style>

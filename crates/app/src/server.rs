@@ -1,4 +1,4 @@
-//! HTTP server: routing, the request guard, static UI and the P1 API.
+//! HTTP server: routing, the request guard, static UI and the API.
 //!
 //! Every request goes through [`guard`] in this order:
 //! 1. `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (else 421);
@@ -9,9 +9,13 @@
 //!
 //! Static files are served without a session, but the index page (and SPA
 //! fallback) requires either a session cookie or a one-time code.
+//!
+//! The marketplace endpoints (`/api/market*`) are the only ones that reach the
+//! network, and only when the Browse screen asks (opening it, "refresh", or
+//! opening a skill's detail). Nothing is fetched at start-up.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::Router;
 use axum::body::Body;
@@ -25,6 +29,9 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use acm_core::market::model::MarketResponse;
+use acm_core::market::net::{HttpFetcher, Policy};
+use acm_core::market::{self};
 use acm_core::model::AssetsResponse;
 use acm_core::paths::Paths;
 use acm_core::safefs::ReadError;
@@ -57,6 +64,10 @@ pub struct AppState {
     paths: Paths,
     /// Last scan result, used to resolve `GET /api/assets/{id}/content`.
     last_scan: Mutex<Option<(Instant, Arc<AssetsResponse>)>>,
+    /// Network client of the marketplace (built without connecting).
+    fetcher: Option<HttpFetcher>,
+    /// Last marketplace listing; also serialises loads and refreshes.
+    market: tokio::sync::Mutex<Option<Arc<MarketResponse>>>,
     relaunch_secret: String,
     auth: Mutex<Auth>,
     last_activity: Mutex<Instant>,
@@ -153,16 +164,40 @@ pub async fn start(
     idle_timeout: Duration,
     paths: Paths,
 ) -> std::io::Result<RunningServer> {
+    start_with_policy(
+        listener,
+        relaunch_secret,
+        idle_timeout,
+        paths,
+        Policy::production(),
+    )
+    .await
+}
+
+/// [`start`] with the marketplace's network policy (tests pass
+/// [`Policy::deny_all`] to stay offline).
+pub async fn start_with_policy(
+    listener: TcpListener,
+    relaunch_secret: String,
+    idle_timeout: Duration,
+    paths: Paths,
+    policy: Policy,
+) -> std::io::Result<RunningServer> {
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() {
         return Err(std::io::Error::other("127.0.0.1 以外では待ち受けません"));
     }
     let port = addr.port();
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let fetcher = HttpFetcher::new(policy)
+        .inspect_err(|e| log::error!("マーケットの通信の準備に失敗しました: {e}"))
+        .ok();
     let state = Arc::new(AppState {
         port,
         paths,
         last_scan: Mutex::new(None),
+        fetcher,
+        market: tokio::sync::Mutex::new(None),
         relaunch_secret,
         auth: Mutex::new(Auth::default()),
         last_activity: Mutex::new(Instant::now()),
@@ -221,6 +256,9 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/health", get(health))
         .route("/api/assets", get(assets))
         .route("/api/assets/{id}/content", get(asset_content))
+        .route("/api/market", get(market_list))
+        .route("/api/market/refresh", post(market_refresh))
+        .route("/api/market/items/{id}", get(market_item))
         .route("/api/shutdown", post(shutdown))
         .route(LAUNCH_CODE_PATH, post(launch_code))
         .route("/api", any(api_not_found))
@@ -423,6 +461,98 @@ async fn asset_content(
             "ファイルを読めませんでした",
         ),
     }
+}
+
+/// Loads the listings (`force`: ignore the 24-hour reuse) and remembers them.
+/// Loads are serialised, so a double click does not fetch twice.
+async fn market_load(
+    state: &Arc<AppState>,
+    force: bool,
+    held: &mut Option<Arc<MarketResponse>>,
+) -> Result<Arc<MarketResponse>, Box<Response>> {
+    let Some(fetcher) = &state.fetcher else {
+        return Err(Box::new(json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "通信の準備ができなかったため、マーケットを読めません",
+        )));
+    };
+    let scan = state.scan().await.map_err(|e| {
+        log::error!("資産の走査が異常終了しました: {e}");
+        Box::new(json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "資産を読み取れませんでした",
+        ))
+    })?;
+    let started = Instant::now();
+    let res = Arc::new(market::load(&state.paths, fetcher, &scan, SystemTime::now(), force).await);
+    log::info!(
+        "マーケットを読みました({} 件、{} ms{})",
+        res.items.len(),
+        started.elapsed().as_millis(),
+        if force { "、手動の更新" } else { "" }
+    );
+    *held = Some(res.clone());
+    Ok(res)
+}
+
+/// `GET /api/market`: every source's listings and status. Copies younger than
+/// 24 hours are reused without the network.
+async fn market_list(State(state): State<Arc<AppState>>) -> Response {
+    let mut held = state.market.lock().await;
+    match market_load(&state, false, &mut held).await {
+        Ok(r) => Json(&*r).into_response(),
+        Err(e) => *e,
+    }
+}
+
+/// `POST /api/market/refresh`: like `GET /api/market`, but asks the network
+/// again (conditionally) even within 24 hours.
+async fn market_refresh(State(state): State<Arc<AppState>>) -> Response {
+    let mut held = state.market.lock().await;
+    match market_load(&state, true, &mut held).await {
+        Ok(r) => Json(&*r).into_response(),
+        Err(e) => *e,
+    }
+}
+
+fn market_not_found() -> Response {
+    json_error(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "この掲載は見つかりません。一覧を更新してください",
+    )
+}
+
+/// `GET /api/market/items/{id}`: the on-demand part of one listing (a skill's
+/// SKILL.md). The item is looked up by id; the client never supplies a URL.
+async fn market_item(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<String>) -> Response {
+    if !is_asset_id(&id) {
+        return market_not_found();
+    }
+    let item = {
+        let mut held = state.market.lock().await;
+        let find = |r: &MarketResponse| r.items.iter().find(|i| i.id == id).cloned();
+        match held.as_deref().and_then(find) {
+            Some(i) => Some(i),
+            None => match market_load(&state, false, &mut held).await {
+                Ok(r) => find(&r),
+                Err(e) => return *e,
+            },
+        }
+    };
+    let Some(item) = item else {
+        return market_not_found();
+    };
+    let Some(fetcher) = &state.fetcher else {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "通信の準備ができなかったため、マーケットを読めません",
+        );
+    };
+    Json(market::detail(&state.paths, fetcher, &item, SystemTime::now()).await).into_response()
 }
 
 async fn shutdown(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {

@@ -1,50 +1,64 @@
-<script lang="ts">
-  import { KINDS, type Kind } from './types';
-  import { t } from './i18n.svelte';
-
+<script lang="ts" generics="Id extends string">
+  /** 包装の上の種類タブ。自分のもの(資産の種類)と探索(掲載の種類)で共用する */
   let {
-    kind,
-    onkind,
-    counts,
-    total,
-  }: { kind: Kind; onkind: (k: Kind) => void; counts: Record<Kind, number> | null; total: number } = $props();
+    tabs,
+    selected,
+    onselect,
+    label,
+    summary,
+    idPrefix,
+    controls,
+  }: {
+    tabs: { id: Id; label: string; count: number | null }[];
+    selected: Id;
+    onselect: (id: Id) => void;
+    /** タブ群の名前(読み上げ用) */
+    label: string;
+    /** 右端の「すべての種類で n 件」。読み込み前は null */
+    summary: string | null;
+    /** タブの id の接頭辞(パネルの aria-labelledby と揃える) */
+    idPrefix: string;
+    /** タブが切り替えるパネルの id */
+    controls: string;
+  } = $props();
 
-  const tabs: HTMLButtonElement[] = $state([]);
+  const els: HTMLButtonElement[] = $state([]);
 
   function onkeydown(e: KeyboardEvent, i: number) {
+    const n = tabs.length;
     let next = -1;
-    if (e.key === 'ArrowRight') next = (i + 1) % KINDS.length;
-    else if (e.key === 'ArrowLeft') next = (i - 1 + KINDS.length) % KINDS.length;
+    if (e.key === 'ArrowRight') next = (i + 1) % n;
+    else if (e.key === 'ArrowLeft') next = (i - 1 + n) % n;
     else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = KINDS.length - 1;
+    else if (e.key === 'End') next = n - 1;
     if (next < 0) return;
     e.preventDefault();
-    onkind(KINDS[next]);
-    tabs[next]?.focus();
+    onselect(tabs[next].id);
+    els[next]?.focus();
   }
 </script>
 
 <div class="row">
-  <div class="tabs" role="tablist" aria-label={t('kind.tabs')}>
-    {#each KINDS as k, i (k)}
+  <div class="tabs" role="tablist" aria-label={label}>
+    {#each tabs as tab, i (tab.id)}
       <button
-        bind:this={tabs[i]}
+        bind:this={els[i]}
         type="button"
         role="tab"
-        id="tab-{k}"
-        aria-selected={kind === k}
-        aria-controls="work"
-        aria-label={counts ? `${t(`kind.${k}`)} ${counts[k]}` : undefined}
-        tabindex={kind === k ? 0 : -1}
-        class:on={kind === k}
-        onclick={() => onkind(k)}
+        id="{idPrefix}-{tab.id}"
+        aria-selected={selected === tab.id}
+        aria-controls={controls}
+        aria-label={tab.count != null ? `${tab.label} ${tab.count}` : undefined}
+        tabindex={selected === tab.id ? 0 : -1}
+        class:on={selected === tab.id}
+        onclick={() => onselect(tab.id)}
         onkeydown={(e) => onkeydown(e, i)}
       >
-        {t(`kind.${k}`)}{#if counts}<span class="n num">{counts[k]}</span>{/if}
+        {tab.label}{#if tab.count != null}<span class="n num">{tab.count}</span>{/if}
       </button>
     {/each}
   </div>
-  {#if counts}<p class="all num">{t('summary.all', { n: total })}</p>{/if}
+  {#if summary}<p class="all num">{summary}</p>{/if}
 </div>
 
 <style>

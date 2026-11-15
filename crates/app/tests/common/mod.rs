@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use acm_app::rawhttp::{self, Request, Response};
 use acm_app::server::{self, RunningServer};
+use acm_core::market::net::Policy;
 use acm_core::paths::Paths;
 use tokio::net::TcpListener;
 
@@ -19,12 +20,19 @@ pub async fn start(idle: Duration) -> RunningServer {
     start_with_home(idle, Paths::from_home(home)).await
 }
 
-/// Starts an in-process server that scans `paths`.
+/// Starts an in-process server that scans `paths`. The marketplace may not
+/// reach any host (tests never use the network).
 pub async fn start_with_home(idle: Duration, paths: Paths) -> RunningServer {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    server::start(listener, RELAUNCH_SECRET.to_string(), idle, paths)
-        .await
-        .unwrap()
+    server::start_with_policy(
+        listener,
+        RELAUNCH_SECRET.to_string(),
+        idle,
+        paths,
+        Policy::deny_all(),
+    )
+    .await
+    .unwrap()
 }
 
 pub async fn send(port: u16, req: Request<'_>) -> Response {

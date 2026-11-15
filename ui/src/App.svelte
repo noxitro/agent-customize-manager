@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import AssetTable from './lib/AssetTable.svelte';
+  import Browse from './lib/Browse.svelte';
   import Detail from './lib/Detail.svelte';
   import FilterBar from './lib/FilterBar.svelte';
   import Icon from './lib/Icon.svelte';
@@ -18,9 +19,19 @@
     type StateFilter,
     type View,
   } from './lib/filters';
-  import { i18n, t } from './lib/i18n.svelte';
+  import { fmtCount, i18n, t } from './lib/i18n.svelte';
+  import { market } from './lib/market.svelte';
   import { hasUpdate, isDisabled, isUnknownState } from './lib/labels';
-  import { HARNESS_NAME, HARNESS_ORDER, KINDS, type AssetsResponse, type HarnessId, type Kind } from './lib/types';
+  import {
+    HARNESS_NAME,
+    HARNESS_ORDER,
+    KINDS,
+    MARKET_KINDS,
+    type AssetsResponse,
+    type HarnessId,
+    type Kind,
+    type MarketKind,
+  } from './lib/types';
 
   type Load = 'loading' | 'ready' | 'error' | 'auth';
 
@@ -28,7 +39,10 @@
   let data = $state<AssetsResponse>({ assets: [], harnesses: [] });
   let view = $state<View>('mine');
   let kind = $state<Kind>('skill');
-  let query = $state('');
+  /** 検索語は画面ごとに持つ(自分のもの・探索) */
+  let queries = $state<Record<View, string>>({ mine: '', explore: '' });
+  let marketKind = $state<MarketKind>('mcp');
+  let marketOverlay = $state(false);
   let scope = $state<ScopeFilter>('all');
   let harnessSel = $state<HarnessId[]>([...HARNESS_ORDER]);
   let stateSel = $state<StateFilter>('all');
@@ -53,7 +67,7 @@
   );
   const kindAssets = $derived(data.assets.filter((a) => a.kind === kind));
   const base = $derived(
-    baseFilter(kindAssets, { query, scope, harnesses: harnessSel, allHarnesses, state: stateSel }),
+    baseFilter(kindAssets, { query: queries.mine, scope, harnesses: harnessSel, allHarnesses, state: stateSel }),
   );
   const counts = $derived({
     all: base.length,
@@ -65,7 +79,7 @@
   /** 広い幅では、選んでいなければ先頭の行のラベルを出す */
   const current = $derived(rows.find((a) => a.id === selectedId) ?? (narrow ? undefined : rows[0]));
   const harnessErrors = $derived(data.harnesses.filter((h) => h.errors?.length));
-  const filtered = $derived(query.trim() !== '' || scope !== 'all' || !allHarnesses || stateSel !== 'all');
+  const filtered = $derived(queries.mine.trim() !== '' || scope !== 'all' || !allHarnesses || stateSel !== 'all');
 
   async function reload() {
     load = 'loading';
@@ -88,8 +102,22 @@
     }
   }
 
+  const kindTabs = $derived(
+    KINDS.map((k) => ({ id: k, label: t(`kind.${k}`), count: load === 'ready' ? kindCounts[k] : null })),
+  );
+  const marketReady = $derived(market.load === 'ready');
+  const marketTabs = $derived(
+    MARKET_KINDS.map((k) => ({
+      id: k,
+      label: t(`mkind.${k}`),
+      count: marketReady ? market.data.items.filter((i) => i.kind === k).length : null,
+    })),
+  );
+  const authLost = $derived(load === 'auth' || market.load === 'auth');
+  const anyOverlay = $derived(overlayOpen || marketOverlay);
+
   function clearFilters() {
-    query = '';
+    queries.mine = '';
     scope = 'all';
     harnessSel = [...HARNESS_ORDER];
     stateSel = 'all';
@@ -113,14 +141,14 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && overlayOpen) {
+    if (e.key === 'Escape' && overlayOpen && view === 'mine') {
       e.preventDefault();
       closeOverlay();
       return;
     }
     const target = e.target as HTMLElement;
     const typing = target.closest('input, select, textarea, [contenteditable]');
-    if (e.key === '/' && !typing && view === 'mine' && !overlayOpen) {
+    if (e.key === '/' && !typing && !anyOverlay) {
       e.preventDefault();
       searchEl?.focus();
     }
@@ -146,7 +174,7 @@
 
 <svelte:window {onkeydown} />
 
-{#if quit === 'done' || load === 'auth'}
+{#if quit === 'done' || authLost}
   <main class="end">
     <div class="end-label" role="alert">
       <h1 bind:this={endHeading} tabindex="-1">{quit === 'done' ? t('quit.doneTitle') : t('auth.title')}</h1>
@@ -155,22 +183,48 @@
   </main>
 {:else}
   <div class="app">
-    <header class="pack" inert={overlayOpen}>
-      <TopBar {view} onview={(v) => (view = v)} bind:query bind:searchEl {quit} onquit={doQuit} />
+    <header class="pack" inert={anyOverlay}>
+      <TopBar
+        {view}
+        onview={(v) => (view = v)}
+        bind:query={queries[view]}
+        placeholder={view === 'mine' ? t('search.placeholder') : t('search.placeholderMarket')}
+        bind:searchEl
+        {quit}
+        onquit={doQuit}
+      />
       {#if view === 'mine'}
-        <KindTabs {kind} onkind={selectKind} counts={load === 'ready' ? kindCounts : null} total={data.assets.length} />
+        <KindTabs
+          tabs={kindTabs}
+          selected={kind}
+          onselect={selectKind}
+          label={t('kind.tabs')}
+          summary={load === 'ready' ? t('summary.all', { n: data.assets.length }) : null}
+          idPrefix="tab"
+          controls="work"
+        />
+      {:else}
+        <KindTabs
+          tabs={marketTabs}
+          selected={marketKind}
+          onselect={(k) => (marketKind = k)}
+          label={t('mkind.tabs')}
+          summary={marketReady ? t('msummary.all', { n: fmtCount(market.data.items.length) }) : null}
+          idPrefix="mtab"
+          controls="mwork"
+        />
       {/if}
     </header>
 
     <main class="main">
       {#if view === 'explore'}
-        <div class="work explore">
-          <div class="end-label">
-            <h2>{t('explore.title')}</h2>
-            <p>{t('explore.body')}</p>
-            <button type="button" class="plain" onclick={() => (view = 'mine')}>{t('explore.back')}</button>
-          </div>
-        </div>
+        <Browse
+          kind={marketKind}
+          query={queries.explore}
+          {narrow}
+          bind:overlayOpen={marketOverlay}
+          onclearquery={() => (queries.explore = '')}
+        />
       {:else}
         <div class="work" id="work" role="tabpanel" aria-labelledby="tab-{kind}">
           <section class="list" inert={overlayOpen} aria-busy={load === 'loading'}>
@@ -407,8 +461,7 @@
     background: var(--ink);
     color: var(--label);
   }
-  .end,
-  .explore {
+  .end {
     display: grid;
     place-items: start center;
     padding-top: 12vh;
@@ -426,8 +479,7 @@
   .end-label h1:focus {
     outline: none;
   }
-  .end-label h1,
-  .end-label h2 {
+  .end-label h1 {
     font-size: var(--fs-5);
     font-weight: 900;
     border-bottom: var(--bar) solid var(--rule);

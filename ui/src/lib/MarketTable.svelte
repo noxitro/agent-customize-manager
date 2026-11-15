@@ -1,0 +1,288 @@
+<script lang="ts">
+  import { tick } from 'svelte';
+  import { fmtDate, fmtDateLong, t } from './i18n.svelte';
+  import { displayName } from './market.svelte';
+  import type { MarketItem, MarketKind } from './types';
+
+  let {
+    rows,
+    kind,
+    label,
+    selectedId,
+    onselect,
+    onopen,
+  }: {
+    rows: MarketItem[];
+    /** skill には版と更新日が無いので、その列を出さない */
+    kind: MarketKind;
+    label: string;
+    selectedId: string | null;
+    onselect: (id: string) => void;
+    onopen: (id: string) => void;
+  } = $props();
+
+  /** 一度に描く行の数。超えたら「さらに表示」で足す(数千件でも重くしない) */
+  const PAGE = 300;
+  let limit = $state(PAGE);
+  let lastRows: MarketItem[] = [];
+  $effect.pre(() => {
+    if (rows !== lastRows) {
+      lastRows = rows;
+      const at = rows.findIndex((r) => r.id === selectedId);
+      limit = Math.max(PAGE, at + 1);
+    }
+  });
+  const shown = $derived(rows.slice(0, limit));
+
+  const rowEls: Record<string, HTMLElement> = {};
+  const tabStop = $derived(shown.some((r) => r.id === selectedId) ? selectedId : (shown[0]?.id ?? null));
+
+  async function move(e: KeyboardEvent, i: number) {
+    let next = -1;
+    if (e.key === 'ArrowDown') next = Math.min(rows.length - 1, i + 1);
+    else if (e.key === 'ArrowUp') next = Math.max(0, i - 1);
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = rows.length - 1;
+    else if (e.key === 'PageDown') next = Math.min(rows.length - 1, i + 10);
+    else if (e.key === 'PageUp') next = Math.max(0, i - 10);
+    else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onopen(rows[i].id);
+      return;
+    }
+    if (next < 0) return;
+    e.preventDefault();
+    if (next >= limit) limit = next + 1;
+    const id = rows[next].id;
+    onselect(id);
+    // 足した行が描かれてから焦点を移す
+    await tick();
+    rowEls[id]?.focus();
+  }
+
+  export function focusRow(id: string) {
+    rowEls[id]?.focus();
+  }
+
+</script>
+
+<div class="grid" class:skill={kind === 'skill'} role="grid" aria-label={label} aria-rowcount={rows.length + 1}>
+  <div class="row head" role="row">
+    <span role="columnheader" class="c-name">{t('mcol.name')}</span>
+    <span role="columnheader" class="c-desc">{t('mcol.description')}</span>
+    <span role="columnheader" class="c-cat">{t('mcol.catalog')}</span>
+    {#if kind !== 'skill'}
+      <span role="columnheader" class="c-ver">{t('mcol.version')}</span>
+      <span role="columnheader" class="c-date">{t('mcol.updated')}</span>
+    {/if}
+    <span role="columnheader" class="c-inst">{t('mcol.installed')}</span>
+  </div>
+  {#each shown as m, i (m.id)}
+    <div
+      bind:this={rowEls[m.id]}
+      class="row"
+      class:sel={m.id === selectedId}
+      role="row"
+      aria-selected={m.id === selectedId}
+      aria-rowindex={i + 2}
+      tabindex={m.id === tabStop ? 0 : -1}
+      onclick={() => onopen(m.id)}
+      onkeydown={(e) => move(e, i)}
+      onfocus={() => m.id !== selectedId && onselect(m.id)}
+    >
+      <span role="gridcell" class="c-name" translate="no" title={displayName(m) !== m.name ? m.name : undefined}
+        >{displayName(m)}{#if m.deprecated}<span class="dep">{t('mitem.deprecated')}</span>{/if}</span
+      >
+      <span role="gridcell" class="c-desc" class:empty={!m.description}>{m.description || t('mlist.noDesc')}</span>
+      <span role="gridcell" class="c-cat" translate="no">{m.catalog}</span>
+      {#if kind !== 'skill'}
+        <span role="gridcell" class="c-ver num" translate="no">{m.version ?? '—'}</span>
+        <span role="gridcell" class="c-date num" title={fmtDateLong(m.updatedAt)}>{fmtDate(m.updatedAt)}</span>
+      {/if}
+      <span role="gridcell" class="c-inst">
+        {#if m.installed === 'yes'}<span class="st yes">{t('minst.yes')}</span>
+        {:else if m.installed === 'sameName'}<span class="st same">{t('minst.sameName')}</span>
+        {:else}<span class="vh">{t('minst.no')}</span>{/if}
+      </span>
+      <span class="c-meta num" aria-hidden="true" translate="no">{m.catalog}{m.version ? ` ・ ${m.version}` : ''}</span>
+    </div>
+  {/each}
+</div>
+{#if rows.length > limit}
+  <div class="more">
+    <button type="button" class="plain" onclick={() => (limit += PAGE)}>
+      {t('mlist.more', { n: Math.min(PAGE, rows.length - limit) })}
+    </button>
+  </div>
+{/if}
+
+<style>
+  .grid {
+    --cols: minmax(150px, 1.1fr) minmax(0, 2fr) minmax(0, 0.9fr) 84px 44px 96px;
+    font-size: var(--fs-2);
+  }
+  .grid.skill {
+    --cols: minmax(150px, 1fr) minmax(0, 2.2fr) minmax(0, 1fr) 96px;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: var(--cols);
+    column-gap: 10px;
+    align-items: baseline;
+    padding: var(--row-pad) 8px;
+    border-bottom: 1px solid var(--hair);
+    cursor: default;
+  }
+  .row:not(.head) {
+    /* 画面外の行は描画を省く(数百行でも軽く) */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 32px;
+  }
+  .row:not(.head):hover {
+    background: var(--hover);
+  }
+  .row:focus-visible {
+    outline-offset: -2px;
+  }
+  .row.sel {
+    background: var(--sel);
+    box-shadow: inset 0 0 0 2px var(--sel-line);
+  }
+  .head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--label);
+    border-top: var(--bar) solid var(--rule);
+    border-bottom: var(--mid) solid var(--rule);
+    padding-top: 6px;
+    padding-bottom: 5px;
+    font-size: var(--fs-1);
+    font-weight: 800;
+    align-items: end;
+  }
+  .row > span {
+    min-width: 0;
+  }
+  .c-name {
+    font-weight: 800;
+    overflow-wrap: anywhere;
+  }
+  .dep {
+    font-weight: 700;
+    font-size: var(--fs-1);
+    margin-left: 6px;
+    border-bottom: 2px dashed currentColor;
+    color: var(--ink-2);
+  }
+  .c-desc,
+  .c-cat {
+    color: var(--ink-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .c-desc.empty {
+    color: var(--ink-3);
+  }
+  .c-ver {
+    color: var(--ink-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .c-date,
+  .c-inst {
+    text-align: right;
+    justify-self: end;
+  }
+  .st {
+    font-weight: 800;
+    white-space: nowrap;
+  }
+  .st.yes {
+    border-bottom: 2px solid currentColor;
+  }
+  .st.same {
+    font-weight: 700;
+    color: var(--ink-2);
+    border-bottom: 2px dotted currentColor;
+  }
+  .c-meta {
+    display: none;
+  }
+  .more {
+    padding: 10px 8px;
+  }
+  .plain {
+    border: 1.5px solid var(--rule);
+    background: var(--label);
+    padding: 5px 14px;
+    font-weight: 700;
+  }
+  .plain:hover {
+    background: var(--ink);
+    color: var(--label);
+  }
+
+  @media (max-width: 1279px) {
+    .grid {
+      --cols: minmax(150px, 1.1fr) minmax(0, 2fr) 84px 44px 96px;
+    }
+    .c-cat {
+      display: none;
+    }
+    .grid.skill {
+      --cols: minmax(150px, 1fr) minmax(0, 2.2fr) minmax(0, 1fr) 96px;
+    }
+    .grid.skill .c-cat {
+      display: block;
+    }
+  }
+  @media (max-width: 1023px) {
+    .head {
+      display: none !important;
+    }
+    .row {
+      grid-template-columns: 1fr auto;
+      grid-template-areas:
+        'name inst'
+        'desc desc'
+        'meta date';
+      row-gap: 3px;
+      padding: 10px 4px;
+    }
+    .c-name {
+      grid-area: name;
+      font-size: var(--fs-3);
+    }
+    .c-inst {
+      grid-area: inst;
+    }
+    .c-desc {
+      grid-area: desc;
+      white-space: normal;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      -webkit-box-orient: vertical;
+    }
+    .c-ver {
+      display: none;
+    }
+    .c-date {
+      grid-area: date;
+      font-size: var(--fs-1);
+      color: var(--ink-2);
+    }
+    .c-meta {
+      display: block;
+      grid-area: meta;
+      color: var(--ink-2);
+      font-size: var(--fs-1);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+</style>

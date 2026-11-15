@@ -19,6 +19,8 @@
 //! | `$CODEX_HOME` (Codex) | `CODEX_HOME` | `~/.codex` |
 //! | `$DSH_HOME` (DeepSeek Harness, Strata's agent) | `DSH_HOME` | `~/.dsh` |
 //! | `$STRATA_HOME` (the Strata app's data) | `STRATA_HOME` | `~/.strata` |
+//! | `%LOCALAPPDATA%` (Copilot's marketplace cache) | `LOCALAPPDATA` | `~/AppData/Local` |
+//! | `$COPILOT_CACHE_HOME` (Copilot's cache) | `COPILOT_CACHE_HOME` | `%LOCALAPPDATA%/copilot` |
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -41,6 +43,9 @@ pub const XDG_CONFIG_HOME_ENV: &str = "XDG_CONFIG_HOME";
 /// Environment variable of the XDG data root (OpenCode keeps `auth.json` there).
 pub const XDG_DATA_HOME_ENV: &str = "XDG_DATA_HOME";
 
+/// Environment variable of Copilot's platform cache folder.
+pub const COPILOT_CACHE_HOME_ENV: &str = "COPILOT_CACHE_HOME";
+
 /// Name of the state directory under the home root.
 pub const STATE_DIR_NAME: &str = ".acm";
 
@@ -60,6 +65,8 @@ pub struct Paths {
     data_home: PathBuf,
     codex_home: PathBuf,
     strata_home: PathBuf,
+    local_appdata: PathBuf,
+    copilot_cache: Option<PathBuf>,
 }
 
 /// An absolute path from a non-empty environment value.
@@ -100,6 +107,10 @@ impl Paths {
         if let Some(d) = env_dir(std::env::var_os(STRATA_HOME_ENV)) {
             paths.strata_home = d;
         }
+        if let Some(d) = env_dir(std::env::var_os("LOCALAPPDATA")) {
+            paths.local_appdata = d;
+        }
+        paths.copilot_cache = env_dir(std::env::var_os(COPILOT_CACHE_HOME_ENV));
         Ok(paths)
     }
 
@@ -129,6 +140,8 @@ impl Paths {
             data_home: home.join(".local").join("share"),
             codex_home: home.join(".codex"),
             strata_home: home.join(".strata"),
+            local_appdata: home.join("AppData").join("Local"),
+            copilot_cache: None,
             home,
         }
     }
@@ -169,6 +182,12 @@ impl Paths {
         self
     }
 
+    /// Replaces the `%LOCALAPPDATA%` root (tests).
+    pub fn with_local_appdata(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.local_appdata = dir.into();
+        self
+    }
+
     /// Home root (`~`, or `ACM_HOME`).
     pub fn home(&self) -> &Path {
         &self.home
@@ -197,6 +216,11 @@ impl Paths {
     /// `~/.acm/server.lock`: OS file lock held by the running instance.
     pub fn server_lock(&self) -> PathBuf {
         self.state_dir().join("server.lock")
+    }
+
+    /// `~/.acm/cache`: marketplace responses (one folder per source).
+    pub fn cache_dir(&self) -> PathBuf {
+        self.state_dir().join("cache")
     }
 
     /// `~/.acm/acm.log`: log file used by release builds.
@@ -250,6 +274,14 @@ impl Paths {
             .join("known_marketplaces.json")
     }
 
+    /// `~/.claude/plugins/plugin-catalog-cache.json`: Claude Code's catalog of
+    /// the official marketplace (versions, install counts).
+    pub fn claude_plugin_catalog(&self) -> PathBuf {
+        self.claude_dir()
+            .join("plugins")
+            .join("plugin-catalog-cache.json")
+    }
+
     /// `~/.claude/.credentials.json` (never read).
     pub fn claude_credentials(&self) -> PathBuf {
         self.claude_dir().join(".credentials.json")
@@ -290,6 +322,19 @@ impl Paths {
     /// `~/.copilot/config.json`: application state including auth (never read).
     pub fn copilot_config(&self) -> PathBuf {
         self.copilot_dir().join("config.json")
+    }
+
+    /// `$COPILOT_CACHE_HOME` (`%LOCALAPPDATA%/copilot`): Copilot's platform
+    /// cache, which holds the copies of registered marketplaces.
+    pub fn copilot_cache(&self) -> PathBuf {
+        self.copilot_cache
+            .clone()
+            .unwrap_or_else(|| self.local_appdata.join("copilot"))
+    }
+
+    /// `$COPILOT_CACHE_HOME/marketplaces`: one copy (git clone) per marketplace.
+    pub fn copilot_marketplaces(&self) -> PathBuf {
+        self.copilot_cache().join("marketplaces")
     }
 
     /// `%APPDATA%/Code/User/mcp.json`: VS Code's user MCP servers (read for Copilot).
