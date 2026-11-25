@@ -2,6 +2,8 @@
 //! digest, application, backups and restores, and the request guard in
 //! front of them.
 
+#[path = "../../core/tests/cli_stub/mod.rs"]
+mod cli_stub;
 mod common;
 #[path = "../../core/tests/fixture/mod.rs"]
 mod fixture;
@@ -411,4 +413,49 @@ async fn plans_are_capped() {
     let res = c.apply(&last).await;
     assert_eq!(res.status, 409, "{}", res.text());
     assert_eq!(json(&res)["error"], "stale");
+}
+
+/// A plugin switch over HTTP: the plan shows the command it runs; a run
+/// that does not reach the state answers with the reason and the backup.
+#[tokio::test]
+async fn plugin_switches_run_the_cli() {
+    let fx = fixture::build();
+    let stub = fx.home.join("stub-bin");
+    let paths = fx.paths.clone().with_cli_path(cli_stub::install(&stub));
+    let (_srv, c) = client(paths.clone()).await;
+    let plan = c.plan("plugin", "demo", false).await;
+    assert_eq!(plan["commands"][0]["program"], "claude");
+    assert_eq!(
+        plan["commands"][0]["args"],
+        j!([
+            "plugin",
+            "disable",
+            "demo@market",
+            "--scope",
+            "user",
+            "--json"
+        ])
+    );
+    assert_eq!(plan["files"][0]["predicted"], true);
+    let res = c.apply(&plan).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let s: Value = serde_json::from_slice(&read(&paths.claude_settings())).unwrap();
+    assert_eq!(s["enabledPlugins"]["demo@market"], false);
+
+    // A CLI that leaves the state as it was.
+    let settings = paths.copilot_settings();
+    std::fs::write(&settings, br#"{"enabledPlugins":{"cplug@cmarket":false}}"#).unwrap();
+    let install = fx.home.join(".copilot/installed-plugins/cmarket/noop-plug");
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::write(install.join("plugin.json"), br#"{"name":"noop-plug"}"#).unwrap();
+    let plan = c.plan("plugin", "noop-plug", false).await;
+    let res = c.apply(&plan).await;
+    assert_eq!(res.status, 502, "{}", res.text());
+    assert_eq!(json(&res)["error"], "cli_failed");
+    assert!(
+        json(&res)["message"]
+            .as_str()
+            .unwrap()
+            .contains("~/.acm/backups/")
+    );
 }

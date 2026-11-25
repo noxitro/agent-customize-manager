@@ -6,7 +6,7 @@ const via = (h: HarnessId): Reader['via'] => (h === 'claude' || h === 'copilot' 
 /** 切り替えられるか(実際の規則に近い合成。理由の文は開発用) */
 function switchOf(kind: Kind, h: HarnessId, scope: Scope): Pick<Reader, 'switchable' | 'reason'> {
   if (h === 'strata') return { switchable: false, reason: 'Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)' };
-  if (kind === 'plugin' && h !== 'codex') return { switchable: false, reason: 'プラグインの切り替えは次の版で使えます(公式の CLI に任せます)' };
+  if (kind === 'plugin' && h === 'opencode') return { switchable: false, reason: 'OpenCode のプラグインには無効の印がありません' };
   if (scope !== 'user' && kind !== 'mcp') return { switchable: false, reason: 'プロジェクト単位の資産は、まだ切り替えられません' };
   return { switchable: true };
 }

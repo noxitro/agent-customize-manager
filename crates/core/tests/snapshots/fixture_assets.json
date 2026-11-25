@@ -1409,7 +1409,7 @@
           "via": "direct",
           "enabled": false,
           "switchable": false,
-          "reason": "プラグインの切り替えは次の版で使えます(公式の CLI に任せます)"
+          "reason": "Copilot の CLI(copilot)が見つかりません"
         }
       ],
       "scope": "user",
@@ -1506,7 +1506,7 @@
           "via": "direct",
           "enabled": true,
           "switchable": false,
-          "reason": "プラグインの切り替えは次の版で使えます(公式の CLI に任せます)"
+          "reason": "Claude Code の CLI(claude)が見つかりません"
         }
       ],
       "scope": "user",
@@ -1530,7 +1530,7 @@
           "via": "direct",
           "enabled": null,
           "switchable": false,
-          "reason": "プラグインの切り替えは次の版で使えます(公式の CLI に任せます)"
+          "reason": "marketplace を通さずに入れたプラグインは、状態が config.json(acm は読まない)に記録されるため、切り替えた結果を確かめられません"
         }
       ],
       "scope": "user",
@@ -1554,7 +1554,7 @@
           "via": "direct",
           "enabled": null,
           "switchable": false,
-          "reason": "プラグインの切り替えは次の版で使えます(公式の CLI に任せます)"
+          "reason": "Claude Code の CLI(claude)が見つかりません"
         }
       ],
       "scope": "user",

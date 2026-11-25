@@ -722,9 +722,9 @@ fn write_status(code: &str) -> StatusCode {
         "not_found" | "plan_not_found" => StatusCode::NOT_FOUND,
         "stale" | "digest_mismatch" | "nothing_to_do" => StatusCode::CONFLICT,
         "denied" => StatusCode::FORBIDDEN,
-        "not_switchable" | "parse" | "link" | "unsupported" | "bad_request" => {
-            StatusCode::UNPROCESSABLE_ENTITY
-        }
+        "not_switchable" | "parse" | "link" | "unsupported" | "bad_request" | "cli_not_found"
+        | "cli_unsupported" => StatusCode::UNPROCESSABLE_ENTITY,
+        "cli_failed" | "cli_unexpected" | "cli_timeout" => StatusCode::BAD_GATEWAY,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }

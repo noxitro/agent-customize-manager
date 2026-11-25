@@ -1,8 +1,11 @@
 // 偽 HOME の acm.exe で、無効化の差分確認 → 適用 → バックアップから戻す、を画面で行う。
 // 実 HOME には触れない(ACM_HOME を一時フォルダーにする)。
+// プラグインの切り替えは、既定では代役の CLI(tests/cli_stub/stub.js)で行い、本物の CLI は起動しない
+// (acm.exe の PATH を代役と node のフォルダーだけにする)。本物の claude で確かめるときは
+// ACM_TEST_REAL_CLI=1 を付ける(偽 HOME に向けるが、ネットワークには出うる)。
 import { expect, test, type Page } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +13,9 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const exe = process.env.ACM_BIN ?? resolve(here, '../../target/debug/acm.exe');
 const SECRET = 'E2E-SECRET-VALUE';
+/** 本物の claude を使うのは、ACM_TEST_REAL_CLI=1 で選んだときだけ(既定は代役) */
+const REAL_CLI = process.env.ACM_TEST_REAL_CLI === '1';
+const STUB_JS = resolve(here, '../../crates/core/tests/cli_stub/stub.js');
 
 function write(path: string, text: string) {
   mkdirSync(dirname(path), { recursive: true });
@@ -37,10 +43,53 @@ function makeHome(): string {
   return home;
 }
 
+/** npm の cmd シムと同じ形(acm はこれを解釈して node.exe で直接起動する) */
+function npmShim(entry: string): string {
+  return [
+    '@ECHO off',
+    'GOTO start',
+    ':find_dp0',
+    'SET dp0=%~dp0',
+    'EXIT /b',
+    ':start',
+    'SETLOCAL',
+    'CALL :find_dp0',
+    '',
+    'IF EXIST "%dp0%\\node.exe" (',
+    '  SET "_prog=%dp0%\\node.exe"',
+    ') ELSE (',
+    '  SET "_prog=node"',
+    '  SET PATHEXT=%PATHEXT:;.JS;=;%',
+    ')',
+    '',
+    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${entry}" %*`,
+    '',
+  ].join('\r\n');
+}
+
+/**
+ * 代役の claude と copilot(tests/cli_stub/stub.js)を偽 HOME の中に置き、acm.exe の PATH を
+ * 「代役のフォルダー; node のフォルダー」だけにする。本物の CLI は見つからない。
+ */
+function stubPath(home: string): string {
+  const bin = join(home, 'stub-bin');
+  for (const name of ['claude', 'copilot']) {
+    write(join(bin, 'node_modules/stub', `${name}.js`), readFileSync(STUB_JS, 'utf8'));
+    write(join(bin, `${name}.cmd`), npmShim(`node_modules\\stub\\${name}.js`));
+  }
+  return [bin, dirname(process.execPath)].join(';');
+}
+
 /** acm.exe を偽 HOME で起動し、起動用の URL を受け取る */
 async function startAcm(home: string): Promise<{ proc: ChildProcess; url: string }> {
+  const env: NodeJS.ProcessEnv = { ...process.env, ACM_HOME: home };
+  if (!REAL_CLI) {
+    // 大文字小文字の違う Path が残らないように、PATH は 1 つにする
+    for (const k of Object.keys(env)) if (k.toUpperCase() === 'PATH') delete env[k];
+    env.PATH = stubPath(home);
+  }
   const proc = spawn(exe, ['--no-browser', '--idle-timeout-secs', '600'], {
-    env: { ...process.env, ACM_HOME: home },
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const url = await new Promise<string>((ok, ng) => {
@@ -146,6 +195,8 @@ test('MCP: 値を伏せた差分で台帳へ退避し、詳細から有効に戻
   await sw.focus();
   await page.keyboard.press('Enter');
   await expect(dialog.getByRole('heading', { name: '「e2e-srv」を有効にする' })).toBeVisible();
+  // 差分ができてから(確かめている間は「閉じる」だけ)
+  await expect(dialog.getByRole('button', { name: '適用', exact: true })).toBeVisible();
   await page.keyboard.press('Tab');
   await page.keyboard.press('Enter');
   await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
@@ -176,5 +227,67 @@ test('計画の後にファイルが変わったら、適用せずに作り直�
   await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
   expect(JSON.parse(readFileSync(settings, 'utf8'))).toEqual({ model: 'opus', skillOverrides: { 'e2e-skill': 'off' } });
   await dialog.getByRole('button', { name: '閉じる' }).click();
+  await stopAcm(page, acm!.proc);
+});
+
+/** 実物の CLI が PATH にあるか(無ければその e2e は飛ばす) */
+function onPath(name: string): boolean {
+  return (process.env.PATH ?? '')
+    .split(';')
+    .some((d) => d && ['.exe', '.cmd'].some((ext) => existsSync(join(d, name + ext))));
+}
+
+test(`プラグイン: ${REAL_CLI ? '本物の' : '代役の'} claude を偽 HOME に向けて実行し、バックアップから戻す`, async ({ page }) => {
+  test.skip(REAL_CLI && !onPath('claude'), 'claude が PATH にありません');
+  test.setTimeout(180_000);
+  // ディレクトリの marketplace から入れた user のプラグイン(偽 HOME の中だけ)
+  const c = join(home, '.claude');
+  const market = join(c, 'plugins/marketplaces/market');
+  const install = join(c, 'plugins/cache/market/demo/1.0.0');
+  write(join(install, '.claude-plugin/plugin.json'), '{"name":"demo","version":"1.0.0","description":"E2E のプラグイン"}');
+  write(
+    join(market, '.claude-plugin/marketplace.json'),
+    JSON.stringify({ name: 'market', owner: { name: 'x' }, plugins: [{ name: 'demo', source: './plugins/demo', description: 'E2E' }] }),
+  );
+  write(
+    join(c, 'plugins/installed_plugins.json'),
+    JSON.stringify({ version: 2, plugins: { 'demo@market': [{ scope: 'user', installPath: install, version: '1.0.0', installedAt: '2026-01-01T00:00:00.000Z', lastUpdated: '2026-01-01T00:00:00.000Z' }] } }),
+  );
+  write(
+    join(c, 'plugins/known_marketplaces.json'),
+    JSON.stringify({ market: { source: { source: 'directory', path: market }, installLocation: market, lastUpdated: '2026-01-01T00:00:00.000Z' } }),
+  );
+  const settings = join(c, 'settings.json');
+  write(settings, '{\n  "model": "sonnet",\n  "enabledPlugins": {\n    "demo@market": true\n  }\n}\n');
+
+  await page.goto(acm!.url);
+  await page.getByRole('tab', { name: /Plugins/ }).click();
+  const row = page.getByRole('row', { name: /demo/ });
+  await row.getByRole('switch').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('.cmds code')).toHaveText('claude plugin disable demo@market --scope user --json');
+  // 実際に起動するファイル(~ 表記)
+  const resolved = dialog.locator('.cmds .resolved .path');
+  if (REAL_CLI) await expect(resolved).toContainText('claude');
+  else await expect(resolved).toHaveText(/^~\/stub-bin\/node_modules\/stub\/claude\.js\(.+node\.exe で実行\)$/);
+  await expect(dialog.getByText('予想(CLI が書き換えます)')).toBeVisible();
+  await dialog.getByRole('button', { name: '実行', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible({ timeout: 120_000 });
+  await dialog.getByRole('button', { name: '閉じる' }).click();
+  expect(JSON.parse(readFileSync(settings, 'utf8')).enabledPlugins['demo@market']).toBe(false);
+  await expect(row.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+
+  // 戻す計画には、どの資産がどう戻るかが出る
+  await page.getByRole('button', { name: 'バックアップ' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'この時点に戻す' }).first().click();
+  const restore = page.getByRole('dialog');
+  await expect(restore.getByRole('heading', { name: 'バックアップから戻す' })).toBeVisible();
+  await expect(restore.locator('.effects .an')).toContainText('demo');
+  // CLI を使わずに設定ファイルを書き戻す、という注意
+  await expect(restore.getByText(/設定ファイルを直接書き戻します/)).toBeVisible();
+  await restore.getByRole('button', { name: '適用', exact: true }).click();
+  await expect(restore.getByRole('heading', { name: '適用しました' })).toBeVisible();
+  await restore.getByRole('button', { name: '閉じる' }).click();
+  expect(JSON.parse(readFileSync(settings, 'utf8')).enabledPlugins['demo@market']).toBe(true);
   await stopAcm(page, acm!.proc);
 });

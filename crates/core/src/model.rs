@@ -329,6 +329,28 @@ pub struct AssetsResponse {
     /// Problems that belong to no harness (acm's own ledger).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
+    /// Which official CLIs were found (plugin switches). Never serialised.
+    #[serde(skip)]
+    pub cli: CliFound,
+}
+
+/// The official CLIs as the scan found them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CliFound {
+    pub claude: CliState,
+    pub copilot: CliState,
+}
+
+/// Whether an official CLI can switch plugins.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CliState {
+    /// Not found on `PATH`.
+    #[default]
+    Missing,
+    Ready,
+    /// Found, but this environment variable sends it to another settings
+    /// folder than the one acm reads.
+    Moved(&'static str),
 }
 
 /// `GET /api/assets/{id}/content`

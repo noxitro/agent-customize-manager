@@ -1,7 +1,8 @@
 // 開発サーバーだけで使う書き込み API の代役(合成データ。実際のファイルには何も書かない)。
 // ?mode=planfail: 計画を作れない / ?mode=stale: 適用の直前にファイルが変わった /
-// ?mode=applyfail: 書いた後の確認で違った / ?mode=empty: バックアップなし
-import type { Asset, AssetsResponse, Backup, HarnessId, Plan, PlanFile, PlanRequest } from '../src/lib/types';
+// ?mode=applyfail: 書いた後の確認で違った / ?mode=clifail: CLI が狙った状態にしなかった /
+// ?mode=empty: バックアップなし
+import type { Asset, AssetsResponse, Backup, CliCommand, HarnessId, Plan, PlanFile, PlanRequest } from '../src/lib/types';
 
 const plans = new Map<string, { plan: Plan; req?: PlanRequest; restore?: string }>();
 const backups: Backup[] = [
@@ -25,8 +26,35 @@ const CONFIG: Record<HarnessId, string> = {
   strata: '~/.strata/data/state.json',
 };
 
+/** プラグインは公式の CLI で切り替える(Claude Code・Copilot) */
+function pluginKey(a: Asset): string {
+  return `${a.name}@${a.source.label || 'marketplace'}`;
+}
+
+function commandFor(a: Asset, h: HarnessId, on: boolean): CliCommand | null {
+  if (a.kind !== 'plugin' || (h !== 'claude' && h !== 'copilot')) return null;
+  const verb = on ? 'enable' : 'disable';
+  return h === 'claude'
+    ? {
+        harness: h,
+        program: 'claude',
+        args: ['plugin', verb, pluginKey(a), '--scope', 'user', '--json'],
+        resolved: '~/.local/bin/claude.exe',
+      }
+    : {
+        harness: h,
+        program: 'copilot',
+        args: ['plugin', verb, pluginKey(a)],
+        resolved: '~/AppData/Roaming/npm/node_modules/@github/copilot/npm-loader.js(C:/Program Files/nodejs/node.exe で実行)',
+      };
+}
+
 function fileFor(a: Asset, h: HarnessId, on: boolean): PlanFile[] {
   const q = JSON.stringify(a.name);
+  if (commandFor(a, h, on)) {
+    const path = h === 'claude' ? '~/.claude/settings.json' : '~/.copilot/settings.json';
+    return [{ path, action: 'edit', role: 'config', predicted: true, lines: [{ key: `enabledPlugins."${pluginKey(a)}"`, before: String(!on), after: String(on) }] }];
+  }
   if (a.stashed) {
     return [
       { path: a.path ?? CONFIG[h], action: 'edit', role: 'config', lines: [{ key: `mcpServers.${a.name}`, after: '{"command": "uvx", "args": ["••••", "••••"], "env": {"DB_PATH": "••••"}}' }] },
@@ -89,6 +117,8 @@ export function makePlan(data: AssetsResponse, req: PlanRequest, mode: string | 
   if (a.kind === 'mcp' && a.scope === 'user' && go.some((r) => r.harness === 'claude') && !req.enabled) {
     notes.push('Claude Code には、この MCP サーバーを全体で無効にする印がありません。設定から項目を外して ~/.acm/disabled/ledger.json に記録し、有効にするときに同じ場所へ戻します');
   }
+  const commands = go.map((r) => commandFor(a, r.harness, req.enabled)).filter((c): c is CliCommand => c !== null);
+  if (commands.length) notes.push(`${commands[0].harness === 'claude' ? 'Claude Code' : 'Copilot'} の公式の CLI で切り替えます。acm は設定ファイルを書かず、実行の後に結果を確かめます`);
   const plan = newPlan({
     kind: 'toggle',
     title: '',
@@ -98,6 +128,7 @@ export function makePlan(data: AssetsResponse, req: PlanRequest, mode: string | 
     skipped,
     files: go.flatMap((r) => fileFor(a, r.harness, req.enabled)),
     notes,
+    commands,
   });
   plans.set(plan.id, { plan, req });
   return { status: 200, body: plan };
@@ -109,7 +140,7 @@ export function restorePlanOf(id: string): { status: number; body: unknown } {
   const plan = newPlan({
     kind: 'restore',
     title: `バックアップから戻す: ${b.title}`,
-    effects: [],
+    effects: [{ harness: 'claude', before: false, after: true, asset: { id: 'skill:pdf', kind: 'skill', name: 'pdf' } }],
     skipped: [],
     files: b.files.map((path) => ({
       path,
@@ -132,6 +163,9 @@ export function applyPlanOf(data: AssetsResponse, id: string, digest: string, mo
   plans.delete(id);
   if (mode === 'stale') return { status: 409, body: { error: 'stale', message: '~/.claude.json が計画の後に変わりました。計画を作り直してください' } };
   if (mode === 'applyfail') return { status: 500, body: { error: 'verify_failed', message: '書いた後の確認で ~/.claude/settings.json が計画と違いました。元に戻しました' } };
+  if (mode === 'clifail' && held.plan.commands?.length) {
+    return { status: 502, body: { error: 'cli_failed', message: 'claude を実行しましたが(終了コード 1)、~/.claude/settings.json の enabledPlugins."frontend-design@claude-plugins-official" が求めた状態になっていません。acm は元に戻していません。書き換える前の設定は ~/.acm/backups/20261116-100000-dev1 にあります。CLI の出力: {"command":"disable","outcome":"failed","message":"Plugin is not installed at user scope"}(合成データ)' } };
+  }
   const { plan, req } = held;
   if (req) {
     const a = data.assets.find((x) => x.id === req.assetId);

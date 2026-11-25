@@ -154,6 +154,8 @@ struct Ctx<'a> {
     claude_denied_agents: HashSet<String>,
     /// Errors that belong to no harness (acm's ledger).
     global_errors: Vec<String>,
+    /// Settings files read from memory instead of the disk ([`scan_overlaid`]).
+    overlay: Overlay,
     /// Budget of folders for the nested skill search of one root.
     nested_limit: usize,
     nested_left: usize,
@@ -172,6 +174,19 @@ struct MergeInfo {
 /// Scans everything. Never fails: problems are reported per harness.
 pub fn scan(paths: &Paths) -> AssetsResponse {
     let mut ctx = Ctx::new(paths);
+    ctx.run();
+    ctx.finish()
+}
+
+/// Settings files as they would be: normalised path → new bytes (`None`:
+/// the file would be gone). Used to tell what a plan would switch.
+pub type Overlay = HashMap<String, Option<Vec<u8>>>;
+
+/// [`scan`], reading the settings files (and acm's ledger) of `overlay`
+/// from it instead of the disk. Folders are still listed from the disk.
+pub fn scan_overlaid(paths: &Paths, overlay: &Overlay) -> AssetsResponse {
+    let mut ctx = Ctx::new(paths);
+    ctx.overlay = overlay.clone();
     ctx.run();
     ctx.finish()
 }
@@ -215,6 +230,7 @@ impl<'a> Ctx<'a> {
             probe: mcp::FileProbe::new(),
             claude_denied_agents: HashSet::new(),
             global_errors: Vec::new(),
+            overlay: Overlay::new(),
             nested_limit: MAX_NESTED_DIRS,
             nested_left: MAX_NESTED_DIRS,
             nested_cut: false,
@@ -364,6 +380,15 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// A settings file: from the overlay when it holds that path, otherwise
+    /// through [`SafeFs`].
+    fn read_config(&self, path: &Path) -> Result<Vec<u8>, ReadError> {
+        if let Some(v) = self.overlay.get(&normalize(path)) {
+            return v.clone().ok_or(ReadError::NotFound);
+        }
+        self.fs.read_all(path, MAX_CONFIG_BYTES)
+    }
+
     /// Reads and parses a JSON (or JSONC) file. `None` when the file is missing
     /// (normal) or broken (an error is recorded for `h`).
     fn read_json<T: DeserializeOwned>(
@@ -372,7 +397,7 @@ impl<'a> Ctx<'a> {
         path: &Path,
         jsonc: bool,
     ) -> Option<T> {
-        let bytes = match self.fs.read_all(path, MAX_CONFIG_BYTES) {
+        let bytes = match self.read_config(path) {
             Ok(b) => b,
             Err(ReadError::NotFound) => return None,
             Err(e) => {
@@ -405,7 +430,7 @@ impl<'a> Ctx<'a> {
     /// missing (normal) or broken (an error is recorded for `h`). The parser's
     /// message is dropped: it quotes the offending line.
     fn read_toml(&mut self, h: HarnessId, path: &Path) -> Option<Value> {
-        let bytes = match self.fs.read_all(path, MAX_CONFIG_BYTES) {
+        let bytes = match self.read_config(path) {
             Ok(b) => b,
             Err(ReadError::NotFound) => return None,
             Err(e) => {
@@ -907,10 +932,26 @@ impl<'a> Ctx<'a> {
                 errors: std::mem::take(&mut self.errors[h.index()]),
             })
             .collect();
+        // The plugin switches go through the official CLIs (P4b).
+        let search = self.paths.cli_search();
+        let state = |name: &str| {
+            use crate::model::CliState;
+            if crate::cli::resolve_in(name, &search).is_err() {
+                CliState::Missing
+            } else if let Some(var) = self.paths.cli_moved(name) {
+                CliState::Moved(var)
+            } else {
+                CliState::Ready
+            }
+        };
         let mut resp = AssetsResponse {
             assets,
             harnesses,
             errors: std::mem::take(&mut self.global_errors),
+            cli: crate::model::CliFound {
+                claude: state("claude"),
+                copilot: state("copilot"),
+            },
         };
         crate::write::toggle::annotate(&mut resp);
         resp

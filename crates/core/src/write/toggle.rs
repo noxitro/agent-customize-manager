@@ -24,12 +24,15 @@ use serde_json::{Map, Value, json};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike};
 
 use super::engine::{
-    self, Change, Effect, Format, LinkKind, Plan, PlanKind, Role, Skipped, Snap, WriteError,
+    self, Change, CliCommand, Effect, Format, LinkKind, Plan, PlanKind, Role, Skipped, Snap,
+    WriteError,
 };
 use super::jsonc_edit::{EditError, Seg};
 use super::ledger::{self, Entry, Item as LedgerItem, Ledger};
 use super::value_ops::JsonWork;
-use crate::model::{Asset, AssetsResponse, HarnessId, Kind, McpForm, Origin, Reader, Scope, Via};
+use crate::model::{
+    Asset, AssetsResponse, CliFound, CliState, HarnessId, Kind, McpForm, Origin, Reader, Scope, Via,
+};
 use crate::paths::Paths;
 use crate::safefs::{SafeFs, normalize, real_path};
 use crate::scan::util::{Display, iso8601};
@@ -87,6 +90,10 @@ enum Method {
     OpencodeMcp,
     CodexMcp,
     CodexPlugin,
+    /// `claude plugin enable|disable <name@marketplace> --scope user`.
+    ClaudePlugin,
+    /// `copilot plugin enable|disable <name@marketplace>`.
+    CopilotPlugin,
     /// Cut the entry out of its file into the ledger.
     StashMember,
     /// Move the file (or remove the link) into `~/.acm/disabled/`.
@@ -115,7 +122,25 @@ fn seen_for(a: &Asset, h: HarnessId) -> Option<&PathBuf> {
     }
 }
 
-fn method(a: &Asset, r: &Reader) -> Result<Method, String> {
+/// `name@marketplace` made only of letters, digits and `._-` on both sides,
+/// starting with a letter or digit (never an option, a path or a shell
+/// word). The official CLIs get it as one argument.
+pub fn valid_plugin_key(key: &str) -> bool {
+    let part = |p: &str| {
+        !p.is_empty()
+            && p.len() <= 100
+            && p.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            && !p.contains("..")
+    };
+    match key.split_once('@') {
+        Some((name, market)) => part(name) && part(market),
+        None => false,
+    }
+}
+
+fn method(a: &Asset, r: &Reader, cli: CliFound) -> Result<Method, String> {
     if let Origin::Stashed { clash, .. } = &a.origin {
         if *clash {
             return Err("同じものが元の場所にもあるため、有効にできません".into());
@@ -138,6 +163,31 @@ fn method(a: &Asset, r: &Reader) -> Result<Method, String> {
                 Err("config.toml に記録が無いプラグインのため、切り替えられません".into())
             }
             (HarnessId::Opencode, _) => Err("OpenCode のプラグインには無効の印がありません".into()),
+            (HarnessId::Claude | HarnessId::Copilot, Origin::Plugin { key, .. }) => {
+                let claude = h == HarnessId::Claude;
+                if a.scope != Scope::User {
+                    return Err("プロジェクト単位のプラグインは、まだ切り替えられません".into());
+                }
+                if !claude && !key.contains('@') {
+                    return Err("marketplace を通さずに入れたプラグインは、状態が config.json(acm は読まない)に記録されるため、切り替えた結果を確かめられません".into());
+                }
+                if !valid_plugin_key(key) {
+                    return Err("プラグインの名前に使えない文字が含まれるため、CLI に渡しません".into());
+                }
+                let (state, label, program, dir) = if claude {
+                    (cli.claude, "Claude Code", "claude", "~/.claude")
+                } else {
+                    (cli.copilot, "Copilot", "copilot", "~/.copilot")
+                };
+                match state {
+                    CliState::Ready if claude => Ok(Method::ClaudePlugin),
+                    CliState::Ready => Ok(Method::CopilotPlugin),
+                    CliState::Missing => Err(format!("{label} の CLI({program})が見つかりません")),
+                    CliState::Moved(var) => Err(format!(
+                        "環境変数 {var} が設定されているため、CLI({program})が書く場所と acm が読む場所({dir})が食い違います。切り替えられません"
+                    )),
+                }
+            }
             _ => Err(PLUGIN_CLI.into()),
         },
         _ if a.scope != Scope::User && a.kind != Kind::Mcp => {
@@ -195,8 +245,10 @@ fn method(a: &Asset, r: &Reader) -> Result<Method, String> {
 
 /// Marks every reader with whether acm can switch it (no file access).
 pub fn annotate(resp: &mut AssetsResponse) {
+    let cli = resp.cli;
     for a in &mut resp.assets {
-        let methods: Vec<Result<Method, String>> = a.readers.iter().map(|r| method(a, r)).collect();
+        let methods: Vec<Result<Method, String>> =
+            a.readers.iter().map(|r| method(a, r, cli)).collect();
         for (r, m) in a.readers.iter_mut().zip(methods) {
             match m {
                 Ok(_) => {
@@ -235,6 +287,10 @@ struct Work {
     body: Body,
 }
 
+/// What [`Builder::finish`] hands over: the changes, the notes and the
+/// external commands.
+type Finished = (Vec<Change>, Vec<String>, Vec<CliCommand>);
+
 struct Builder<'a> {
     paths: &'a Paths,
     fs: SafeFs,
@@ -245,6 +301,8 @@ struct Builder<'a> {
     ledger: Option<(Snap, Ledger)>,
     ledger_dirty: bool,
     notes: Vec<String>,
+    /// External commands (plugin switches by the official CLIs).
+    commands: Vec<CliCommand>,
 }
 
 fn k(s: &str) -> Seg {
@@ -262,6 +320,7 @@ impl<'a> Builder<'a> {
             ledger: None,
             ledger_dirty: false,
             notes: Vec::new(),
+            commands: Vec::new(),
         }
     }
 
@@ -447,7 +506,7 @@ impl<'a> Builder<'a> {
         Ok(&mut self.ledger.as_mut().expect("loaded above").1)
     }
 
-    fn finish(self) -> Result<(Vec<Change>, Vec<String>), PlanError> {
+    fn finish(self) -> Result<Finished, PlanError> {
         let mut config = Vec::new();
         for w in self.works {
             let shown = self.display.path(&w.path);
@@ -528,7 +587,7 @@ impl<'a> Builder<'a> {
                 });
             }
         }
-        Ok((out, self.notes))
+        Ok((out, self.notes, self.commands))
     }
 }
 
@@ -1171,6 +1230,51 @@ fn plan_one(
                 Ok(())
             })?;
         }
+        Method::ClaudePlugin | Method::CopilotPlugin => {
+            let Origin::Plugin { key, .. } = &a.origin else {
+                return Err(PlanError::Refused("プラグインの記録が分かりません".into()));
+            };
+            if !valid_plugin_key(key) {
+                return Err(PlanError::Refused(
+                    "プラグインの名前に使えない文字が含まれるため、CLI に渡しません".into(),
+                ));
+            }
+            let claude = m == Method::ClaudePlugin;
+            let file = if claude {
+                paths.claude_settings()
+            } else {
+                paths.copilot_settings()
+            };
+            // What the CLI is expected to write (shown, and backed up).
+            let i = b.json(&file, true)?;
+            b.with_json(i, |w| {
+                w.ensure_object(&[k("enabledPlugins")])?;
+                w.set(&[k("enabledPlugins")], key, json!(on))
+            })?;
+            let verb = if on { "enable" } else { "disable" };
+            let mut args = vec!["plugin".to_string(), verb.to_string(), key.clone()];
+            if claude {
+                args.extend(["--scope", "user", "--json"].map(String::from));
+            }
+            let program = if claude { "claude" } else { "copilot" };
+            let spec = crate::cli::resolve_in(program, &paths.cli_search())
+                .map_err(|e| PlanError::Refused(e.to_string()))?;
+            b.commands.push(CliCommand {
+                harness: h,
+                program: program.into(),
+                args,
+                resolved: CliCommand::launch_shown(paths, &spec),
+                launch: CliCommand::launch_of(&spec),
+                asset_id: a.id.clone(),
+                enabled: on,
+                file,
+                key: vec!["enabledPlugins".into(), key.clone()],
+            });
+            b.notes.push(format!(
+                "{} の公式の CLI で切り替えます。acm は設定ファイルを書かず、実行の後に結果を確かめます",
+                h.name()
+            ));
+        }
         Method::StashMember => {
             if on {
                 return Err(PlanError::Nothing("すでに有効です".into()));
@@ -1406,13 +1510,14 @@ pub fn plan_toggle(paths: &Paths, scan: &AssetsResponse, req: &Request) -> Resul
         if r.enabled == Some(req.enabled) {
             continue;
         }
-        match method(a, r) {
+        match method(a, r, scan.cli) {
             Ok(m) => {
                 let after = plan_one(&mut b, a, r.harness, m, req.enabled)?;
                 effects.push(Effect {
                     harness: r.harness,
                     before: r.enabled,
                     after,
+                    asset: None,
                 });
             }
             Err(reason) => skipped.push(Skipped {
@@ -1431,9 +1536,12 @@ pub fn plan_toggle(paths: &Paths, scan: &AssetsResponse, req: &Request) -> Resul
             }),
         });
     }
-    let (changes, notes) = b.finish()?;
+    let (changes, notes, commands) = b.finish()?;
     if changes.is_empty() {
         return Err(PlanError::Nothing("書き換えるものがありません".into()));
+    }
+    if let Err(e) = crate::write::engine::check_mixed(&changes, &commands) {
+        return Err(PlanError::Refused(e.to_string()));
     }
     let who: Vec<&str> = effects.iter().map(|e| e.harness.name()).collect();
     let title = format!(
@@ -1455,7 +1563,8 @@ pub fn plan_toggle(paths: &Paths, scan: &AssetsResponse, req: &Request) -> Resul
         effects,
         skipped,
         notes,
-    ))
+    )
+    .with_commands(commands))
 }
 
 #[cfg(test)]

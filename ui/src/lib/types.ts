@@ -107,6 +107,18 @@ export interface PlanEffect {
   before: boolean | null;
   /** null は「承認待ちに戻る」など、状態が決まらないとき */
   after: boolean | null;
+  /** 複数の資産にかかる計画(バックアップから戻す)で、どの資産か */
+  asset?: { id: string; kind: Kind; name: string };
+}
+
+/** 計画が実行する外部コマンド(P4b: 公式の CLI によるプラグインの切り替え)。シェルを介さず、引数はこのまま渡す */
+export interface CliCommand {
+  harness: HarnessId;
+  /** 許可リストのコマンド名(claude / copilot) */
+  program: string;
+  args: string[];
+  /** 計画を作ったときに解決した、実際に起動するファイル(~ 表記) */
+  resolved: string;
 }
 
 export interface PlanSkipped {
@@ -136,6 +148,8 @@ export interface PlanFile {
   summary?: string;
   /** 例: acm が書いた後にも変わっている(戻すとその変更も消える) */
   warning?: string;
+  /** 後の状態は CLI が書く予想(acm は書かず、実行の後に確かめる) */
+  predicted?: boolean;
 }
 
 /** POST /api/plans と POST /api/backups/{id}/restore-plan の応答 */
@@ -154,6 +168,8 @@ export interface Plan {
   /** 適用したときに元のファイルを写す場所(~ 置き換え済み) */
   backupDir: string;
   notes: string[];
+  /** 実行する外部コマンド(あれば acm は設定ファイルを書かない) */
+  commands?: CliCommand[];
 }
 
 /** POST /api/plans/{id}/apply の成功時 */
@@ -185,6 +201,12 @@ export type WriteErrorCode =
   | 'bad_request'
   | 'io'
   | 'network'
+  | 'rollback_failed'
+  | 'cli_not_found'
+  | 'cli_unsupported'
+  | 'cli_failed'
+  | 'cli_unexpected'
+  | 'cli_timeout'
   | 'internal';
 
 export interface Backup {

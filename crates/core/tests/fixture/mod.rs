@@ -478,7 +478,8 @@ enabled = false
     junction::create(&gone, h(".claude/skills/broken-link")).unwrap();
     fs::remove_dir(&gone).unwrap();
 
-    let paths = Paths::from_home(&home);
+    // No external CLI is found unless a test puts one on this path.
+    let paths = Paths::from_home(&home).with_cli_path("");
     Fixture {
         _tmp: tmp,
         home,

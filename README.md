@@ -2,7 +2,7 @@
 
 複数のコーディングエージェント(Claude Code・GitHub Copilot・OpenCode・Codex・Strata)に入れた skills / MCP サーバー / agents / commands / plugins を、1 つのブラウザ画面で一覧・確認するための Windows 向けツールです。どのハーネスがどの資産を読んでいるかを 1 行で見られます。
 
-> いまは開発の初期段階です。5 つのハーネスの資産を一覧で読み取り、ハーネスごとに有効・無効を切り替えられます(書き込む前に差分を見せて確認を取り、バックアップを残します)。マーケットプレイスは閲覧だけできます(導入はできません)。更新と、Strata・Claude Code / Copilot のプラグインの切り替えは、これから追加します(計画は `docs/PLAN.md`)。
+> いまは開発の初期段階です。5 つのハーネスの資産を一覧で読み取り、ハーネスごとに有効・無効を切り替えられます(書き込む前に差分を見せて確認を取り、バックアップを残します。Claude Code と Copilot のプラグインは公式の CLI で切り替えます)。マーケットプレイスは閲覧だけできます(導入はできません)。更新と、Strata の切り替えは、これから追加します(計画は `docs/PLAN.md`)。
 
 ## 使い方
 
@@ -47,12 +47,17 @@
 - 有効に戻すと、無効にしたときの印を取り除くので、多くの場合はファイルが元のバイト列に戻ります。戻らない例外(元からあった `name-only` や `ask` の規則が消える、コメントの無い `enabled = true` の行が消える、など)は `docs/PLAN.md` の「P4a で確かめた無効の印」にすべて書いています。確認の画面にも注意を出します。
 - ハーネスが読めない設定ファイル(先頭に BOM がある JSON など)は、切り替えません。
 - 無効の印が無いもの(上の「台帳へ移す」「退避する」)は `~/.acm/disabled/` へ移し、`~/.acm/disabled/ledger.json` に元の場所を記録します。一覧では「無効(acm が退避)」と出て、スイッチで元の場所へ戻せます。リンクは、リンクだけを外して種類とリンク先を記録します(リンク先には触れません)。台帳には MCP の設定の値も入るので、ほかの人に渡さないでください。
-- Claude Code と Copilot のプラグインは、公式の CLI に任せる予定です(次の版)。
+- Claude Code と Copilot のプラグインは、acm が設定ファイルを書かず、公式の CLI(`claude plugin disable|enable <名前@marketplace> --scope user` と `copilot plugin disable|enable <名前@marketplace>`)を実行して切り替えます。確認の画面に、実行するコマンドと予想される設定の変化を出します。
+  - CLI は許可したものだけを、シェルを介さずに起動します。90 秒で止め、出力は一定量までしか取り込みません。確認の画面には、実際に起動するファイルの場所も出します(`PATH` の先頭に別のものがあったときに気づけるように)。
+  - Copilot の CLI は、プラグインの切り替えでも外部(GitHub)へ通信します(実測)。
+  - 環境変数 `CLAUDE_CONFIG_DIR` や `COPILOT_HOME` が設定されていると、CLI が書く場所と acm が読む場所が食い違うため、そのハーネスのプラグインは切り替えられません。
+  - 実行の後に設定を読み直し、狙った状態になったか、ほかの設定が変わっていないかを確かめます。うまくいかなかったときは CLI の出力の要約とバックアップの場所を出し、acm は元に戻しません(CLI が acm の読まない状態も変えうるため)。戻すときは「バックアップ」から選んでください。戻すときは CLI を使わず設定ファイルを直接書き戻すため、CLI が自分で持っている記録と食い違うことがあります(確認の画面にも出します)。
+  - CLI が見つからないとき、project・local の範囲のプラグイン、Copilot で marketplace を通さずに入れたプラグイン(状態が acm の読まない `config.json` にあるため)は、切り替えられません。
 
 ### バックアップと元に戻す
 
 - 適用するたびに、書き換える前のファイルを `~/.acm/backups/<日時>-<id>/` に写します(`manifest.json` に、何をどこから写したかを記録します)。
-- 画面右上の「バックアップ」で一覧を開き、「この時点に戻す」を押すと、いまの状態との差分を確認してから戻します。戻す操作もバックアップを残すので、戻したことも取り消せます。acm が書いた後にほかのプログラムが変えたファイルには、「その後の変更も消えます」と注意が出ます。
+- 画面右上の「バックアップ」で一覧を開き、「この時点に戻す」を押すと、いまの状態との差分と、どの資産がどのハーネスで有効・無効に戻るかを確認してから戻します。戻す操作もバックアップを残すので、戻したことも取り消せます。acm が書いた後にほかのプログラムが変えたファイルには、「その後の変更も消えます」と注意が出ます。
 - バックアップは自動では消しません。要らなくなったら `~/.acm/backups/` の中のフォルダーを消してください。
 
 ### 探索(マーケットプレイスの閲覧)
@@ -93,10 +98,13 @@
 | UI のビルド(exe に内蔵される) | `npm --prefix ui run build` |
 | Rust の検査 | `cargo fmt --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo test --workspace` |
 | デバッグ起動(ブラウザを開かず URL を表示) | `cargo run -p acm-app --bin acm -- --no-browser` |
-| 画面の e2e(偽 HOME の acm.exe を、インストール済みの Chrome で操作) | `npm --prefix ui run build` → `cargo build -p acm-app` → `npm --prefix e2e ci` → `npm --prefix e2e test` |
+| 画面の e2e(偽 HOME の acm.exe を、インストール済みの Chrome で操作。プラグインの切り替えは代役の CLI で試す) | `npm --prefix ui run build` → `cargo build -p acm-app` → `npm --prefix e2e ci` → `npm --prefix e2e test` |
+| 本物の `claude`・`copilot` を偽 HOME に向けたテスト(選んだときだけ) | 環境変数 `ACM_TEST_REAL_CLI=1` を付けて `cargo test -p acm-core --test cli_real` / `npm --prefix e2e test` |
+
+- 既定の `cargo test` と e2e は、本物の CLI を 1 つも起動しません(代役の `crates/core/tests/cli_stub/` を使います)。本物の CLI のテストは、`ACM_TEST_REAL_CLI=1` で選んだときだけ走ります。ファイルは偽 HOME の中で閉じ、偽 HOME はテストの最後に消しますが、通信は閉じません。Copilot の CLI は、プラグインの切り替えでも外部へ通信します(実測)。
 
 - 開発サーバーでは `?mode=empty` と `?mode=error` で空と失敗の表示、`?mode=partial` で探索の一部の掲載元だけが失敗した表示、`?theme=dark` / `?theme=light` で配色を確かめられます。開発サーバーの探索は合成データで、実際には通信しません。
-- 切り替えの確認の画面は、開発サーバーでは合成データで動きます(ファイルには書きません)。`?mode=planfail` で計画を作れない場合、`?mode=stale` で確認の後にファイルが変わった場合、`?mode=applyfail` で書いた後の確認に失敗した場合を確かめられます。`?mode=empty` ではバックアップの一覧も空になります。
+- 切り替えの確認の画面は、開発サーバーでは合成データで動きます(ファイルには書きません)。`?mode=planfail` で計画を作れない場合、`?mode=stale` で確認の後にファイルが変わった場合、`?mode=applyfail` で書いた後の確認に失敗した場合、`?mode=clifail` でプラグインの CLI が狙った状態にしなかった場合を確かめられます。`?mode=empty` ではバックアップの一覧も空になります。
 - 設定や状態の置き場所は `~/.acm/` です。環境変数 `ACM_HOME` でホームの場所を差し替えられます(テストで使います)。`ACM_HOME` を指定したときは、VS Code の設定(`%APPDATA%`)と Strata の置き場所(`$DSH_HOME`)も `ACM_HOME` の下(`AppData/Roaming`・`.dsh`)を見ます。
 - 走査の結果を手元で確かめるには `cargo run --release -p acm-core --example scan_summary` を実行します(件数・所要時間・各資産の 1 行要約を表示します。MCP は伏せ字の要約だけ)。
 - 探索の取得を手元で確かめるには `cargo run --release -p acm-core --example market_summary` を実行します(掲載元ごとの状態・件数・取得日時を表示します。`-- --refresh` で 24 時間以内でも取り直し、`--installed` で導入済みと判定したものを並べます)。上の表の接続先に通信し、`~/.acm/cache/` に書きます。

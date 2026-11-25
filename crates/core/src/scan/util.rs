@@ -26,6 +26,44 @@ pub fn slash_form(p: &Path) -> String {
     }
 }
 
+/// Hides the folder name after `Users` in every path of `text`
+/// (`C:\Users\<name>\...`, `C:\\Users\\<name>` in JSON, `/c/Users/<name>`):
+/// a user name can appear outside the home that is shown as `~`.
+pub fn mask_user_dirs(text: &str) -> String {
+    const MASK: &str = "<user>";
+    let is_sep = |c: char| c == '\\' || c == '/';
+    // A user name may contain spaces: only a separator, a quote or the end
+    // of the line ends it (hiding too much is the safe side).
+    let ends_segment = |c: char| is_sep(c) || c.is_control() || "\"'`,;|<>*?".contains(c);
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let at_users = lower[i..].starts_with("users")
+            && text[..i].chars().next_back().is_some_and(is_sep)
+            && text[i + 5..].chars().next().is_some_and(is_sep);
+        if !at_users {
+            let c = text[i..].chars().next().expect("in bounds");
+            out.push(c);
+            i += c.len_utf8();
+            continue;
+        }
+        out.push_str(&text[i..i + 5]);
+        i += 5;
+        while let Some(c) = text[i..].chars().next().filter(|c| is_sep(*c)) {
+            out.push(c);
+            i += 1;
+        }
+        let rest = &text[i..];
+        let end = rest.find(ends_segment).unwrap_or(rest.len());
+        if end > 0 {
+            out.push_str(MASK);
+            i += end;
+        }
+    }
+    out
+}
+
 /// Display paths: home replaced by `~`, forward slashes.
 #[derive(Debug, Clone)]
 pub struct Display {
@@ -129,6 +167,26 @@ mod tests {
             slash_form(&PathBuf::from(r"\\?\UNC\srv\share\x")),
             "//srv/share/x"
         );
+    }
+
+    #[test]
+    fn user_folder_names_are_masked() {
+        for (text, want) in [
+            (r"at C:\Users\someone\x.js:1", r"at C:\Users\<user>\x.js:1"),
+            (
+                r#"{"p":"D:\\Users\\Some One\\a"}"#,
+                r#"{"p":"D:\\Users\\<user>\\a"}"#,
+            ),
+            (
+                "/c/users/名前/bin and C:/Users/x",
+                "/c/users/<user>/bin and C:/Users/<user>",
+            ),
+            (r"E:\dev\users-guide\x", r"E:\dev\users-guide\x"),
+            ("no users here", "no users here"),
+            (r"C:\Users\", r"C:\Users\"),
+        ] {
+            assert_eq!(mask_user_dirs(text), want, "{text}");
+        }
     }
 
     #[test]

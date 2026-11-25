@@ -6,8 +6,54 @@ use crate::model::{Asset, HarnessId, Kind, McpForm, Origin, Reader, Scope, Sourc
 use crate::write::ledger::{self, Item};
 
 impl Ctx<'_> {
+    /// [`super::scan_overlaid`]: a file that the overlay removes (a restore
+    /// that moves an item aside again) is no longer read from its place.
+    /// Before the ledger is read, so the moved item is not taken for one
+    /// that is back in its place.
+    fn drop_overlaid_files(&mut self) {
+        if self.overlay.is_empty() {
+            return;
+        }
+        let gone = |p: &std::path::Path| {
+            matches!(self.overlay.get(&crate::safefs::normalize(p)), Some(None))
+        };
+        let mut assets = std::mem::take(&mut self.assets);
+        assets.retain_mut(|a| {
+            let Origin::Files { seen, .. } = &a.origin else {
+                return true;
+            };
+            let kept: Vec<HarnessId> = a
+                .readers
+                .iter()
+                .map(|r| r.harness)
+                .filter(|h| {
+                    let mine: Vec<_> = seen.iter().filter(|(sh, _)| sh == h).collect();
+                    mine.is_empty() || mine.iter().any(|(_, p)| !gone(p))
+                })
+                .collect();
+            a.readers.retain(|r| kept.contains(&r.harness));
+            !a.readers.is_empty()
+        });
+        self.assets = assets;
+    }
+
     pub(super) fn scan_ledger(&mut self) {
-        let (_, book) = match ledger::load(self.paths, &self.fs) {
+        self.drop_overlaid_files();
+        let overlaid = self
+            .overlay
+            .get(&crate::safefs::normalize(&self.paths.ledger_file()))
+            .cloned();
+        let loaded = match overlaid {
+            Some(Some(bytes)) => serde_json::from_slice::<ledger::Ledger>(&bytes)
+                .map(|l| (crate::write::engine::Snap::File(bytes), l))
+                .map_err(|_| "~/.acm/disabled/ledger.json の形式が正しくありません".to_string()),
+            Some(None) => Ok((
+                crate::write::engine::Snap::Absent,
+                ledger::Ledger::default(),
+            )),
+            None => ledger::load(self.paths, &self.fs),
+        };
+        let (_, book) = match loaded {
             Ok(l) => l,
             Err(msg) => {
                 self.global_errors.push(msg);

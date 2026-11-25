@@ -12,7 +12,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::engine::{Change, Effect, Format, Plan, PlanKind, Role, Skipped, Snap};
+use super::engine::{Change, CliCommand, Effect, Format, Plan, PlanKind, Role, Skipped, Snap};
 use crate::paths::Paths;
 use crate::scan::mcp::{command_file_name, mask_url};
 use crate::scan::util::Display;
@@ -48,6 +48,10 @@ pub struct FileView {
     pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// The new state is what an external CLI is expected to write (acm
+    /// writes nothing; the file is backed up and checked afterwards).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub predicted: bool,
 }
 
 /// `POST /api/plans` and `POST /api/backups/{id}/restore-plan`.
@@ -69,6 +73,9 @@ pub struct PlanView {
     /// Where the old states go when it is applied (`~` form).
     pub backup_dir: String,
     pub notes: Vec<String>,
+    /// External commands the plan runs, as they will be started.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<CliCommand>,
 }
 
 /// How a string at a key path may be shown.
@@ -401,6 +408,7 @@ fn file_view(c: &Change, home: &Display) -> FileView {
         truncated,
         summary: summary.filter(|s| !s.is_empty()),
         warning: c.warning.clone(),
+        predicted: false,
     }
 }
 
@@ -417,9 +425,18 @@ pub fn view(paths: &Paths, plan: &Plan) -> PlanView {
         created_at: plan.created_at.clone(),
         effects: plan.effects.clone(),
         skipped: plan.skipped.clone(),
-        files: plan.changes.iter().map(|c| file_view(c, &home)).collect(),
+        files: plan
+            .changes
+            .iter()
+            .map(|c| {
+                let mut f = file_view(c, &home);
+                f.predicted = !plan.commands.is_empty() && c.role == Role::Config;
+                f
+            })
+            .collect(),
         backup_dir: home.path(&paths.backups_dir().join(&plan.backup_id)),
         notes: plan.notes.clone(),
+        commands: plan.commands.clone(),
     }
 }
 

@@ -118,7 +118,7 @@
     {#if phase === 'loading'}
       <p class="msg">{t('cf.loading')}</p>
     {:else if phase === 'applying'}
-      <p class="msg">{t('cf.applying')}</p>
+      <p class="msg">{plan?.commands?.length ? t('cf.runningCli') : t('cf.applying')}</p>
     {:else if phase === 'done' && result}
       <p class="msg ok">{t('cf.doneBackup', { dir: result.backupDir })}</p>
     {/if}
@@ -139,8 +139,9 @@
         <dt>{t('cf.effects')}</dt>
         <dd>
           <ul class="effects">
-            {#each plan.effects as e (e.harness)}
-              <li>
+            {#each plan.effects as e, i (i)}
+              <li class:named={e.asset}>
+                {#if e.asset}<span class="an" translate="no">{e.asset.name}<small>{t(`kind.${e.asset.kind}`)}</small></span>{/if}
                 <span class="hn">{HARNESS_NAME[e.harness]}</span>
                 <span class="st" class:dashed={e.before === false} class:dotted={e.before == null}>{stateText(e.before, false)}</span>
                 <span class="arrow"><span class="vh">→</span>
@@ -162,6 +163,21 @@
         </dd>
       {/if}
 
+      {#if plan.commands?.length}
+        <dt>{t('cf.commands')}</dt>
+        <dd>
+          <ol class="cmds">
+            {#each plan.commands as c, i (i)}
+              <li>
+                <code translate="no"><span class="prog">{c.program}</span> {c.args.join(' ')}</code>
+                <p class="resolved">{t('cf.resolved')}<span class="path" translate="no">{c.resolved}</span></p>
+              </li>
+            {/each}
+          </ol>
+          <p class="note">{t('cf.commandsNote')}</p>
+        </dd>
+      {/if}
+
       <dt>{t('cf.files')}</dt>
       <dd>
         <ol class="files">
@@ -169,7 +185,7 @@
             <li class="file">
               <p class="fhead">
                 <span class="path" translate="no">{f.path}</span>
-                <span class="act">{t(`cf.role.${f.role}`)} ・ {t(`cf.act.${f.action}`)}</span>
+                <span class="act">{t(`cf.role.${f.role}`)} ・ {f.predicted ? t('cf.predicted') : t(`cf.act.${f.action}`)}</span>
               </p>
               {#if f.warning}<p class="warn"><Icon name="alert" size={13} />{f.warning}</p>{/if}
               {#if f.summary}<p class="note">{f.summary}</p>{/if}
@@ -211,7 +227,7 @@
   <footer class="actions">
     {#if phase === 'ready' || phase === 'applying'}
       <button type="button" class="primary" bind:this={actionEl} onclick={apply} aria-disabled={phase === 'applying'} aria-busy={phase === 'applying'}>
-        {phase === 'applying' ? t('cf.applying') : t('cf.apply')}
+        {phase === 'applying' ? (plan?.commands?.length ? t('cf.runningCli') : t('cf.applying')) : plan?.commands?.length ? t('cf.applyCli') : t('cf.apply')}
       </button>
       <button type="button" class="plain" onclick={onclose} aria-disabled={phase === 'applying'} disabled={phase === 'applying'}>{t('cf.cancel')}</button>
     {:else if retryable}
@@ -300,6 +316,48 @@
   .kv > dd {
     padding-left: 12px;
     min-width: 0;
+  }
+  .effects li.named {
+    grid-template-columns: minmax(120px, auto) minmax(96px, auto) auto 20px auto;
+  }
+  .an {
+    font-weight: 800;
+    overflow-wrap: anywhere;
+  }
+  .an small {
+    margin-left: 6px;
+    font-weight: 400;
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+  }
+  .cmds {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .cmds code {
+    display: block;
+    font: var(--fs-1) / 1.6 var(--mono);
+    background: var(--pre);
+    border: 1px solid var(--hair);
+    padding: 4px 8px;
+    overflow-wrap: anywhere;
+  }
+  .cmds li + li {
+    margin-top: 4px;
+  }
+  .resolved {
+    margin: 2px 0 0;
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+  .resolved .path {
+    margin-left: 6px;
+    color: var(--ink);
+  }
+  .prog {
+    font-weight: 700;
   }
   .effects li {
     display: grid;

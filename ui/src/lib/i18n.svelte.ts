@@ -289,6 +289,12 @@ const ja = {
   'bk.kind.restore': '戻す操作',
   'bk.kind.toggle': '切り替え',
   'bk.note': '戻す前に、いまの状態を確かめて差分を出します。',
+  'cf.commands': '実行するコマンド',
+  'cf.commandsNote': 'acm は設定ファイルを書かず、公式の CLI をシェルを介さずに実行します。実行の後に、狙った状態になったかを確かめます。うまくいかなかったときも acm は元に戻さず、バックアップの場所を示します。',
+  'cf.predicted': '予想(CLI が書き換えます)',
+  'cf.resolved': '実行するファイル',
+  'cf.runningCli': 'CLI を実行しています…',
+  'cf.applyCli': '実行',
 } as const;
 
 export type Key = keyof typeof ja;
@@ -582,6 +588,12 @@ const en: Record<Key, string> = {
   'bk.kind.restore': 'Restore',
   'bk.kind.toggle': 'Switch',
   'bk.note': 'Restoring shows the differences from the current files first.',
+  'cf.commands': 'Commands to run',
+  'cf.commandsNote': 'acm does not write the settings itself: it runs the official CLI directly (no shell), then checks the result. If it does not work out, acm does not undo anything and shows where the backup is.',
+  'cf.predicted': 'Expected (the CLI writes it)',
+  'cf.resolved': 'File run',
+  'cf.runningCli': 'Running the CLI…',
+  'cf.applyCli': 'Run',
 };
 
 const dict: Record<Lang, Record<Key, string>> = { ja, en };

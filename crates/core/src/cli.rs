@@ -11,8 +11,15 @@
 //!   a shim that points at a native `.exe` resolves to that exe;
 //! * anything else is reported as [`ResolveError::Unsupported`].
 //!
-//! Nothing here executes a process. Relative `PATH` entries are ignored so that the
-//! current directory can never inject a binary.
+//! Resolution never executes a process. Relative `PATH` entries are ignored so
+//! that the current directory can never inject a binary.
+//!
+//! [`run`] (P4b) starts a resolved command directly with its arguments as
+//! separate strings (no shell, so nothing in them is interpreted), with no
+//! window, a time limit (the process and everything it started are ended
+//! through a job object: it is started suspended, put in the job, then
+//! resumed) and a cap on the output it keeps. Its environment is acm's, or
+//! an emptied one ([`ChildEnv`], used for a fake home).
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -339,6 +346,370 @@ pub fn parse_ps1_shim(text: &str) -> Result<ShimTarget, &'static str> {
         });
     }
     single_target(targets)
+}
+
+// ---- running -------------------------------------------------------------------
+
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// Limits of one run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunLimits {
+    pub timeout: Duration,
+    /// Bytes kept per stream (the rest is read and dropped).
+    pub max_output: usize,
+}
+
+impl Default for RunLimits {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(90),
+            max_output: 64 * 1024,
+        }
+    }
+}
+
+/// What a finished run printed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOutput {
+    /// Exit code (`None` when the process ended without one).
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    /// Some output was dropped at [`RunLimits::max_output`].
+    pub truncated: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RunError {
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+    #[error("{0} を起動できませんでした")]
+    Spawn(String),
+    #[error("{0} を止める仕組み(ジョブオブジェクト)に入れられなかったため、実行しませんでした")]
+    Job(String),
+    #[error("{0} が {1} 秒以内に終わらなかったため、止めました")]
+    Timeout(String, u64),
+}
+
+impl RunError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            RunError::Resolve(ResolveError::NotFound(_)) => "cli_not_found",
+            RunError::Resolve(_) => "cli_unsupported",
+            RunError::Spawn(_) | RunError::Job(_) => "cli_failed",
+            RunError::Timeout(..) => "cli_timeout",
+        }
+    }
+}
+
+/// Variables a started command keeps from acm's environment when the rest
+/// is cleared ([`ChildEnv::clear`]): what Windows programs and node need to
+/// start, nothing about accounts or sessions.
+pub const KEPT_VARS: &[&str] = &[
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ComSpec",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "OS",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "CommonProgramW6432",
+];
+
+/// The environment of a started command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChildEnv {
+    /// Start from an empty environment: only [`KEPT_VARS`], `PATH` (the
+    /// search path of the run) and `vars` are passed.
+    pub clear: bool,
+    /// Set on top (they win over inherited values).
+    pub vars: Vec<(String, OsString)>,
+}
+
+#[cfg(windows)]
+mod job {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
+    };
+    use windows_sys::Win32::System::Threading::ResumeThread;
+    use windows_sys::Win32::System::Threading::{OpenThread, THREAD_SUSPEND_RESUME};
+
+    /// `CREATE_SUSPENDED`: the command is started stopped, put in the job,
+    /// then let go ([`Job::assign_and_resume`]), so nothing it starts can
+    /// escape the job.
+    pub const START_FLAGS: u32 = 0x0000_0004;
+
+    /// Resumes the threads of a process started suspended (only its first
+    /// thread exists then). The standard library keeps that thread's handle
+    /// to itself, so the thread is found by the process id.
+    fn resume(pid: u32) -> bool {
+        // SAFETY: a snapshot of all threads; closed below.
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snap == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        // SAFETY: plain-old-data; the size field is set as the API requires.
+        let mut te: THREADENTRY32 = unsafe { std::mem::zeroed() };
+        te.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut resumed = 0;
+        let mut failed = false;
+        // SAFETY: `snap` is valid and `te` is sized.
+        let mut more = unsafe { Thread32First(snap, &mut te) } != 0;
+        while more {
+            if te.th32OwnerProcessID == pid {
+                // SAFETY: the thread id comes from the snapshot.
+                let t = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, te.th32ThreadID) };
+                if t.is_null() {
+                    failed = true;
+                } else {
+                    // SAFETY: `t` is a valid thread handle, closed right after.
+                    unsafe {
+                        if ResumeThread(t) == u32::MAX {
+                            failed = true;
+                        } else {
+                            resumed += 1;
+                        }
+                        CloseHandle(t);
+                    }
+                }
+            }
+            // SAFETY: as above.
+            more = unsafe { Thread32Next(snap, &mut te) } != 0;
+        }
+        // SAFETY: the snapshot handle is owned here.
+        unsafe {
+            CloseHandle(snap);
+        }
+        resumed > 0 && !failed
+    }
+
+    /// A job object: everything the command starts is ended with it.
+    pub struct Job(HANDLE);
+
+    impl Job {
+        pub fn new() -> Option<Self> {
+            // SAFETY: null attributes and name are allowed.
+            let h = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if h.is_null() {
+                return None;
+            }
+            let job = Job(h);
+            // SAFETY: plain-old-data, zero is a valid bit pattern.
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: valid handle; the pointer and size describe `info`.
+            let ok = unsafe {
+                SetInformationJobObject(
+                    h,
+                    JobObjectExtendedLimitInformation,
+                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            (ok != 0).then_some(job)
+        }
+
+        /// Puts the (suspended) child in the job, then resumes it. `false`:
+        /// it was not put in the job, or could not be resumed (it is still
+        /// stopped either way).
+        pub fn assign_and_resume(&self, child: &Child) -> bool {
+            // SAFETY: both handles are valid for the duration of the call.
+            let ok = unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) };
+            ok != 0 && resume(child.id())
+        }
+
+        pub fn terminate(&self) {
+            // SAFETY: valid job handle.
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle is owned by this value.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod job {
+    use std::process::Child;
+    pub const START_FLAGS: u32 = 0;
+    pub struct Job;
+    impl Job {
+        pub fn new() -> Option<Self> {
+            Some(Job)
+        }
+        pub fn assign_and_resume(&self, _child: &Child) -> bool {
+            true
+        }
+        pub fn terminate(&self) {}
+    }
+}
+
+/// Reads a stream to its end, keeping at most `max` bytes.
+fn drain<R: Read + Send + 'static>(
+    stream: Option<R>,
+    max: usize,
+) -> mpsc::Receiver<(Vec<u8>, bool)> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut cut = false;
+        if let Some(mut s) = stream {
+            let mut buf = [0u8; 8192];
+            loop {
+                match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let room = max.saturating_sub(kept.len());
+                        kept.extend_from_slice(&buf[..n.min(room)]);
+                        cut |= n > room;
+                    }
+                }
+            }
+        }
+        let _ = tx.send((kept, cut));
+    });
+    rx
+}
+
+fn kill(child: &mut Child, job: Option<&job::Job>) {
+    if let Some(j) = job {
+        j.terminate();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Runs an allow-listed command directly: `name` is resolved with `search`,
+/// then started by [`run_spec`].
+pub fn run(
+    name: &str,
+    args: &[String],
+    search: &SearchEnv,
+    env: &ChildEnv,
+    limits: RunLimits,
+) -> Result<RunOutput, RunError> {
+    let spec = resolve_in(name, search)?;
+    run_spec(name, &spec, args, search, env, limits)
+}
+
+/// Starts a resolved command: each of `args` is one argument (no shell),
+/// the environment is `env` (with `PATH` set to the search path when it is
+/// cleared). It is started suspended, put in a job object and only then
+/// resumed; a command that cannot be put in the job is not run. See the
+/// module docs for the limits.
+pub fn run_spec(
+    name: &str,
+    spec: &LaunchSpec,
+    args: &[String],
+    search: &SearchEnv,
+    env: &ChildEnv,
+    limits: RunLimits,
+) -> Result<RunOutput, RunError> {
+    let mut cmd = Command::new(&spec.program);
+    cmd.args(&spec.args)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if env.clear {
+        cmd.env_clear();
+        for k in KEPT_VARS {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
+        }
+        cmd.env("PATH", &search.path);
+    }
+    for (k, v) in &env.vars {
+        cmd.env(k, v);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW | job::START_FLAGS);
+    }
+    let job = job::Job::new().ok_or_else(|| RunError::Job(name.to_string()))?;
+    let mut child = cmd.spawn().map_err(|_| RunError::Spawn(name.to_string()))?;
+    if !job.assign_and_resume(&child) {
+        // Still suspended: nothing of it has run.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(RunError::Job(name.to_string()));
+    }
+    let job = Some(job);
+    let out = drain(child.stdout.take(), limits.max_output);
+    let err = drain(child.stderr.take(), limits.max_output);
+    let deadline = Instant::now() + limits.timeout;
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) => {}
+            Err(_) => {
+                kill(&mut child, job.as_ref());
+                return Err(RunError::Spawn(name.to_string()));
+            }
+        }
+        if Instant::now() >= deadline {
+            kill(&mut child, job.as_ref());
+            return Err(RunError::Timeout(
+                name.to_string(),
+                limits.timeout.as_secs().max(1),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // Something it started may still hold the pipes open: give it a moment,
+    // then end it with the job.
+    let grace = Duration::from_secs(3);
+    let take = |rx: &mpsc::Receiver<(Vec<u8>, bool)>| match rx.recv_timeout(grace) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            if let Some(j) = &job {
+                j.terminate();
+            }
+            rx.recv_timeout(grace).ok()
+        }
+    };
+    let (stdout, cut_out) = take(&out).unwrap_or_default();
+    let (stderr, cut_err) = take(&err).unwrap_or_default();
+    Ok(RunOutput {
+        code,
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        truncated: cut_out || cut_err,
+    })
 }
 
 #[cfg(test)]

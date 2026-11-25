@@ -59,6 +59,19 @@ pub enum WriteError {
     Verify(String),
     #[error("{0}")]
     Backup(String),
+    /// An external CLI did not leave the expected state (or could not run).
+    /// Nothing is put back: the CLI may have changed its own state too.
+    #[error("{reason}。acm は元に戻していません。書き換える前の設定は {dir} にあります{output}")]
+    Cli {
+        code: &'static str,
+        reason: String,
+        /// `。CLI の出力: ...` (summarised, home shown as `~`), or empty.
+        output: String,
+        dir: String,
+    },
+    /// An external CLI could not be started; nothing was written or run.
+    #[error("{reason}。何も実行していません")]
+    CliStart { code: &'static str, reason: String },
     /// A write failed and some paths could not be put back.
     #[error(
         "書き込みに失敗し({cause})、次のパスは元に戻していません: {left}(ほかのプログラムが書き換えていたか、読めなかったか、書き戻せなかったため)。書き換える前のファイルは {dir} にあります"
@@ -83,6 +96,7 @@ impl WriteError {
             WriteError::Verify(_) => "verify_failed",
             WriteError::Backup(_) => "backup_failed",
             WriteError::RollbackFailed { .. } => "rollback_failed",
+            WriteError::Cli { code, .. } | WriteError::CliStart { code, .. } => code,
         }
     }
 }
@@ -191,6 +205,67 @@ pub struct Effect {
     pub harness: HarnessId,
     pub before: Option<bool>,
     pub after: Option<bool>,
+    /// The asset, when the plan touches several (a restore).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset: Option<EffectAsset>,
+}
+
+/// Which asset an [`Effect`] is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectAsset {
+    pub id: String,
+    pub kind: crate::model::Kind,
+    pub name: String,
+}
+
+/// An external command a plan runs (P4b: plugin switches by the official
+/// CLIs). It is started without a shell, each argument as it is here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliCommand {
+    pub harness: HarnessId,
+    /// An allow-listed command name (`claude`, `copilot`).
+    pub program: String,
+    pub args: Vec<String>,
+    /// What `program` resolved to when the plan was made, for the person
+    /// to see (`~` form, user folder names hidden).
+    pub resolved: String,
+    /// The resolved executable and its leading arguments (the JS entry of
+    /// an npm shim). The plan is stale when it resolves differently.
+    #[serde(skip)]
+    pub launch: Vec<std::ffi::OsString>,
+    /// The asset whose state the run must leave at `enabled`.
+    #[serde(skip)]
+    pub asset_id: String,
+    #[serde(skip)]
+    pub enabled: bool,
+    /// The settings file the CLI is expected to change, and the only key
+    /// it may change there.
+    #[serde(skip)]
+    pub file: PathBuf,
+    #[serde(skip)]
+    pub key: Vec<String>,
+}
+
+impl CliCommand {
+    /// The parts of a resolved command that a plan is bound to.
+    pub fn launch_of(spec: &crate::cli::LaunchSpec) -> Vec<std::ffi::OsString> {
+        std::iter::once(spec.program.clone().into_os_string())
+            .chain(spec.args.iter().cloned())
+            .collect()
+    }
+
+    /// A resolved command for the person: the file run, and the program
+    /// that runs it when that is another one (`node.exe` for an npm shim).
+    pub fn launch_shown(paths: &Paths, spec: &crate::cli::LaunchSpec) -> String {
+        let d = Display::new(paths.home());
+        let show = |p: &Path| crate::scan::util::mask_user_dirs(&d.path(p));
+        match spec.args.first() {
+            Some(entry) => format!("{}({} で実行)", show(Path::new(entry)), show(&spec.program)),
+            None => show(&spec.program),
+        }
+    }
 }
 
 /// A harness that the request covered but that is left alone.
@@ -225,12 +300,28 @@ pub struct Plan {
     pub notes: Vec<String>,
     /// Folder name under `~/.acm/backups/` used when it is applied.
     pub backup_id: String,
+    /// External commands to run instead of writing `changes` (whose new
+    /// states are then only what the CLI is expected to write).
+    pub commands: Vec<CliCommand>,
 }
 
-/// Digest over the plan id and, for every path, its old and new state.
-pub fn plan_digest(id: &str, changes: &[Change]) -> String {
+/// Digest over the plan id, every command (its name, what it resolved to
+/// and its arguments) and, for every path, its old and new state.
+pub fn plan_digest(id: &str, changes: &[Change], commands: &[CliCommand]) -> String {
     let mut h = Sha256::new();
     h.update(id.as_bytes());
+    for c in commands {
+        h.update([1u8]);
+        h.update(c.program.as_bytes());
+        for l in &c.launch {
+            h.update([2u8]);
+            h.update(l.as_encoded_bytes());
+        }
+        for a in &c.args {
+            h.update([0u8]);
+            h.update(a.as_bytes());
+        }
+    }
     for c in changes {
         h.update([0u8]);
         h.update(normalize(&c.path).as_bytes());
@@ -296,7 +387,7 @@ impl Plan {
         let id = new_id();
         let now = SystemTime::now();
         Plan {
-            digest: plan_digest(&id, &changes),
+            digest: plan_digest(&id, &changes, &[]),
             id,
             created_at: iso8601(now).unwrap_or_default(),
             kind,
@@ -308,7 +399,15 @@ impl Plan {
             skipped,
             notes,
             backup_id: backup_id(now),
+            commands: Vec::new(),
         }
+    }
+
+    /// Adds the external commands the plan runs (the digest covers them).
+    pub fn with_commands(mut self, commands: Vec<CliCommand>) -> Self {
+        self.digest = plan_digest(&self.id, &self.changes, &commands);
+        self.commands = commands;
+        self
     }
 }
 
@@ -717,6 +816,10 @@ pub struct Manifest {
     /// `pending` while writing, then `applied` or `rolledBack`.
     pub status: String,
     pub entries: Vec<BackupEntry>,
+    /// The external commands that wrote the files (`claude`, `copilot`),
+    /// when it was a plugin switch by the official CLIs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
 }
 
 fn write_manifest(paths: &Paths, dir: &Path, m: &Manifest) -> Result<(), WriteError> {
@@ -778,6 +881,7 @@ fn backup(paths: &Paths, plan: &Plan) -> Result<(PathBuf, Manifest), WriteError>
         asset_id: plan.asset_id.clone(),
         status: "pending".into(),
         entries,
+        commands: plan.commands.iter().map(|c| c.program.clone()).collect(),
     };
     write_manifest(paths, &dir, &m)?;
     Ok((dir, m))
@@ -893,16 +997,93 @@ pub fn plan_restore(paths: &Paths, id: &str) -> Result<Plan, WriteError> {
             "このバックアップの時点と同じ状態のため、戻すものがありません".into(),
         ));
     }
+    let effects = restore_effects(paths, &changes);
+    let mut notes = Vec::new();
+    if !m.commands.is_empty() {
+        let mut programs = m.commands.clone();
+        programs.dedup();
+        notes.push(format!(
+            "この記録は公式の CLI({})で切り替えたときのものです。戻すときは CLI を使わず、設定ファイルを直接書き戻します。CLI が自分で持っている記録と食い違うことがあります",
+            programs.join("・")
+        ));
+    }
     Ok(Plan::new(
         PlanKind::Restore,
         format!("バックアップから戻す: {}", m.title),
         m.asset_id.clone(),
         None,
         changes,
+        effects,
         Vec::new(),
-        Vec::new(),
-        Vec::new(),
+        notes,
     ))
+}
+
+/// What a restore switches: the scan of now against the scan with the
+/// restored settings files (and ledger), per asset and harness. A moved
+/// item that the ledger no longer lists goes back to its place (on).
+fn restore_effects(paths: &Paths, changes: &[Change]) -> Vec<Effect> {
+    use std::collections::BTreeMap;
+    let overlay: crate::scan::Overlay = changes
+        .iter()
+        .filter_map(|c| match &c.after {
+            Snap::File(b) => Some((normalize(&c.path), Some(b.clone()))),
+            Snap::Absent => Some((normalize(&c.path), None)),
+            Snap::Link { .. } => None,
+        })
+        .collect();
+    let now = crate::scan::scan(paths);
+    let then = crate::scan::scan_overlaid(paths, &overlay);
+    let states = |r: &crate::model::AssetsResponse| {
+        let mut m: BTreeMap<(String, HarnessId), (Option<bool>, EffectAsset, bool)> =
+            BTreeMap::new();
+        for a in &r.assets {
+            for rd in &a.readers {
+                m.insert(
+                    (a.id.clone(), rd.harness),
+                    (
+                        rd.enabled,
+                        EffectAsset {
+                            id: a.id.clone(),
+                            kind: a.kind,
+                            name: a.name.clone(),
+                        },
+                        a.stashed,
+                    ),
+                );
+            }
+        }
+        m
+    };
+    let (before, after) = (states(&now), states(&then));
+    let mut out = Vec::new();
+    for (key, (was, asset, stashed)) in &before {
+        let will = match after.get(key) {
+            Some((s, _, _)) => *s,
+            // Taken out of the ledger: back in its place.
+            None if *stashed => Some(true),
+            None => continue,
+        };
+        if will != *was {
+            out.push(Effect {
+                harness: key.1,
+                before: *was,
+                after: will,
+                asset: Some(asset.clone()),
+            });
+        }
+    }
+    for (key, (will, asset, _)) in &after {
+        if !before.contains_key(key) {
+            out.push(Effect {
+                harness: key.1,
+                before: None,
+                after: *will,
+                asset: Some(asset.clone()),
+            });
+        }
+    }
+    out
 }
 
 // ---- apply ---------------------------------------------------------------------
@@ -933,6 +1114,8 @@ pub struct Hooks {
     /// Runs while putting a path back, after it was read again and before
     /// it is written.
     pub before_restore: Option<AfterWrite>,
+    /// Time limit of external commands (the default is long).
+    pub cli_timeout: Option<std::time::Duration>,
 }
 
 /// Result of a successful application.
@@ -967,6 +1150,9 @@ fn verify(paths: &Paths, fs: &SafeFs, c: &Change) -> Result<(), WriteError> {
 /// write, every path is put back to its old state.
 pub fn apply(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, WriteError> {
     let _lock = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !plan.commands.is_empty() {
+        return apply_cli(paths, plan, hooks);
+    }
     let fs = SafeFs::new(paths);
     for c in &plan.changes {
         let link_ok = matches!(c.before, Snap::Link { .. }) || matches!(c.after, Snap::Link { .. });
@@ -1072,6 +1258,261 @@ pub fn apply(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
     manifest.status = "applied".into();
     write_manifest(paths, &dir, &manifest)?;
     log::info!("書き込みを適用しました({} 件のパス)", plan.changes.len());
+    Ok(Applied {
+        backup_id: plan.backup_id.clone(),
+        backup_dir: dir,
+    })
+}
+
+// ---- external CLIs (P4b) ---------------------------------------------------------
+
+/// The CLI's output for the error message: the end of it, the home shown as
+/// `~`, at most a few hundred characters.
+fn output_summary(paths: &Paths, out: &str) -> String {
+    let home = paths.home().to_string_lossy().into_owned();
+    let mut text = out
+        .replace(&home, "~")
+        .replace(&home.replace('\\', "/"), "~");
+    if let Ok(c) = std::fs::canonicalize(paths.home()) {
+        let c = crate::scan::util::strip_verbatim(&c.to_string_lossy());
+        text = text.replace(&c, "~");
+    }
+    // JSON output escapes the backslashes of the home too.
+    text = text.replace(&home.replace('\\', "\\\\"), "~");
+    // A user name in any other path (another profile, a temporary folder).
+    let text = crate::scan::util::mask_user_dirs(&text);
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let tail = lines[lines.len().saturating_sub(8)..].join(" / ");
+    let mut short: String = tail
+        .chars()
+        .rev()
+        .take(600)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if short.len() < tail.len() {
+        short.insert(0, '…');
+    }
+    short
+}
+
+/// A plan that runs commands writes nothing itself ([`apply_cli`]): each
+/// of its changes must be the predicted change of a command's settings
+/// file. A plan that also edits other files is refused.
+pub fn check_mixed(changes: &[Change], commands: &[CliCommand]) -> Result<(), WriteError> {
+    if commands.is_empty() {
+        return Ok(());
+    }
+    let predicted = |c: &Change| {
+        c.role == Role::Config
+            && commands
+                .iter()
+                .any(|m| normalize(&m.file) == normalize(&c.path))
+    };
+    if changes.iter().all(predicted) {
+        Ok(())
+    } else {
+        Err(WriteError::Unsupported(
+            "CLI の実行とファイルの書き換えが 1 つの計画に混ざっているため、適用しません".into(),
+        ))
+    }
+}
+
+/// Parses a settings file the way the scan does (plain JSON).
+fn settings_value(s: &Snap) -> Option<serde_json::Value> {
+    match s {
+        Snap::Absent => Some(serde_json::json!({})),
+        Snap::File(b) => serde_json::from_slice(b).ok(),
+        Snap::Link { .. } => None,
+    }
+}
+
+fn without(mut v: serde_json::Value, key: &[String]) -> serde_json::Value {
+    if let Some((last, parents)) = key.split_last() {
+        let mut cur = &mut v;
+        for k in parents {
+            match cur.get_mut(k) {
+                Some(next) => cur = next,
+                None => return v,
+            }
+        }
+        if let Some(o) = cur.as_object_mut() {
+            o.shift_remove(last);
+            if o.is_empty() && !parents.is_empty() {
+                // `enabledPlugins` created for this key only.
+                let mut cur = &mut v;
+                for k in &parents[..parents.len() - 1] {
+                    cur = cur.get_mut(k).expect("walked above");
+                }
+                if let Some(o) = cur.as_object_mut() {
+                    o.shift_remove(&parents[parents.len() - 1]);
+                }
+            }
+        }
+    }
+    v
+}
+
+/// Applies a plan of external commands: backs the settings up, runs each
+/// command, then checks the result the way the scan reads it. A run that
+/// does not reach the requested state, or that changed other keys, fails
+/// without putting anything back (the CLI may also have changed state acm
+/// does not read); the error says where the backup is.
+fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, WriteError> {
+    check_mixed(&plan.changes, &plan.commands)?;
+    let fs = SafeFs::new(paths);
+    for c in &plan.changes {
+        check_path(paths, &fs, &c.path, false)?;
+        ensure_unchanged(paths, &fs, c)?;
+    }
+    // The command must still be the one the person saw.
+    let search = paths.cli_search();
+    let mut specs = Vec::new();
+    for cmd in &plan.commands {
+        let spec =
+            crate::cli::resolve_in(&cmd.program, &search).map_err(|e| WriteError::CliStart {
+                code: crate::cli::RunError::Resolve(e.clone()).code(),
+                reason: e.to_string(),
+            })?;
+        if CliCommand::launch_of(&spec) != cmd.launch {
+            return Err(WriteError::Stale(format!("CLI({})の起動先", cmd.program)));
+        }
+        specs.push(spec);
+    }
+    let (dir, mut manifest) = backup(paths, plan)?;
+    let shown_dir = shown(paths, &dir);
+    let fail = |manifest: &mut Manifest, code: &'static str, reason: String, output: String| {
+        manifest.status = "failed".into();
+        let _ = write_manifest(paths, &dir, manifest);
+        log::warn!("外部コマンドでの切り替えに失敗しました({code})");
+        WriteError::Cli {
+            code,
+            reason,
+            output: if output.is_empty() {
+                String::new()
+            } else {
+                format!("。CLI の出力: {output}")
+            },
+            dir: shown_dir.clone(),
+        }
+    };
+    let limits = crate::cli::RunLimits {
+        timeout: hooks
+            .cli_timeout
+            .unwrap_or(crate::cli::RunLimits::default().timeout),
+        ..crate::cli::RunLimits::default()
+    };
+    for (cmd, spec) in plan.commands.iter().zip(&specs) {
+        let before = plan
+            .changes
+            .iter()
+            .find(|c| normalize(&c.path) == normalize(&cmd.file))
+            .map(|c| c.before.clone())
+            .unwrap_or(Snap::Absent);
+        let run = crate::cli::run_spec(
+            &cmd.program,
+            spec,
+            &cmd.args,
+            &search,
+            &paths.cli_env(),
+            limits,
+        );
+        let out = match run {
+            Ok(o) => o,
+            Err(e) => {
+                let code = e.code();
+                return Err(fail(&mut manifest, code, e.to_string(), String::new()));
+            }
+        };
+        let summary = output_summary(paths, &format!("{}\n{}", out.stdout, out.stderr));
+        log::info!("{} を実行しました(終了コード {:?})", cmd.program, out.code);
+        // The settings file: the key at the requested state, nothing else
+        // changed.
+        let now = snap_of(paths, &fs, &cmd.file);
+        let (Some(old), Some(new)) = (
+            settings_value(&before),
+            now.as_ref().ok().and_then(settings_value),
+        ) else {
+            return Err(fail(
+                &mut manifest,
+                "cli_failed",
+                format!(
+                    "{} の実行後に {} を読めませんでした",
+                    cmd.program,
+                    shown(paths, &cmd.file)
+                ),
+                summary,
+            ));
+        };
+        let mut at = &new;
+        for k in &cmd.key {
+            at = at.get(k).unwrap_or(&serde_json::Value::Null);
+        }
+        if at.as_bool() != Some(cmd.enabled) {
+            let code_note = match out.code {
+                Some(0) => String::new(),
+                Some(c) => format!("(終了コード {c})"),
+                None => "(終了コードなし)".into(),
+            };
+            return Err(fail(
+                &mut manifest,
+                "cli_failed",
+                format!(
+                    "{} を実行しましたが{code_note}、{} の {} が求めた状態になっていません",
+                    cmd.program,
+                    shown(paths, &cmd.file),
+                    cmd.key.join(".")
+                ),
+                summary,
+            ));
+        }
+        if without(old, &cmd.key) != without(new, &cmd.key) {
+            return Err(fail(
+                &mut manifest,
+                "cli_unexpected",
+                format!(
+                    "{} の実行で、{} の {} 以外の設定も変わりました",
+                    cmd.program,
+                    shown(paths, &cmd.file),
+                    cmd.key.join(".")
+                ),
+                summary,
+            ));
+        }
+        // The state as the scan reads it.
+        let scan = crate::scan::scan(paths);
+        let state = scan
+            .assets
+            .iter()
+            .find(|a| a.id == cmd.asset_id)
+            .and_then(|a| a.readers.iter().find(|r| r.harness == cmd.harness))
+            .and_then(|r| r.enabled);
+        if state != Some(cmd.enabled) {
+            return Err(fail(
+                &mut manifest,
+                "cli_failed",
+                format!(
+                    "{} を実行しましたが、一覧での状態が求めた状態になっていません",
+                    cmd.program
+                ),
+                summary,
+            ));
+        }
+    }
+    // What the CLIs actually wrote is what acm "left" (for a later restore).
+    for e in &mut manifest.entries {
+        if let Ok(now) = snap_of(paths, &fs, &e.path) {
+            e.after_digest = now.digest();
+        }
+    }
+    manifest.status = "applied".into();
+    write_manifest(paths, &dir, &manifest)?;
+    log::info!("外部コマンドで切り替えました({} 件)", plan.commands.len());
     Ok(Applied {
         backup_id: plan.backup_id.clone(),
         backup_dir: dir,

@@ -176,6 +176,55 @@ P4a に残したこと:
 - OpenCode で `opencode.json` と `opencode.jsonc` の 2 つに規則が分かれているとき、OpenCode がどう合わせるか(後のファイルのキーで上書きか、規則を足し合わせるか)は確かめていない。acm は「書かれた順に積み、最後に一致した規則が勝つ」として評価し、規則は後のファイル(`opencode.jsonc`)に書く。
 - サーバーが返す理由の文(切り替えられない理由、注意、エラー)は日本語だけ。画面の題やボタンは英語にも切り替わる。
 
+## P4b: プラグインの有効・無効(公式の CLI)
+
+確度は「公式」(公式文書・CLI の `--help`)、「実測」(この PC のインストール済みの CLI を偽 HOME に向けて動かした結果)、「推測」で示す。確かめたのは Claude Code 2.1.310 と Copilot CLI 1.0.112(2026-11)。
+
+- **Claude Code**: `claude plugin disable|enable <plugin> --scope user --json`(公式: `--help`。`-s, --scope <scope>` は user / project / local で、既定は自動判定。`--json` は結果を 1 行の JSON で返し、終了コードは同じ)。acm は `名前@marketplace` を渡し、範囲は `user` に固定する。
+  - 実測: 偽 HOME の `settings.json#enabledPlugins` の `名前@marketplace` だけが `true`/`false` に変わる。あわせて、Claude Code 自身の `.claude.json` とその控え(`backups/`)も書き換わる。すでにその状態なら、終了コード 1 と `"failureCode":"already_in_goal_state"`。
+  - 向き先: `CLAUDE_CONFIG_DIR` で設定の置き場所を変えられる(実測。設定は `$CLAUDE_CONFIG_DIR/settings.json`、全体の設定は `$CLAUDE_CONFIG_DIR/.claude.json`)。
+- **Copilot**: `copilot plugin disable|enable <name>`(公式: `--help`。`name`・`name@marketplace`・直接導入の source id を受け付け、「設定に保存する」とある)。acm は `名前@marketplace` を渡す。
+  - 実測: marketplace のプラグインは `settings.json#enabledPlugins` の `名前@marketplace` が変わる(`copilot help config` にも、`enabledPlugins` は `name@marketplace` をキーにすると公式の記載がある)。
+  - 実測: marketplace を通さずに入れた(直接導入の)プラグインは、状態が `config.json`(acm は読まない。認証情報も入る)に書かれ、`settings.json` は変わらない。そのため acm は直接導入のプラグインを切り替えない(「切り替えた結果を確かめられません」と出す)。
+  - 実測: 入っていないプラグインを指定しても、警告を出して終了コード 0 で終わる。だから終了コードではなく、実行後の設定で確かめる。
+  - 向き先: `COPILOT_HOME`(公式: `copilot help environment`)。実測でも偽 HOME に向いた。
+  - **外部への通信**(実測、独立審査): 偽 HOME に向けても、`copilot plugin` の 4 つのコマンド(`marketplace add`・`install`・`disable`・`enable`)はすべて外部(443 番)へ接続し、`gh.exe` も起動した。プラグインの切り替えはオフラインでは閉じない。
+- **起動の仕方**(`crates/core/src/cli.rs` の `run`):
+  - 許可リストのコマンド名(`claude`・`copilot` など)だけを、P1 の解決で `PATH` から探す。npm のシムは `node.exe` と CLI の js(または CLI の exe)に直す。
+  - シェルを介さず、引数は 1 つずつ渡す(`&`・`%VAR%`・引用符・`^`・`|` も文字のまま届くことをテストで確かめている)。
+  - プラグイン名は `名前@marketplace` の形で、英数字と `._-` だけ、英数字で始まるもの(`-` で始まる名前・空白・区切り文字・`..` は拒否)。
+  - 窓を出さず(`CREATE_NO_WINDOW`)、停止した状態で起動してジョブオブジェクトに入れ、それから動かす(`CREATE_SUSPENDED` → 登録 → 再開。std は最初のスレッドのハンドルを渡さないため、プロセス ID からスレッドを探して再開する)。ジョブに入れられなければ実行しない。時間切れ(既定 90 秒)と終了時には、子孫ごと終わらせる。標準出力と標準エラーは、それぞれ 64KiB まで取り込む(残りは読んで捨てる)。
+  - acm が偽 HOME(`ACM_HOME`)で動くときは、CLI の環境を空にしてから、起動に要るもの(`SystemRoot`・`ComSpec`・`PATHEXT`・`TEMP`・`TMP`・`ProgramFiles` など。`cli::KEPT_VARS`)と、検索に使った `PATH` だけを渡す。そのうえで `USERPROFILE`・`HOME`・`APPDATA`・`LOCALAPPDATA`・`CLAUDE_CONFIG_DIR`・`COPILOT_HOME`・`COPILOT_CACHE_HOME`・`XDG_CONFIG_HOME`・`XDG_DATA_HOME`・`CODEX_HOME` を偽 HOME の下で渡し、実際の設定に触れさせない(実測: 実 HOME の `settings.json` のハッシュは前後で同じ)。
+    - 環境を空にする理由(実測、独立審査): 親の環境をそのまま受け継ぐと、動いているセッションのアカウントの変数が子の CLI に渡り、偽 HOME の `.claude.json` にアカウント情報(`oauthAccount`)が書かれた。
+  - 本物の HOME で動くときは、環境を変えない(CLI が自分のサインインを見つけられるように。CLI の自動更新だけ止める: `COPILOT_AUTO_UPDATE=false`・`DISABLE_AUTOUPDATER=1`)。
+  - 本物の HOME で `CLAUDE_CONFIG_DIR` や `COPILOT_HOME` が設定されているときは、CLI が書く場所と acm が読む場所(`~/.claude`・`~/.copilot`)が食い違うので、そのハーネスのプラグインは切り替えられない扱いにして理由を出す(acm の scan をこれらの変数に合わせるのは見送った。`.claude.json` の場所も変わるなど、読む側の変更が大きいため)。
+  - 計画には、実際に起動するファイルの解決後のパス(`~` 表記。npm のシムなら CLI の js と `node.exe`)を添える。digest はコマンド名・解決後のパス・引数を含み、適用の前に解決し直して違えば「計画の後に変わりました」で止める(何も起動しない)。
+- **計画と適用**:
+  - 計画は、実行するコマンドと、予想される設定の変化(`enabledPlugins` のキー)を出す。対象の設定ファイルをバックアップしてから CLI を実行する。
+  - 実行後に設定を読み直し、狙ったキーが狙った値になったか、そのキー以外が変わっていないかを確かめる。最後に scan と同じ評価(一覧での状態)でも確かめる。
+  - CLI が見つからないときは「CLI が見つかりません」として、切り替えられない扱いにする(scan のたびに確かめる)。
+  - CLI の実行を含む計画は、ファイルを自分では書かない。そのため、CLI が書くと予想した設定ファイル以外の変更が混ざった計画は、計画の作成と適用の両方で拒否する。
+  - CLI の出力の要約では、ホームを `~` にし、ホーム以外のパスでも `Users` の次のフォルダー名(ユーザー名)を `<user>` に伏せる。
+- **巻き戻さない**(決めたこと): CLI が狙った状態にしなかったとき、またはほかのキーも変えたときは、失敗として CLI の出力の要約(ホームは `~`)とバックアップの場所を出し、acm は元に戻さない。理由: CLI は acm の読まない状態(Copilot の `config.json`、Claude Code の `.claude.json` など)も変えうる。設定ファイルだけを上書きすると、CLI の記録と食い違うおそれがある。戻すのは利用者が「バックアップ」から選ぶ(差分を見てから)。
+- **動いているセッションとの競合**:
+  - Copilot の CLI は書くときに `settings.json.lock` と `installed-plugins.lock` を作る(実測)。動いている Copilot がロックを持っていると待たされうる(推測)。時間切れで止まり、失敗として出る。
+  - Claude Code の CLI は `settings.json` と `.claude.json` を書く(実測)。動いている Claude Code も `.claude.json` を頻繁に書くが、acm が確かめるのは `settings.json` だけなので、`.claude.json` の変化は失敗扱いにしない。動いているセッションが設定の変更をいつ読むか(すぐか、次の起動か)は確かめていない。
+- **戻す計画の影響**: バックアップから戻す計画は、いまの状態と「戻した後の設定ファイル(と台帳)で scan したときの状態」を資産とハーネスごとに比べ、変わるものを一覧にする(`scan_overlaid`)。台帳から消える(元の場所へ戻る)ものは「有効」になる。戻した後に元の場所から消えるファイルは、戻した後の scan では読まない(退避を戻し、それをさらに戻す計画が「有効 → 無効」と出るように)。
+  - CLI で切り替えたときのバックアップを戻す計画には、「CLI を使わず設定ファイルを直接書き戻すため、CLI の記録と食い違うことがある」という注意を出す(バックアップの記録 `manifest.json` の `commands` で見分ける)。
+- **テスト**: テスト用のスタブ(`crates/core/tests/cli_stub/`)を使ったテスト(時間切れ・出力の上限・状態にならない・ほかのキーが変わる・引数の拒否・環境の受け渡し・残ったプロセスの終了・起動前の読み直し・混ざった計画)と、e2e(既定は代役の CLI。acm.exe の `PATH` を代役と node のフォルダーだけにする)。
+  - 本物の CLI を偽 HOME に向けるテスト(`crates/core/tests/cli_real.rs` と e2e のプラグインの 1 件)は、`ACM_TEST_REAL_CLI=1` を付けて選んだときだけ走る。既定の `cargo test` と e2e では、本物の CLI は 1 つも起動しない(プロセスの監視で確かめた)。本物の CLI のテストが作る偽 HOME は、成否にかかわらず最後に消す(アカウント情報が残りうるため)。本物の CLI が無い PC では飛ばす。
+- **分かったこと(P4b の範囲外)**: Copilot 1.0.112 の `copilot help config` には、`disabledSkills`(P2a では実物でだけ確認していた)と `disabledMcpServers`(「設定されているが起動しない MCP サーバー」、`settings.json` の印)が公式に載っている。P4a は Copilot の MCP を台帳へ退避しているので、この印へ移すかを次の版で検討する。
+- 未対応: 範囲が project・local のプラグイン、Copilot の直接導入のプラグイン、ディレクトリの marketplace から「その場で読み込む」Copilot のプラグイン(`installed-plugins` にフォルダーが無いので、一覧に出ない。実測)。
+
+## P4b の審査から持ち越す項目
+
+- 代役の CLI のテストは `PATHEXT` に `.CMD` があることに頼っている。`.CMD` が無く、しかも node のフォルダーに本物の `claude` や `copilot` がある PC では、代役が見つからずに本物へ解決されうる。テスト用の探索で拡張子を固定するか、`PATH` を代役のフォルダーだけにする。
+- 偽 HOME でも、子の CLI には本物の `TEMP` と `TMP` を渡している。CLI が一時ファイルを書けば、偽 HOME の外に出る。
+- 出力の要約でユーザー名を伏せるのは、`Users` の次のフォルダー名だけ。`Users` の下にないプロファイル、URL エンコードされたパス、パスでない文中の名前は伏せられない。
+- 本物の HOME では、子の CLI に親の環境をそのまま渡す。acm を別の CLI のターミナルから起動すると、そのセッションの変数も受け継ぐ。
+- 再開の途中で一部のスレッドだけ失敗した場合、子は少し動いた後に終了させられるが、エラー文は「実行しませんでした」になる。
+- 環境を空にした状態で本物の CLI が動くことは、審査では確かめていない(実装役が 1 回確かめただけ)。Copilot の CLI がそのときも外部へ通信するかは未確認。
+
 ## 進め方(フェーズとゲート)
 
 ここは git リポジトリではないので、最初に `git init` する(ローカルコミットのみ。push しない)。

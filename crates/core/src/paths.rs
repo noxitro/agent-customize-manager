@@ -46,6 +46,13 @@ pub const XDG_DATA_HOME_ENV: &str = "XDG_DATA_HOME";
 /// Environment variable of Copilot's platform cache folder.
 pub const COPILOT_CACHE_HOME_ENV: &str = "COPILOT_CACHE_HOME";
 
+/// Environment variable that moves Claude Code's `~/.claude` (acm does not
+/// follow it: plugin switches are refused while it is set).
+pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
+
+/// Environment variable that moves Copilot's `~/.copilot` (as above).
+pub const COPILOT_HOME_ENV: &str = "COPILOT_HOME";
+
 /// Name of the state directory under the home root.
 pub const STATE_DIR_NAME: &str = ".acm";
 
@@ -67,6 +74,15 @@ pub struct Paths {
     strata_home: PathBuf,
     local_appdata: PathBuf,
     copilot_cache: Option<PathBuf>,
+    /// The home is a fake one (`ACM_HOME`, tests): external CLIs are pointed
+    /// at it too ([`Paths::cli_env`]).
+    isolated: bool,
+    /// `PATH` used to find external CLIs instead of the process's (tests
+    /// put stub commands there).
+    cli_path: Option<OsString>,
+    /// [`CLAUDE_CONFIG_DIR_ENV`] / [`COPILOT_HOME_ENV`], when set in the
+    /// environment of a real home ([`Paths::cli_moved`]).
+    cli_moved: Vec<&'static str>,
 }
 
 /// An absolute path from a non-empty environment value.
@@ -111,6 +127,11 @@ impl Paths {
             paths.local_appdata = d;
         }
         paths.copilot_cache = env_dir(std::env::var_os(COPILOT_CACHE_HOME_ENV));
+        for var in [CLAUDE_CONFIG_DIR_ENV, COPILOT_HOME_ENV] {
+            if std::env::var_os(var).is_some_and(|v| !v.is_empty()) {
+                paths.cli_moved.push(var);
+            }
+        }
         Ok(paths)
     }
 
@@ -126,6 +147,10 @@ impl Paths {
         os_home()
             .filter(|p| !p.as_os_str().is_empty())
             .map(Self::from_home)
+            .map(|mut p| {
+                p.isolated = false;
+                p
+            })
             .ok_or(PathsError::NoHome)
     }
 
@@ -142,6 +167,9 @@ impl Paths {
             strata_home: home.join(".strata"),
             local_appdata: home.join("AppData").join("Local"),
             copilot_cache: None,
+            isolated: true,
+            cli_path: None,
+            cli_moved: Vec::new(),
             home,
         }
     }
@@ -179,6 +207,84 @@ impl Paths {
     /// Replaces the `$STRATA_HOME` root (tests).
     pub fn with_strata_home(mut self, dir: impl Into<PathBuf>) -> Self {
         self.strata_home = dir.into();
+        self
+    }
+
+    /// Searches external CLIs on `path` only (tests).
+    pub fn with_cli_path(mut self, path: impl Into<OsString>) -> Self {
+        self.cli_path = Some(path.into());
+        self
+    }
+
+    /// Where external CLIs are searched: the process's `PATH` and
+    /// `PATHEXT`, or the test path of [`Paths::with_cli_path`].
+    pub fn cli_search(&self) -> crate::cli::SearchEnv {
+        let mut env = crate::cli::SearchEnv::from_process();
+        if let Some(p) = &self.cli_path {
+            env.path = p.clone();
+        }
+        env
+    }
+
+    /// `true` for a fake home (`ACM_HOME` or a test).
+    pub fn isolated(&self) -> bool {
+        self.isolated
+    }
+
+    /// Environment for external CLIs.
+    ///
+    /// With a fake home the environment starts empty (only what programs
+    /// need to start, [`crate::cli::KEPT_VARS`]), so nothing about accounts
+    /// or a running session is passed on, and every place the CLIs keep
+    /// settings, caches and logs is moved under the fake home. With the real
+    /// home, the CLIs run with acm's environment as it is (they must find
+    /// their own sign-in), except their auto-update, which is turned off.
+    pub fn cli_env(&self) -> crate::cli::ChildEnv {
+        let mut v: Vec<(String, OsString)> = vec![
+            ("COPILOT_AUTO_UPDATE".into(), "false".into()),
+            ("DISABLE_AUTOUPDATER".into(), "1".into()),
+        ];
+        if self.isolated {
+            let h = |p: PathBuf| p.into_os_string();
+            v.extend([
+                ("USERPROFILE".into(), h(self.home.clone())),
+                ("HOME".into(), h(self.home.clone())),
+                ("APPDATA".into(), h(self.appdata.clone())),
+                ("LOCALAPPDATA".into(), h(self.local_appdata.clone())),
+                ("CLAUDE_CONFIG_DIR".into(), h(self.claude_dir())),
+                ("COPILOT_HOME".into(), h(self.copilot_dir())),
+                ("COPILOT_CACHE_HOME".into(), h(self.copilot_cache())),
+                ("XDG_CONFIG_HOME".into(), h(self.config_home.clone())),
+                ("XDG_DATA_HOME".into(), h(self.data_home.clone())),
+                ("CODEX_HOME".into(), h(self.codex_home.clone())),
+            ]);
+        }
+        crate::cli::ChildEnv {
+            clear: self.isolated,
+            vars: v,
+        }
+    }
+
+    /// Variables, set in acm's environment, that move where a CLI keeps
+    /// its settings away from where acm reads them (`CLAUDE_CONFIG_DIR` for
+    /// `claude`, `COPILOT_HOME` for `copilot`). Always empty for a fake
+    /// home, where acm sets them itself ([`Paths::cli_env`]).
+    pub fn cli_moved(&self, program: &str) -> Option<&'static str> {
+        if self.isolated {
+            return None;
+        }
+        let var = match program {
+            "claude" => CLAUDE_CONFIG_DIR_ENV,
+            "copilot" => COPILOT_HOME_ENV,
+            _ => return None,
+        };
+        self.cli_moved.contains(&var).then_some(var)
+    }
+
+    /// Marks `var` as set in the environment ([`Paths::cli_moved`], tests).
+    pub fn with_cli_moved(mut self, var: &'static str) -> Self {
+        self.isolated = false;
+        self.cli_moved.push(var);
         self
     }
 
