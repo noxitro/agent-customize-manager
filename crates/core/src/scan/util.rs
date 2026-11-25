@@ -181,7 +181,7 @@ mod tests {
                 "/c/users/名前/bin and C:/Users/x",
                 "/c/users/<user>/bin and C:/Users/<user>",
             ),
-            (r"E:\dev\users-guide\x", r"E:\dev\users-guide\x"),
+            (r"D:\work\users-guide\x", r"D:\work\users-guide\x"),
             ("no users here", "no users here"),
             (r"C:\Users\", r"C:\Users\"),
         ] {
