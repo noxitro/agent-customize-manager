@@ -39,7 +39,7 @@
     busy?: boolean;
   } = $props();
 
-  const rowEls: Record<string, HTMLElement> = {};
+  const rowEls: Record<string, HTMLElement> = $state({});
   const detected = (id: HarnessId) => harnesses.find((h) => h.id === id)?.detected ?? false;
   const tabStop = $derived(rows.some((r) => r.id === selectedId) ? selectedId : (rows[0]?.id ?? null));
 
@@ -51,7 +51,7 @@
 
   function readersText(a: Asset) {
     const parts = a.readers.map((r) => `${HARNESS_NAME[r.harness]}: ${t(`via.${r.via}`)}`);
-    return parts.length ? parts.join('、') : t('via.none');
+    return parts.length ? parts.join(t('sep.list')) : t('via.none');
   }
 
   function move(e: KeyboardEvent, i: number) {
@@ -119,7 +119,7 @@
     >
       <span role="gridcell" class="c-name" translate="no">{a.name}</span>
       <span role="gridcell" class="c-desc">{describe(a)}</span>
-      <span role="gridcell" class="c-src">{sourceLabel(a.source)}</span>
+      <span role="gridcell" class="c-src" title={sourceLabel(a.source)}>{sourceLabel(a.source)}</span>
       <span role="gridcell" class="c-read">
         <span class="vh">{readersText(a)}</span>
         {#each HARNESS_ORDER as h (h)}
@@ -136,7 +136,7 @@
         {#if a.update === 'unknown' && !off && !part}<span class="st quiet">{t('state.unknownSource')}</span>{/if}
         {#if !off && !unk && !upd && !part && a.update !== 'unknown'}<span class="st quiet">{t('state.enabled')}</span>{/if}
       </span>
-      <span class="c-meta num" aria-hidden="true">{t(`scope.${a.scope}`)} ・ {fmtDate(a.updatedAt)}</span>
+      <span class="c-meta num" aria-hidden="true">{t(`scope.${a.scope}`)}{t('sep.dot')}{fmtDate(a.updatedAt)}</span>
       <span role="gridcell" class="c-sw">
         <Switch
           state={sws}
@@ -170,6 +170,10 @@
   }
   .row:focus-visible {
     outline-offset: -2px;
+  }
+  /* 選んだ行では、選択の枠の内側に焦点の輪を出す(重ねると見分けられない) */
+  .row.sel:focus-visible {
+    outline-offset: -5px;
   }
   .row.sel {
     background: var(--sel);
@@ -267,11 +271,22 @@
     display: none;
   }
 
-  @media (max-width: 1279px) {
+  /* 出所は詳細の「更新元」にもあるので、先にたたむ */
+  @media (max-width: 1439px) {
     .grid {
-      --cols: minmax(130px, 1fr) minmax(0, 1.8fr) 92px 72px 44px 112px 34px;
+      --cols: minmax(130px, 1fr) minmax(120px, 1.8fr) 92px 72px 44px 112px 34px;
     }
     .c-src {
+      display: none;
+    }
+  }
+  /* 2 列のまま狭いとき: 範囲と更新日もたたむ(詳細と絞り込みで分かる) */
+  @media (max-width: 1199px) {
+    .grid {
+      --cols: minmax(130px, 1fr) minmax(120px, 1.8fr) 92px 112px 34px;
+    }
+    .c-scope,
+    .c-date {
       display: none;
     }
   }

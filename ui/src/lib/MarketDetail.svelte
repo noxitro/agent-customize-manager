@@ -98,7 +98,7 @@
     </dd>
 
     <dt>{t('mdetail.kind')}</dt>
-    <dd>{kindLabel}{#if item.deprecated}<span class="sep">・</span><span class="dep">{t('mitem.deprecated')}</span>{/if}</dd>
+    <dd>{kindLabel}{#if item.deprecated}<span class="sep">{t('sep.dot').trim()}</span><span class="dep">{t('mitem.deprecated')}</span>{/if}</dd>
 
     <dt>{t('mdetail.source')}</dt>
     <dd>{t(`msrc.${item.source}`)}</dd>
@@ -252,9 +252,6 @@
   h2:focus {
     outline: none;
   }
-  h2:focus-visible {
-    outline: 2px solid var(--focus);
-  }
   .desc {
     margin-top: 4px;
     color: var(--ink-2);
@@ -369,6 +366,7 @@
   .links a {
     display: inline-flex;
     align-items: center;
+    min-height: 24px;
     gap: 4px;
     font-weight: 700;
     text-decoration: underline;

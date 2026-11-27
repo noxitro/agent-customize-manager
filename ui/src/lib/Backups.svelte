@@ -99,9 +99,6 @@
   h2:focus {
     outline: none;
   }
-  h2:focus-visible {
-    outline: 2px solid var(--focus);
-  }
   .sub {
     margin-top: 4px;
     color: var(--ink-2);
@@ -132,6 +129,10 @@
   .list > li {
     padding: 10px 0;
     border-bottom: 1px solid var(--rule);
+  }
+  /* 最後の項目は、下の中線(操作の区切り)だけで閉じる */
+  .list > li:last-child {
+    border-bottom: 0;
   }
   .head {
     display: flex;
@@ -189,7 +190,6 @@
     color: var(--label);
   }
   .actions {
-    margin-top: 6px;
     padding-top: 6px;
     border-top: var(--mid) solid var(--rule);
   }

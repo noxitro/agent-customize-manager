@@ -13,6 +13,7 @@
   import { AuthError, createPlan, fetchAssets, restorePlan, shutdown } from './lib/api';
   import {
     baseFilter,
+    matchesQuery,
     sortAssets,
     stateFilter,
     type QuitState,
@@ -21,12 +22,11 @@
     type StateFilter,
     type View,
   } from './lib/filters';
-  import { fmtCount, i18n, t } from './lib/i18n.svelte';
-  import { market } from './lib/market.svelte';
+  import { fmtCount, fmtDateTime, i18n, t } from './lib/i18n.svelte';
+  import { market, matchesMarket } from './lib/market.svelte';
   import { hasUpdate, isDisabled, isUnknownState } from './lib/labels';
   import {
     HARNESS_NAME,
-    HARNESS_ORDER,
     KINDS,
     MARKET_KINDS,
     type Asset,
@@ -49,7 +49,8 @@
   let marketKind = $state<MarketKind>('mcp');
   let marketOverlay = $state(false);
   let scope = $state<ScopeFilter>('all');
-  let harnessSel = $state<HarnessId[]>([...HARNESS_ORDER]);
+  /** 選んだハーネス。空なら絞り込まない */
+  let harnessSel = $state<HarnessId[]>([]);
   let stateSel = $state<StateFilter>('all');
   let sort = $state<SortKey>('updated');
   let selectedId = $state<string | null>(null);
@@ -58,9 +59,24 @@
   let narrow = $state(false);
   let searchEl: HTMLInputElement | undefined = $state();
   let table: AssetTable | undefined = $state();
+  let browse: Browse | undefined = $state();
+  /** 骨組みを出さない読み直しの最中 */
+  let refreshing = $state(false);
+  /** 読み直しの最中に、もう一度頼まれた(終わったら読み直す) */
+  let again = false;
+  let lastFetch = 0;
   let endHeading: HTMLHeadingElement | undefined = $state();
   /** 確認の画面(切り替え・バックアップから戻す) */
-  let confirm = $state<{ heading: string; make: () => Promise<Plan> } | null>(null);
+  let confirm = $state<{
+    heading: string;
+    /** 見出しの下に添える文(どのバックアップか、など) */
+    sub?: string;
+    make: () => Promise<Plan>;
+    /** バックアップの一覧から開いた(やめたら一覧へ戻る) */
+    fromBackups?: boolean;
+    /** 適用の後に「元に戻す」を出す(戻す操作そのものには出さない) */
+    undoable?: boolean;
+  } | null>(null);
   let backupsOpen = $state(false);
   const modal = $derived(confirm !== null || backupsOpen);
   /** 確認・バックアップの画面を開いた元(閉じたら焦点を戻す) */
@@ -87,15 +103,18 @@
     endHeading?.focus();
   });
 
-  const detectedIds = $derived(data.harnesses.filter((h) => h.detected).map((h) => h.id));
-  const allHarnesses = $derived(detectedIds.every((id) => harnessSel.includes(id)));
+  /** 検索語に合う資産(種類をまたぐ)。タブの件数と「ほかの種類に一致」に使う */
+  const searching = $derived(queries.mine.trim() !== '');
+  const hits = $derived(data.assets.filter((a) => matchesQuery(a, queries.mine.trim())));
   const kindCounts = $derived(
-    Object.fromEntries(KINDS.map((k) => [k, data.assets.filter((a) => a.kind === k).length])) as Record<Kind, number>,
+    Object.fromEntries(KINDS.map((k) => [k, hits.filter((a) => a.kind === k).length])) as Record<Kind, number>,
   );
+  const kindUpdates = $derived(
+    Object.fromEntries(KINDS.map((k) => [k, hits.filter((a) => a.kind === k && hasUpdate(a)).length])) as Record<Kind, number>,
+  );
+  const otherKinds = $derived(KINDS.filter((k) => k !== kind && kindCounts[k] > 0));
   const kindAssets = $derived(data.assets.filter((a) => a.kind === kind));
-  const base = $derived(
-    baseFilter(kindAssets, { query: queries.mine, scope, harnesses: harnessSel, allHarnesses, state: stateSel }),
-  );
+  const base = $derived(baseFilter(kindAssets, { query: queries.mine, scope, harnesses: harnessSel, state: stateSel }));
   const counts = $derived({
     all: base.length,
     update: base.filter(hasUpdate).length,
@@ -106,7 +125,8 @@
   /** 広い幅では、選んでいなければ先頭の行のラベルを出す */
   const current = $derived(rows.find((a) => a.id === selectedId) ?? (narrow ? undefined : rows[0]));
   const harnessErrors = $derived(data.harnesses.filter((h) => h.errors?.length));
-  const filtered = $derived(queries.mine.trim() !== '' || scope !== 'all' || !allHarnesses || stateSel !== 'all');
+  const filtered = $derived(searching || scope !== 'all' || harnessSel.length > 0 || stateSel !== 'all');
+  const found = $derived(data.harnesses.filter((h) => h.detected));
 
   async function reload() {
     load = 'loading';
@@ -116,16 +136,40 @@
     } catch (e) {
       load = e instanceof AuthError ? 'auth' : 'error';
     }
+    lastFetch = Date.now();
   }
 
-  /** 適用の後: 骨組みを出さずに読み直し、選んでいる行を保つ */
+  /** 骨組みを出さずに読み直し、選んでいる行を保つ(適用の後・再読み込み・タブに戻ったとき) */
   async function refresh() {
+    // 走っている読み直しは、適用の前に始まったものかもしれない。捨てずに、終わったらもう一度読む
+    if (refreshing) {
+      again = true;
+      return;
+    }
+    refreshing = true;
     try {
-      data = await fetchAssets();
-      load = 'ready';
+      do {
+        again = false;
+        data = await fetchAssets();
+        load = 'ready';
+      } while (again);
     } catch (e) {
       load = e instanceof AuthError ? 'auth' : 'error';
+    } finally {
+      refreshing = false;
+      again = false;
+      lastFetch = Date.now();
     }
+  }
+
+  /**
+   * タブに戻ってきたら読み直す。開いたままの間に、ほかのプログラム(動いているハーネス)が
+   * 設定を書き換えていることがあるため。確認の画面を開いている間は、差分の前提を動かさない。
+   */
+  function onreturn() {
+    if (document.visibilityState !== 'visible' || modal || quit !== 'idle') return;
+    if (load !== 'ready' || Date.now() - lastFetch < 5000) return;
+    refresh();
   }
 
   function toggle(a: Asset, enabled: boolean, harnesses?: HarnessId[]) {
@@ -133,12 +177,29 @@
     confirm = {
       heading: t(enabled ? 'cf.titleOn' : 'cf.titleOff', { name: a.name }),
       make: () => createPlan({ assetId: a.id, enabled, harnesses }),
+      undoable: true,
     };
   }
 
   function restore(b: Backup) {
     backupsOpen = false;
-    confirm = { heading: t('cf.titleRestore'), make: () => restorePlan(b.id) };
+    confirm = {
+      heading: t('cf.titleRestore'),
+      sub: t('cf.restoreSub', { date: fmtDateTime(b.createdAt), title: b.title }),
+      make: () => restorePlan(b.id),
+      fromBackups: true,
+    };
+  }
+
+  /** 適用した直後の「元に戻す」: いま作ったバックアップへ戻す確認に進む */
+  function undo(backupId: string) {
+    confirm = { heading: t('cf.undoTitle'), make: () => restorePlan(backupId) };
+  }
+
+  /** 戻す確認を「やめる」: バックアップの一覧へ戻る */
+  function backToBackups() {
+    confirm = null;
+    backupsOpen = true;
   }
 
   async function doQuit() {
@@ -153,15 +214,21 @@
   }
 
   const kindTabs = $derived(
-    KINDS.map((k) => ({ id: k, label: t(`kind.${k}`), count: load === 'ready' ? kindCounts[k] : null })),
+    KINDS.map((k) => ({
+      id: k,
+      label: t(`kind.${k}`),
+      count: load === 'ready' ? kindCounts[k] : null,
+      flag: load === 'ready' ? kindUpdates[k] : 0,
+    })),
   );
   const marketReady = $derived(market.load === 'ready');
+  const marketSearching = $derived(queries.explore.trim() !== '');
+  const marketHits = $derived(market.data.items.filter((i) => matchesMarket(i, queries.explore.trim())));
+  const marketCounts = $derived(
+    Object.fromEntries(MARKET_KINDS.map((k) => [k, marketHits.filter((i) => i.kind === k).length])) as Record<MarketKind, number>,
+  );
   const marketTabs = $derived(
-    MARKET_KINDS.map((k) => ({
-      id: k,
-      label: t(`mkind.${k}`),
-      count: marketReady ? market.data.items.filter((i) => i.kind === k).length : null,
-    })),
+    MARKET_KINDS.map((k) => ({ id: k, label: t(`mkind.${k}`), count: marketReady ? marketCounts[k] : null })),
   );
   const authLost = $derived(load === 'auth' || market.load === 'auth');
   const anyOverlay = $derived(overlayOpen || marketOverlay || modal);
@@ -169,14 +236,34 @@
   function clearFilters() {
     queries.mine = '';
     scope = 'all';
-    harnessSel = [...HARNESS_ORDER];
+    harnessSel = [];
     stateSel = 'all';
+  }
+
+  /** 検索欄で ↓ か Enter: 一覧の行へ */
+  function toList() {
+    if (view === 'explore') browse?.focusFirst();
+    else if (rows.length) table?.focusRow(current?.id ?? rows[0].id);
   }
 
   function selectKind(k: Kind) {
     kind = k;
     selectedId = null;
     overlayOpen = false;
+  }
+
+  /** 「ほかの種類に一致」から移る。押したボタンは消えるので、移った先の行(無ければタブ)へ焦点を移す */
+  async function jumpKind(k: Kind) {
+    selectKind(k);
+    await tick();
+    if (rows.length) table?.focusRow(rows[0].id);
+    else document.getElementById(`tab-${k}`)?.focus();
+  }
+
+  async function jumpMarketKind(k: MarketKind) {
+    marketKind = k;
+    await tick();
+    if (!browse?.focusFirst()) document.getElementById(`mtab-${k}`)?.focus();
   }
 
   function open(id: string) {
@@ -208,6 +295,8 @@
   onMount(() => {
     document.documentElement.lang = i18n.lang;
     const mq = matchMedia('(max-width: 1023px)');
+    document.addEventListener('visibilitychange', onreturn);
+    window.addEventListener('focus', onreturn);
     const sync = async () => {
       const wasOverlay = overlayOpen;
       narrow = mq.matches;
@@ -219,7 +308,11 @@
     sync();
     mq.addEventListener('change', sync);
     reload();
-    return () => mq.removeEventListener('change', sync);
+    return () => {
+      mq.removeEventListener('change', sync);
+      document.removeEventListener('visibilitychange', onreturn);
+      window.removeEventListener('focus', onreturn);
+    };
   });
 </script>
 
@@ -241,6 +334,7 @@
         bind:query={queries[view]}
         placeholder={view === 'mine' ? t('search.placeholder') : t('search.placeholderMarket')}
         bind:searchEl
+        ontolist={toList}
         {quit}
         onquit={doQuit}
         onbackups={() => {
@@ -254,9 +348,15 @@
           selected={kind}
           onselect={selectKind}
           label={t('kind.tabs')}
-          summary={load === 'ready' ? t('summary.all', { n: data.assets.length }) : null}
+          summary={load === 'ready'
+            ? searching
+              ? t('summary.hits', { n: hits.length })
+              : t('summary.all', { n: data.assets.length })
+            : null}
           idPrefix="tab"
           controls="work"
+          onreload={load === 'ready' ? refresh : undefined}
+          reloading={refreshing}
         />
       {:else}
         <KindTabs
@@ -264,7 +364,11 @@
           selected={marketKind}
           onselect={(k) => (marketKind = k)}
           label={t('mkind.tabs')}
-          summary={marketReady ? t('msummary.all', { n: fmtCount(market.data.items.length) }) : null}
+          summary={marketReady
+            ? marketSearching
+              ? t('summary.hits', { n: fmtCount(marketHits.length) })
+              : t('msummary.all', { n: fmtCount(market.data.items.length) })
+            : null}
           idPrefix="mtab"
           controls="mwork"
         />
@@ -274,30 +378,31 @@
     <main class="main" inert={modal}>
       {#if view === 'explore'}
         <Browse
+          bind:this={browse}
           kind={marketKind}
+          counts={marketCounts}
+          onkind={jumpMarketKind}
           query={queries.explore}
           {narrow}
           bind:overlayOpen={marketOverlay}
           onclearquery={() => (queries.explore = '')}
         />
       {:else}
-        <div class="work" id="work" role="tabpanel" aria-labelledby="tab-{kind}">
-          <section class="list" inert={overlayOpen} aria-busy={load === 'loading'}>
-            {#if data.errors?.length}
-              <div class="notice" role="status">
-                <Icon name="alert" size={15} />
-                <div>
-                  <p class="notice-title">{t('harness.errorsTitle')}</p>
-                  <ul>{#each data.errors as err, i (i)}<li>{err}</li>{/each}</ul>
-                </div>
-              </div>
-            {/if}
-            {#if harnessErrors.length}
+        <div
+          class="work"
+          class:solo={!narrow && !current && load !== 'loading'}
+          id="work"
+          role="tabpanel"
+          aria-labelledby="tab-{kind}"
+        >
+          <section class="list" inert={overlayOpen} aria-busy={load === 'loading' || refreshing}>
+            {#if data.errors?.length || harnessErrors.length}
               <div class="notice" role="status">
                 <Icon name="alert" size={15} />
                 <div>
                   <p class="notice-title">{t('harness.errorsTitle')}</p>
                   <ul>
+                    {#each data.errors ?? [] as err, i (i)}<li>{err}</li>{/each}
                     {#each harnessErrors as h (h.id)}
                       {#each h.errors ?? [] as err, i (i)}<li><b>{HARNESS_NAME[h.id]}</b>: {err}</li>{/each}
                     {/each}
@@ -337,10 +442,31 @@
                 <div class="state-msg">
                   <h2>{t('list.empty')}</h2>
                   <p>{t('list.emptyHint')}</p>
+                  {#if found.length}
+                    <p class="found">
+                      <b>{t('list.emptyFound')}</b>
+                      {#each data.harnesses as h (h.id)}
+                        <span class:missing={!h.detected}>{HARNESS_NAME[h.id]}{#if !h.detected}<em>{t('harness.notDetected')}</em>{/if}</span>
+                      {/each}
+                    </p>
+                  {:else}
+                    <p>{t('list.emptyNoHarness')}</p>
+                  {/if}
+                  <button type="button" class="plain" onclick={() => (view = 'explore')}>{t('list.openExplore')}</button>
                 </div>
               {:else if rows.length === 0}
                 <div class="state-msg">
                   <h2>{t('list.noMatch')}</h2>
+                  {#if searching && otherKinds.length}
+                    <p>{t('list.noMatchOther')}</p>
+                    <div class="jump">
+                      {#each otherKinds as k (k)}
+                        <button type="button" class="plain" onclick={() => jumpKind(k)}>
+                          {t('list.kindHits', { kind: t(`kind.${k}`), n: kindCounts[k] })}
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
                   {#if filtered}<button type="button" class="plain" onclick={clearFilters}>{t('list.clearFilters')}</button>{/if}
                 </div>
               {:else}
@@ -369,7 +495,7 @@
             {/if}
           </section>
 
-          {#if !narrow}
+          {#if !narrow && (current || load === 'loading')}
             <aside class="detail" aria-label={t('detail.title')}>
               {#if current}
                 <Detail
@@ -379,8 +505,6 @@
                   ontoggle={(on, hs) => toggle(current!, on, hs)}
                   busy={modal}
                 />
-              {:else if load === 'ready' && rows.length > 0}
-                <p class="none">{t('detail.none')}</p>
               {/if}
             </aside>
           {:else if overlayOpen && current}
@@ -402,16 +526,23 @@
   </div>
 
   {#if confirm}
-    <ConfirmDialog
-      heading={confirm.heading}
-      make={confirm.make}
-      onclose={closeModal}
-      onapplied={refresh}
-      onauth={() => {
-        confirm = null;
-        load = 'auth';
-      }}
-    />
+    <!-- 「元に戻す」で別の確認に替わったら、作り直す(前の確認の状態を持ち越さない) -->
+    {#key confirm}
+      <ConfirmDialog
+        heading={confirm.heading}
+        sub={confirm.sub}
+        make={confirm.make}
+        onclose={closeModal}
+        oncancel={confirm.fromBackups ? backToBackups : undefined}
+        onundo={confirm.undoable ? undo : undefined}
+        onbackups={backToBackups}
+        onapplied={refresh}
+        onauth={() => {
+          confirm = null;
+          load = 'auth';
+        }}
+      />
+    {/key}
   {/if}
   {#if backupsOpen}
     <Backups
@@ -466,9 +597,9 @@
   .detail :global(.label) {
     min-height: 100%;
   }
-  .none {
-    color: var(--pack-ink-2);
-    padding: 20px 4px;
+  /* 詳細に出すものが無いとき(0 件・失敗・該当なし)は、一覧を全幅にする */
+  .work.solo {
+    grid-template-columns: minmax(0, 1fr);
   }
   .notice {
     display: flex;
@@ -552,6 +683,40 @@
   }
   .state-msg p {
     color: var(--ink-2);
+  }
+  .found {
+    display: flex;
+    flex-wrap: wrap;
+    max-width: none;
+    gap: 2px 14px;
+    margin-top: 6px;
+    padding: 6px 0;
+    border-top: 1px solid var(--hair);
+    border-bottom: 1px solid var(--hair);
+  }
+  .found b {
+    color: var(--ink);
+    font-weight: 800;
+  }
+  .found span {
+    color: var(--ink);
+  }
+  .found .missing {
+    color: var(--ink-3);
+    border-bottom: 1px dashed currentColor;
+  }
+  .found em {
+    font-style: normal;
+    margin-left: 5px;
+  }
+  .jump {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-width: none;
+  }
+  .jump .plain {
+    margin-top: 2px;
   }
   .plain {
     margin-top: 8px;

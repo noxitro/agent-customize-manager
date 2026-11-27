@@ -2,7 +2,7 @@ import type { Asset, HarnessId, Scope } from './types';
 import { describe, hasUpdate, isDisabled, isUnknownState, sourceLabel } from './labels';
 
 export type ScopeFilter = 'all' | Scope;
-export type StateFilter = 'all' | 'update' | 'disabled';
+export type StateFilter = 'all' | 'update' | 'disabled' | 'unknown';
 export type SortKey = 'updated' | 'name' | 'state';
 export type View = 'mine' | 'explore';
 export type QuitState = 'idle' | 'running' | 'done' | 'failed';
@@ -10,9 +10,8 @@ export type QuitState = 'idle' | 'running' | 'done' | 'failed';
 export interface Filters {
   query: string;
   scope: ScopeFilter;
-  /** 選んだハーネス。検出済みのものを全部選んでいるときは絞り込まない */
+  /** 選んだハーネス。1 つも選んでいなければ絞り込まない */
   harnesses: HarnessId[];
-  allHarnesses: boolean;
   state: StateFilter;
 }
 
@@ -32,13 +31,14 @@ export function baseFilter(list: Asset[], f: Filters): Asset[] {
     (a) =>
       matchesQuery(a, f.query.trim()) &&
       (f.scope === 'all' || a.scope === f.scope) &&
-      (f.allHarnesses || a.readers.some((r) => f.harnesses.includes(r.harness))),
+      (f.harnesses.length === 0 || a.readers.some((r) => f.harnesses.includes(r.harness))),
   );
 }
 
 export function stateFilter(list: Asset[], s: StateFilter): Asset[] {
   if (s === 'update') return list.filter(hasUpdate);
   if (s === 'disabled') return list.filter(isDisabled);
+  if (s === 'unknown') return list.filter(isUnknownState);
   return list;
 }
 

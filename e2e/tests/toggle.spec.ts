@@ -155,11 +155,11 @@ test('skill: 差分を確かめて無効にし、バックアップから戻す'
   await expect(row.getByText('無効', { exact: true })).toBeVisible();
   expect(JSON.parse(readFileSync(settings, 'utf8'))).toEqual({ model: 'sonnet', skillOverrides: { 'e2e-skill': 'off' } });
 
-  // バックアップの一覧 → この時点に戻す → 確認 → 適用
+  // バックアップの一覧 → この変更の前に戻す → 確認 → 適用
   await page.getByRole('button', { name: 'バックアップ' }).click();
   const list = page.getByRole('dialog');
   await expect(list.getByText('「e2e-skill」を Claude Code で無効にする')).toBeVisible();
-  await list.getByRole('button', { name: 'この時点に戻す' }).first().click();
+  await list.getByRole('button', { name: 'この変更の前に戻す' }).first().click();
   await expect(page.getByRole('dialog').getByRole('heading', { name: 'バックアップから戻す' })).toBeVisible();
   await expect(page.getByRole('dialog').getByRole('rowheader', { name: 'skillOverrides.e2e-skill' })).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: '適用', exact: true }).click();
@@ -207,6 +207,46 @@ test('MCP: 値を伏せた差分で台帳へ退避し、詳細から有効に戻
   await stopAcm(page, acm!.proc);
 });
 
+test('適用の直後に「元に戻す」で取り消し、検索で種類を移り、外からの変更は再読み込みで映る', async ({ page }) => {
+  const settings = join(home, '.claude/settings.json');
+  const original = readFileSync(settings);
+  await page.goto(acm!.url);
+  const row = page.getByRole('row', { name: /e2e-skill/ });
+  await row.getByRole('switch').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: '適用', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
+  // 適用した後も、何が変わったかが残る
+  await expect(dialog.locator('.effects')).toContainText('Claude Code');
+
+  // 元に戻す → 戻す確認(差分)→ 適用
+  await dialog.getByRole('button', { name: '元に戻す' }).click();
+  await expect(dialog.getByRole('heading', { name: '直前の変更を元に戻す' })).toBeVisible();
+  await expect(dialog.getByRole('rowheader', { name: 'skillOverrides.e2e-skill' })).toBeVisible();
+  await dialog.getByRole('button', { name: '適用', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
+  // 戻す操作そのものには「元に戻す」を出さない
+  await expect(dialog.getByRole('button', { name: '元に戻す' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: '閉じる' }).click();
+  expect(readFileSync(settings)).toEqual(original);
+  await expect(row.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
+
+  // 検索は種類をまたいで件数を出し、ほかの種類へ移れる(移った先の行に焦点が移る)
+  await page.getByRole('searchbox').fill('e2e-srv');
+  await expect(page.getByRole('tab', { name: /MCP 1/ })).toBeVisible();
+  await page.getByRole('button', { name: 'MCP の 1 件を見る' }).click();
+  await expect(page.getByRole('row', { name: /e2e-srv/ })).toBeFocused();
+  await page.getByRole('searchbox').fill('');
+  await page.getByRole('tab', { name: /Skills/ }).click();
+
+  // ほかのプログラムが無効にした → 再読み込みで一覧に映る
+  writeFileSync(settings, JSON.stringify({ model: 'sonnet', skillOverrides: { 'e2e-skill': 'off' } }));
+  await page.getByRole('button', { name: '再読み込み' }).click();
+  await expect(row.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+
+  await stopAcm(page, acm!.proc);
+});
+
 test('計画の後にファイルが変わったら、適用せずに作り直しを求める', async ({ page }) => {
   const settings = join(home, '.claude/settings.json');
   await page.goto(acm!.url);
@@ -221,8 +261,8 @@ test('計画の後にファイルが変わったら、適用せずに作り直�
   await expect(dialog.getByRole('heading', { name: '適用できませんでした' })).toBeVisible();
   await expect(dialog.getByText(/ほかのプログラムがファイルを書き換えました/)).toBeVisible();
   expect(readFileSync(settings, 'utf8')).toBe(changed);
-  // 作り直すと、新しい内容で差分が出る
-  await dialog.getByRole('button', { name: '作り直す' }).click();
+  // 確かめ直すと、新しい内容で差分が出る
+  await dialog.getByRole('button', { name: '確かめ直す' }).click();
   await dialog.getByRole('button', { name: '適用', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
   expect(JSON.parse(readFileSync(settings, 'utf8'))).toEqual({ model: 'opus', skillOverrides: { 'e2e-skill': 'off' } });
@@ -279,7 +319,7 @@ test(`プラグイン: ${REAL_CLI ? '本物の' : '代役の'} claude を偽 HOM
 
   // 戻す計画には、どの資産がどう戻るかが出る
   await page.getByRole('button', { name: 'バックアップ' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'この時点に戻す' }).first().click();
+  await page.getByRole('dialog').getByRole('button', { name: 'この変更の前に戻す' }).first().click();
   const restore = page.getByRole('dialog');
   await expect(restore.getByRole('heading', { name: 'バックアップから戻す' })).toBeVisible();
   await expect(restore.locator('.effects .an')).toContainText('demo');

@@ -11,6 +11,7 @@
     quit,
     onquit,
     onbackups,
+    ontolist,
     searchEl = $bindable(),
   }: {
     view: View;
@@ -21,8 +22,19 @@
     onquit: () => void;
     /** バックアップの一覧を開く */
     onbackups: () => void;
+    /** 検索欄で ↓ か Enter: 一覧の行へ移る */
+    ontolist: () => void;
     searchEl?: HTMLInputElement;
   } = $props();
+
+  function searchKey(e: KeyboardEvent) {
+    // 変換中の Enter は確定に使う
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'ArrowDown' || e.key === 'Enter') {
+      e.preventDefault();
+      ontolist();
+    }
+  }
 
   const langs: { id: Lang; label: string }[] = [
     { id: 'ja', label: '日本語' },
@@ -51,6 +63,7 @@
       {placeholder}
       autocomplete="off"
       spellcheck="false"
+      onkeydown={searchKey}
     />
     <kbd aria-hidden="true">/</kbd>
   </label>
@@ -158,8 +171,12 @@
     outline: none;
     font-size: var(--fs-3);
   }
+  .search input {
+    text-overflow: ellipsis;
+  }
   .search input::placeholder {
     color: var(--ink-3);
+    text-overflow: ellipsis;
   }
   .search input::-webkit-search-cancel-button {
     filter: grayscale(1);

@@ -34,7 +34,7 @@
   });
   const shown = $derived(rows.slice(0, limit));
 
-  const rowEls: Record<string, HTMLElement> = {};
+  const rowEls: Record<string, HTMLElement> = $state({});
   const tabStop = $derived(shown.some((r) => r.id === selectedId) ? selectedId : (shown[0]?.id ?? null));
 
   async function move(e: KeyboardEvent, i: number) {
@@ -94,7 +94,7 @@
         >{displayName(m)}{#if m.deprecated}<span class="dep">{t('mitem.deprecated')}</span>{/if}</span
       >
       <span role="gridcell" class="c-desc" class:empty={!m.description}>{m.description || t('mlist.noDesc')}</span>
-      <span role="gridcell" class="c-cat" translate="no">{m.catalog}</span>
+      <span role="gridcell" class="c-cat" translate="no" title={m.catalog}>{m.catalog}</span>
       {#if kind !== 'skill'}
         <span role="gridcell" class="c-ver num" translate="no">{m.version ?? '—'}</span>
         <span role="gridcell" class="c-date num" title={fmtDateLong(m.updatedAt)}>{fmtDate(m.updatedAt)}</span>
@@ -104,7 +104,7 @@
         {:else if m.installed === 'sameName'}<span class="st same">{t('minst.sameName')}</span>
         {:else}<span class="vh">{t('minst.no')}</span>{/if}
       </span>
-      <span class="c-meta num" aria-hidden="true" translate="no">{m.catalog}{m.version ? ` ・ ${m.version}` : ''}</span>
+      <span class="c-meta num" aria-hidden="true" translate="no">{m.catalog}{m.version ? `${t('sep.dot')}${m.version}` : ''}</span>
     </div>
   {/each}
 </div>
@@ -144,6 +144,10 @@
   .row:focus-visible {
     outline-offset: -2px;
   }
+  /* 選んだ行では、選択の枠の内側に焦点の輪を出す(重ねると見分けられない) */
+  .row.sel:focus-visible {
+    outline-offset: -5px;
+  }
   .row.sel {
     background: var(--sel);
     box-shadow: inset 0 0 0 2px var(--sel-line);
@@ -182,8 +186,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* 選んだ行の淡緑の上でも 4.5:1 を保つため、淡墨ではなく薄墨にする */
   .c-desc.empty {
-    color: var(--ink-3);
+    color: var(--ink-2);
   }
   .c-ver {
     color: var(--ink-2);
@@ -267,7 +272,10 @@
       line-clamp: 2;
       -webkit-box-orient: vertical;
     }
-    .c-ver {
+    /* 掲載先は 3 段目の左(c-meta)に出すので、列のほうは出さない */
+    .c-ver,
+    .grid .c-cat,
+    .grid.skill .c-cat {
       display: none;
     }
     .c-date {

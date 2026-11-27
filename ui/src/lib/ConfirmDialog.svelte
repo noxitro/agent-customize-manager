@@ -8,15 +8,27 @@
 
   let {
     heading,
+    sub,
     make,
     onclose,
+    oncancel,
+    onundo,
+    onbackups,
     onapplied,
     onauth,
   }: {
     heading: string;
+    /** 見出しの下に添える文(どのバックアップへ戻すのか、など) */
+    sub?: string;
     /** 計画を作る(差分を出すだけで、まだ書かない) */
     make: () => Promise<Plan>;
     onclose: () => void;
+    /** 適用する前に「やめる」(省くと onclose)。バックアップの一覧から来たときは一覧へ戻す */
+    oncancel?: () => void;
+    /** 適用した直後の「元に戻す」(渡したときだけ出す)。いま作ったバックアップの id を受け取る */
+    onundo?: (backupId: string) => void;
+    /** 適用に失敗した後の「バックアップを開く」 */
+    onbackups?: () => void;
     /** 適用できた(一覧を読み直す) */
     onapplied: () => void;
     onauth: () => void;
@@ -67,8 +79,19 @@
     actionEl?.focus();
   }
 
+  /** 適用する前にやめる */
+  function cancel() {
+    (oncancel ?? onclose)();
+  }
+
+  /** 「閉じる」と Esc は同じ出口: 適用した後は閉じ、適用していなければ「やめる」と同じ */
+  function close() {
+    if (phase === 'done') onclose();
+    else cancel();
+  }
+
   function escape() {
-    if (phase !== 'applying') onclose();
+    if (phase !== 'applying') close();
   }
 
   /** 作り直せば通る失敗(ファイルが変わった・期限切れ) */
@@ -88,6 +111,23 @@
     const key = known[err.code];
     return key ? t(key) : err.message || t('cf.err.unknown');
   });
+  /**
+   * サーバーの文をそのまま出すとき(言い換えの無い失敗)は、1 文ずつに分けて先頭だけを太字にし、
+   * CLI の出力は別の枠に出す。「何が起きたか」「いまの状態」「どこに写しがあるか」を読み分けられるように。
+   */
+  const CLI_MARK = 'CLI の出力: ';
+  const raw = $derived(err != null && !['stale', 'verify_failed', 'digest_mismatch', 'plan_not_found', 'network'].includes(err.code) && !!err.message);
+  const errLines = $derived.by(() => {
+    if (!raw) return { lines: [errText], out: '' };
+    const at = errText.indexOf(CLI_MARK);
+    const main = at < 0 ? errText : errText.slice(0, at);
+    const lines = main
+      .split('。')
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .map((x) => `${x}。`);
+    return { lines: lines.length ? lines : [errText], out: at < 0 ? '' : errText.slice(at + CLI_MARK.length) };
+  });
   /** サーバーの文(どのファイルかなど)。言い換えと重ならないときだけ添える */
   const errDetail = $derived(err && known(err.code) && err.message ? err.message : '');
   function known(code: string) {
@@ -106,12 +146,29 @@
   });
 </script>
 
+{#snippet effectList(list: Plan['effects'])}
+  <ul class="effects">
+    {#each list as e, i (i)}
+      <li class:named={e.asset}>
+        {#if e.asset}<span class="an" translate="no">{e.asset.name}<small>{t(`kind.${e.asset.kind}`)}</small></span>{/if}
+        <span class="hn">{HARNESS_NAME[e.harness]}</span>
+        <span class="st" class:dashed={e.before === false} class:dotted={e.before == null}>{stateText(e.before, false)}</span>
+        <span class="arrow"><span class="vh">→</span>
+          <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true"><path d="M1 5h11M8.5 1.5 12 5 8.5 8.5" fill="none" stroke="currentColor" stroke-width="1.5" /></svg>
+        </span>
+        <b class="st" class:dashed={e.after === false} class:dotted={e.after == null}>{stateText(e.after, true)}</b>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
 <Modal labelledby="cf-title" onescape={escape}>
   <header>
     <h2 id="cf-title" bind:this={headingEl} tabindex="-1">
       {phase === 'done' ? t('cf.doneTitle') : phase === 'failed' ? t('cf.failedTitle') : phase === 'planError' ? t('cf.planFailedTitle') : heading}
     </h2>
     {#if phase === 'done' || phase === 'failed' || phase === 'planError'}<p class="sub">{heading}</p>{/if}
+    {#if sub && phase !== 'done'}<p class="sub">{sub}</p>{/if}
   </header>
 
   <div class="status" role="status" aria-live="polite">
@@ -127,31 +184,29 @@
     <div class="alert" role="alert">
       <Icon name="alert" size={15} />
       <div>
-        <p>{errText}</p>
+        {#each errLines.lines as line, i (i)}<p class:detail={i > 0}>{line}</p>{/each}
         {#if errDetail}<p class="detail">{errDetail}</p>{/if}
+        {#if errLines.out}
+          <p class="detail out-title">{t('cf.cliOutput')}</p>
+          <code class="out" translate="no">{errLines.out}</code>
+        {/if}
       </div>
     </div>
   {/if}
 
+  {#if plan && phase === 'done' && plan.effects.length}
+    <!-- 適用した後: 何が変わったかだけを残す -->
+    <dl class="kv">
+      <dt>{t('cf.changed')}</dt>
+      <dd>{@render effectList(plan.effects)}</dd>
+    </dl>
+  {/if}
+
   {#if plan && phase !== 'done'}
-    <dl class="kv" class:dim={phase === 'failed'}>
+    <dl class="kv">
       {#if plan.effects.length}
         <dt>{t('cf.effects')}</dt>
-        <dd>
-          <ul class="effects">
-            {#each plan.effects as e, i (i)}
-              <li class:named={e.asset}>
-                {#if e.asset}<span class="an" translate="no">{e.asset.name}<small>{t(`kind.${e.asset.kind}`)}</small></span>{/if}
-                <span class="hn">{HARNESS_NAME[e.harness]}</span>
-                <span class="st" class:dashed={e.before === false} class:dotted={e.before == null}>{stateText(e.before, false)}</span>
-                <span class="arrow"><span class="vh">→</span>
-                  <svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true"><path d="M1 5h11M8.5 1.5 12 5 8.5 8.5" fill="none" stroke="currentColor" stroke-width="1.5" /></svg>
-                </span>
-                <b class="st" class:dashed={e.after === false} class:dotted={e.after == null}>{stateText(e.after, true)}</b>
-              </li>
-            {/each}
-          </ul>
-        </dd>
+        <dd>{@render effectList(plan.effects)}</dd>
       {/if}
 
       {#if plan.skipped.length}
@@ -185,7 +240,7 @@
             <li class="file">
               <p class="fhead">
                 <span class="path" translate="no">{f.path}</span>
-                <span class="act">{t(`cf.role.${f.role}`)} ・ {f.predicted ? t('cf.predicted') : t(`cf.act.${f.action}`)}</span>
+                <span class="act">{t(`cf.role.${f.role}`)}{t('sep.dot')}{f.predicted ? t('cf.predicted') : t(`cf.act.${f.action}`)}</span>
               </p>
               {#if f.warning}<p class="warn"><Icon name="alert" size={13} />{f.warning}</p>{/if}
               {#if f.summary}<p class="note">{f.summary}</p>{/if}
@@ -229,12 +284,19 @@
       <button type="button" class="primary" bind:this={actionEl} onclick={apply} aria-disabled={phase === 'applying'} aria-busy={phase === 'applying'}>
         {phase === 'applying' ? (plan?.commands?.length ? t('cf.runningCli') : t('cf.applying')) : plan?.commands?.length ? t('cf.applyCli') : t('cf.apply')}
       </button>
-      <button type="button" class="plain" onclick={onclose} aria-disabled={phase === 'applying'} disabled={phase === 'applying'}>{t('cf.cancel')}</button>
+      <button type="button" class="plain" onclick={cancel} aria-disabled={phase === 'applying'} disabled={phase === 'applying'}>{t('cf.cancel')}</button>
     {:else if retryable}
       <button type="button" class="primary" bind:this={actionEl} onclick={load}><Icon name="refresh" size={14} />{t('cf.replan')}</button>
-      <button type="button" class="plain" onclick={onclose}>{t('cf.cancel')}</button>
+      <button type="button" class="plain" onclick={cancel}>{t('cf.cancel')}</button>
     {:else}
-      <button type="button" class="plain" bind:this={actionEl} onclick={onclose}>{t('cf.close')}</button>
+      <button type="button" class="plain" bind:this={actionEl} onclick={close}>{t('cf.close')}</button>
+      {#if phase === 'failed' && onbackups}
+        <button type="button" class="plain" onclick={onbackups}><Icon name="history" size={14} />{t('cf.openBackups')}</button>
+      {/if}
+      {#if phase === 'done' && result && onundo}
+        {@const id = result.backupId}
+        <button type="button" class="plain" onclick={() => onundo(id)}><Icon name="history" size={14} />{t('cf.undo')}</button>
+      {/if}
     {/if}
   </footer>
 </Modal>
@@ -251,11 +313,9 @@
     letter-spacing: -0.01em;
     overflow-wrap: anywhere;
   }
+  /* 開いたときに焦点を置く見出し(操作できる要素ではないので輪は出さない) */
   h2:focus {
     outline: none;
-  }
-  h2:focus-visible {
-    outline: 2px solid var(--focus);
   }
   .sub {
     margin-top: 4px;
@@ -295,13 +355,27 @@
     margin-top: 2px;
     overflow-wrap: anywhere;
   }
+  .alert .out-title {
+    font-weight: 800;
+    margin-top: 6px;
+  }
+  .alert .out {
+    display: block;
+    margin-top: 2px;
+    padding: 4px 8px;
+    background: var(--label);
+    border: 1px solid var(--hair);
+    color: var(--ink);
+    font: var(--fs-1) / 1.6 var(--mono);
+    overflow-wrap: anywhere;
+  }
+  .alert > div {
+    min-width: 0;
+  }
   .kv {
     display: grid;
     grid-template-columns: 112px minmax(0, 1fr);
     margin-top: 2px;
-  }
-  .kv.dim {
-    opacity: 0.6;
   }
   .kv > dt,
   .kv > dd {

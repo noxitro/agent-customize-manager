@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './i18n.svelte';
   import type { SwitchState } from './labels';
 
   let {
@@ -20,6 +21,11 @@
     onchange: () => void;
   } = $props();
 
+  // role="switch" は「一部だけ」を表せないので、名前に添える
+  const named = $derived(
+    state === 'mixed' ? `${label}: ${t('state.partly')}` : state === 'unknown' ? `${label}: ${t('state.unknown')}` : label,
+  );
+
   function click(e: MouseEvent) {
     // 行の「開く」に伝えない
     e.stopPropagation();
@@ -37,7 +43,7 @@
   role="switch"
   class="sw {state}"
   aria-checked={state === 'on'}
-  aria-label={disabled && reason ? `${label}: ${reason}` : label}
+  aria-label={disabled && reason ? `${named}: ${reason}` : named}
   aria-disabled={disabled}
   title={disabled ? reason : undefined}
   {tabindex}
@@ -114,6 +120,14 @@
   }
   .sw[aria-disabled='true'] .track {
     border-style: dashed;
+  }
+  /* 押せない有効: 溝を塗らず破線を見せ、つまみだけを塗る(色の濃さだけで区別しない) */
+  .sw[aria-disabled='true'].on .track {
+    background: none;
+  }
+  .sw[aria-disabled='true'].on .knob {
+    background: currentColor;
+    border-color: currentColor;
   }
   .sw:focus-visible {
     outline-offset: 0;

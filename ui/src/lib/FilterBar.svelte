@@ -30,20 +30,24 @@
 
   const detected = (id: HarnessId) => harnesses.find((h) => h.id === id)?.detected ?? false;
   const scopes: ScopeFilter[] = ['all', 'user', 'project', 'local'];
-  const states: StateFilter[] = ['all', 'update', 'disabled'];
+  /** 「状態不明」は、あるとき(か選んでいるとき)だけ出す */
+  const states = $derived<StateFilter[]>(
+    counts.unknown > 0 || status === 'unknown' ? ['all', 'update', 'disabled', 'unknown'] : ['all', 'update', 'disabled'],
+  );
   const scopeLabel = (s: ScopeFilter) => (s === 'all' ? t('filter.all') : t(`scope.${s}`));
   const stateLabel = (s: StateFilter) =>
-    s === 'all' ? t('filter.all') : s === 'update' ? t('state.update') : t('state.disabled');
-  const stateCount = (s: StateFilter) => (s === 'all' ? counts.all : s === 'update' ? counts.update : counts.disabled);
+    s === 'all' ? t('filter.all') : s === 'update' ? t('state.update') : s === 'disabled' ? t('state.disabled') : t('state.unknown');
+  const stateCount = (s: StateFilter) =>
+    s === 'all' ? counts.all : s === 'update' ? counts.update : s === 'disabled' ? counts.disabled : counts.unknown;
 
   const active = $derived(
     (scope !== 'all' ? 1 : 0) +
       (status !== 'all' ? 1 : 0) +
-      (HARNESS_ORDER.some((h) => detected(h) && !harnessSel.includes(h)) ? 1 : 0),
+      (harnessSel.length > 0 ? 1 : 0),
   );
 
   function toggleHarness(id: HarnessId, on: boolean) {
-    harnessSel = on ? [...harnessSel, id] : harnessSel.filter((h) => h !== id);
+    harnessSel = on ? [...harnessSel.filter((h) => h !== id), id] : harnessSel.filter((h) => h !== id);
   }
 </script>
 
@@ -107,7 +111,6 @@
 
   <p class="sum num" aria-live="polite">
     {shown === kindTotal ? t('list.count', { shown }) : t('list.countOf', { total: kindTotal, shown })}
-    {#if counts.unknown > 0}<span class="unk">{t('status.unknown', { n: counts.unknown })}</span>{/if}
   </p>
 </div>
 
@@ -239,10 +242,6 @@
     color: var(--ink-2);
     font-size: var(--fs-1);
     white-space: nowrap;
-  }
-  .unk {
-    margin-left: 10px;
-    border-bottom: 1.5px dotted currentColor;
   }
   .toggle {
     display: inline-flex;

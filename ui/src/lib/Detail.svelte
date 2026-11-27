@@ -90,7 +90,7 @@
       if (r.switchable || !r.reason) continue;
       out.set(r.reason, [...(out.get(r.reason) ?? []), HARNESS_NAME[r.harness]]);
     }
-    return [...out].map(([reason, names]) => ({ reason, names: names.join('・') }));
+    return [...out].map(([reason, names]) => ({ reason, names: names.join(t('sep.dot').trim()) }));
   });
   const onCount = $derived(sw.filter((r) => r.enabled === true).length);
   const disableNote = $derived(
@@ -99,6 +99,10 @@
       : t('detail.disableNote', { n: onCount }),
   );
   const stateOf = (v: boolean | null) => (v === true ? 'on' : v === false ? 'off' : 'unknown') as 'on' | 'off' | 'unknown';
+  /** 更新元が GitHub の owner/repo と分かるときだけ、そこへのリンクを出す */
+  const repo = $derived(
+    asset.source.kind === 'github' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(asset.source.label) ? asset.source.label : null,
+  );
 </script>
 
 <article class="label" class:overlay aria-labelledby="detail-title">
@@ -126,7 +130,7 @@
       <span class="st" class:dashed={off || partly} class:dotted={unk}>
         {asset.stashed ? t('state.stashed') : off ? t('state.disabled') : unk ? t('state.unknown') : partly ? t('state.partly') : t('state.enabled')}
       </span>
-      <span class="sep">・</span>{t(`scope.${asset.scope}`)}
+      <span class="sep">{t('sep.dot').trim()}</span>{t(`scope.${asset.scope}`)}
       {#if unk}<p class="note">{t('detail.stateUnknown')}</p>{/if}
     </dd>
 
@@ -138,8 +142,10 @@
           {@const ok = detected(h)}
           <li class:dim={!r}>
             <Mark via={r ? r.via : ok ? 'none' : 'missing'} />
-            <span class="hn">{HARNESS_NAME[h]}</span>
-            <span class="via">{r ? t(`via.${r.via}`) : ok ? t('via.none') : t('harness.notDetected')}</span>
+            <span class="who">
+              <span class="hn">{HARNESS_NAME[h]}</span>
+              <span class="via">{r ? t(`via.${r.via}`) : ok ? t('via.none') : t('harness.notDetected')}</span>
+            </span>
             <span class="rs">
               {#if r}
                 <span class="rstate" class:dashed={r.enabled === false} class:dotted={r.enabled == null}>
@@ -208,7 +214,15 @@
     {/if}
 
     <dt>{t('detail.source')}</dt>
-    <dd>{sourceLabel(asset.source)}</dd>
+    <dd>
+      {#if repo}
+        <a class="ext" href="https://github.com/{repo}" target="_blank" rel="noopener noreferrer" translate="no">
+          {repo}<Icon name="external" size={12} /><span class="vh">{t('mlink.external')}</span>
+        </a>
+      {:else}
+        {sourceLabel(asset.source)}
+      {/if}
+    </dd>
 
     <dt>{t('detail.update')}</dt>
     <dd><span class:flag={updateLine.flag}>{updateLine.text}</span></dd>
@@ -300,11 +314,9 @@
     letter-spacing: -0.01em;
     overflow-wrap: anywhere;
   }
+  /* 重ねた詳細を開いたときに焦点を置く見出し(操作できる要素ではないので輪は出さない) */
   h2:focus {
     outline: none;
-  }
-  h2:focus-visible {
-    outline: 2px solid var(--focus);
   }
   .desc {
     margin-top: 4px;
@@ -378,15 +390,21 @@
   }
   .readers li {
     display: grid;
-    grid-template-columns: 12px minmax(0, 1fr) auto auto;
+    grid-template-columns: 12px minmax(0, 1fr) auto;
     gap: 8px;
     align-items: center;
     min-height: 26px;
   }
+  /* 名前と経路は 1 行に並べ、入らない幅では経路を下へ送る(名前は省略しない) */
+  .who {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 8px;
+    min-width: 0;
+  }
   .readers .hn {
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .rs {
     display: inline-flex;
@@ -415,7 +433,23 @@
     color: var(--ink-3);
   }
   .via {
-    text-align: right;
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .readers li.dim .via {
+    color: inherit;
+  }
+  .ext {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    gap: 5px;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+  }
+  .ext:hover {
+    text-decoration-thickness: 2px;
   }
   .sub {
     display: grid;

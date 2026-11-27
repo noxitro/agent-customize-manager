@@ -15,7 +15,7 @@
     type InstalledFilter,
     type MarketSort,
   } from './market.svelte';
-  import type { MarketItem, MarketKind } from './types';
+  import { MARKET_KINDS, type MarketItem, type MarketKind } from './types';
 
   let {
     kind,
@@ -23,12 +23,17 @@
     narrow,
     overlayOpen = $bindable(false),
     onclearquery,
+    counts: kindCounts,
+    onkind,
   }: {
     kind: MarketKind;
     query: string;
     narrow: boolean;
     overlayOpen: boolean;
     onclearquery: () => void;
+    /** 検索語に合う掲載の数(種類ごと)。「ほかの種類に一致」に使う */
+    counts: Record<MarketKind, number>;
+    onkind: (k: MarketKind) => void;
   } = $props();
 
   let origin = $state('all');
@@ -82,6 +87,16 @@
     sources.some((s) => s.state === 'error') ? 'failed' : sources.every((s) => s.state === 'none') ? 'none' : 'empty',
   );
   const filtered = $derived(query.trim() !== '' || origin !== 'all' || installed !== 'all');
+  const otherKinds = $derived(query.trim() === '' ? [] : MARKET_KINDS.filter((k) => k !== kind && kindCounts[k] > 0));
+  const pending = $derived(market.load === 'loading' || market.load === 'idle');
+
+  /** 検索欄で ↓ か Enter: 一覧の行へ */
+  export function focusFirst(): boolean {
+    const id = current?.id ?? rows[0]?.id;
+    if (!id || !table) return false;
+    table.focusRow(id);
+    return true;
+  }
 
   function clearFilters() {
     origin = 'all';
@@ -123,7 +138,7 @@
 
 <svelte:window {onkeydown} />
 
-<div class="work" id="mwork" role="tabpanel" aria-labelledby="mtab-{kind}">
+<div class="work" class:solo={!narrow && !current && !pending} id="mwork" role="tabpanel" aria-labelledby="mtab-{kind}">
   <section class="list" inert={overlayOpen} aria-busy={market.load === 'loading' || market.refreshing}>
     {#if market.load === 'ready' || (market.load === 'loading' && market.data.sources.length)}
       <MarketSources {sources} refreshing={market.refreshing} refreshFailed={market.refreshFailed} onrefresh={refresh} />
@@ -164,6 +179,16 @@
       {:else if rows.length === 0}
         <div class="state-msg">
           <h2>{t('list.noMatch')}</h2>
+          {#if otherKinds.length}
+            <p>{t('list.noMatchOther')}</p>
+            <div class="jump">
+              {#each otherKinds as k (k)}
+                <button type="button" class="plain" onclick={() => onkind(k)}>
+                  {t('list.kindHits', { kind: t(`mkind.${k}`), n: kindCounts[k] })}
+                </button>
+              {/each}
+            </div>
+          {/if}
           {#if filtered}<button type="button" class="plain" onclick={clearFilters}>{t('list.clearFilters')}</button>{/if}
         </div>
       {:else}
@@ -189,12 +214,10 @@
     {/if}
   </section>
 
-  {#if !narrow}
+  {#if !narrow && (current || pending)}
     <aside class="detail" aria-label={t('mdetail.title')}>
       {#if current}
         <MarketDetail item={current} onauth={() => (market.load = 'auth')} />
-      {:else if market.load === 'ready' && rows.length > 0}
-        <p class="none">{t('detail.none')}</p>
       {/if}
     </aside>
   {:else if overlayOpen && current}
@@ -237,9 +260,18 @@
   .detail :global(.label) {
     min-height: 100%;
   }
-  .none {
-    color: var(--pack-ink-2);
-    padding: 20px 4px;
+  /* 詳細に出すものが無いとき(0 件・失敗・該当なし)は、一覧を全幅にする */
+  .work.solo {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .jump {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-width: none;
+  }
+  .jump .plain {
+    margin-top: 2px;
   }
   .legend {
     display: flex;
