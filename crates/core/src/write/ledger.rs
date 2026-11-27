@@ -21,6 +21,7 @@ use super::jsonc_edit::Removed;
 use crate::model::{HarnessId, Kind};
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs};
+use crate::text::{Text, common};
 
 const MAX_LEDGER_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -115,16 +116,16 @@ pub fn is_plain_name(s: &str) -> bool {
 
 /// The ledger as it is on disk: its state (for a plan) and its content.
 /// Missing → empty. Unreadable or broken → an error (never "empty").
-pub fn load(paths: &Paths, fs: &SafeFs) -> Result<(Snap, Ledger), String> {
+pub fn load(paths: &Paths, fs: &SafeFs) -> Result<(Snap, Ledger), Text> {
     let path = paths.ledger_file();
     match fs.read_all(&path, MAX_LEDGER_BYTES) {
         Ok(bytes) => {
-            let ledger: Ledger = serde_json::from_slice(&bytes)
-                .map_err(|_| "~/.acm/disabled/ledger.json の形式が正しくありません".to_string())?;
+            let ledger: Ledger =
+                serde_json::from_slice(&bytes).map_err(|_| common::ledger_invalid())?;
             Ok((Snap::File(bytes), ledger))
         }
         Err(ReadError::NotFound) => Ok((Snap::Absent, Ledger::default())),
-        Err(_) => Err("~/.acm/disabled/ledger.json を読めませんでした".into()),
+        Err(_) => Err(common::ledger_unreadable()),
     }
 }
 

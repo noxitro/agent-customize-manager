@@ -146,6 +146,13 @@ pub enum FetchError {
     Network,
 }
 
+/// For now the Japanese of `Display` in both languages.
+impl crate::text::Localize for FetchError {
+    fn localize(&self, _: crate::text::Lang) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Owned(self.to_string())
+    }
+}
+
 /// The network as the adapters see it.
 pub trait Fetch: Send + Sync {
     fn get(

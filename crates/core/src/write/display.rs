@@ -16,6 +16,7 @@ use super::engine::{Change, CliCommand, Effect, Format, Plan, PlanKind, Role, Sk
 use crate::paths::Paths;
 use crate::scan::mcp::{command_file_name, mask_url};
 use crate::scan::util::Display;
+use crate::text::Text;
 
 /// Lines shown per file at most.
 const MAX_LINES: usize = 60;
@@ -45,9 +46,9 @@ pub struct FileView {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
+    pub summary: Option<Text>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub warning: Option<String>,
+    pub warning: Option<Text>,
     /// The new state is what an external CLI is expected to write (acm
     /// writes nothing; the file is backed up and checked afterwards).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -61,7 +62,7 @@ pub struct PlanView {
     pub id: String,
     pub digest: String,
     pub kind: PlanKind,
-    pub title: String,
+    pub title: Text,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asset_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -72,10 +73,12 @@ pub struct PlanView {
     pub files: Vec<FileView>,
     /// Where the old states go when it is applied (`~` form).
     pub backup_dir: String,
-    pub notes: Vec<String>,
+    pub notes: Vec<Text>,
     /// External commands the plan runs, as they will be started.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<CliCommand>,
+    /// Some value in `files[].lines` is hidden ([`MASK`]).
+    pub masked: bool,
 }
 
 /// How a string at a key path may be shown.
@@ -386,16 +389,18 @@ fn file_view(c: &Change, home: &Display) -> FileView {
     }
     if summary.is_none() && lines.is_empty() {
         summary = Some(match (&c.before, &c.after) {
-            (Snap::Link { target, .. }, Snap::Absent) => format!(
+            (Snap::Link { target, .. }, Snap::Absent) => Text::from(format!(
                 "リンクだけを外します(リンク先 {} はそのまま)",
                 home.path(target)
-            ),
+            )),
             (_, Snap::Link { target, .. }) => {
-                format!("リンクを作ります(リンク先 {})", home.path(target))
+                Text::from(format!("リンクを作ります(リンク先 {})", home.path(target)))
             }
-            (_, Snap::File(b)) => format!("{} バイトのファイルにします", b.len()),
-            (Snap::File(b), Snap::Absent) => format!("{} バイトのファイルを消します", b.len()),
-            _ => String::new(),
+            (_, Snap::File(b)) => Text::from(format!("{} バイトのファイルにします", b.len())),
+            (Snap::File(b), Snap::Absent) => {
+                Text::from(format!("{} バイトのファイルを消します", b.len()))
+            }
+            _ => Text::default(),
         });
     }
     let truncated = lines.len() > MAX_LINES;
@@ -415,6 +420,21 @@ fn file_view(c: &Change, home: &Display) -> FileView {
 /// The screen's view of `plan`.
 pub fn view(paths: &Paths, plan: &Plan) -> PlanView {
     let home = Display::new(paths.home());
+    let files: Vec<FileView> = plan
+        .changes
+        .iter()
+        .map(|c| {
+            let mut f = file_view(c, &home);
+            f.predicted = !plan.commands.is_empty() && c.role == Role::Config;
+            f
+        })
+        .collect();
+    let masked = files.iter().flat_map(|f| &f.lines).any(|l| {
+        [&l.before, &l.after]
+            .into_iter()
+            .flatten()
+            .any(|v| v.contains(MASK))
+    });
     PlanView {
         id: plan.id.clone(),
         digest: plan.digest.clone(),
@@ -425,18 +445,11 @@ pub fn view(paths: &Paths, plan: &Plan) -> PlanView {
         created_at: plan.created_at.clone(),
         effects: plan.effects.clone(),
         skipped: plan.skipped.clone(),
-        files: plan
-            .changes
-            .iter()
-            .map(|c| {
-                let mut f = file_view(c, &home);
-                f.predicted = !plan.commands.is_empty() && c.role == Role::Config;
-                f
-            })
-            .collect(),
+        files,
         backup_dir: home.path(&paths.backups_dir().join(&plan.backup_id)),
         notes: plan.notes.clone(),
         commands: plan.commands.clone(),
+        masked,
     }
 }
 
@@ -455,6 +468,52 @@ mod tests {
             &mut out,
         );
         out
+    }
+
+    /// `masked` says whether a value on the screen is hidden.
+    #[test]
+    fn masked_says_whether_a_value_is_hidden() {
+        use super::super::engine::{Change, Plan};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        let plan = |before: Value, after: Value| {
+            let change = Change {
+                path: paths.claude_settings(),
+                before: Snap::File(serde_json::to_vec(&before).unwrap()),
+                after: Snap::File(serde_json::to_vec(&after).unwrap()),
+                format: Format::Json,
+                role: Role::Config,
+                summary: None,
+                warning: None,
+            };
+            Plan::new(
+                PlanKind::Toggle,
+                crate::text!("題", "Title"),
+                None,
+                Some(false),
+                vec![change],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+        };
+        let v = view(
+            &paths,
+            &plan(json!({}), json!({"skillOverrides": {"pdf": "off"}})),
+        );
+        assert!(!v.masked);
+        assert_eq!(v.title.en(), "Title");
+        let v = view(
+            &paths,
+            &plan(
+                json!({"mcpServers": {"s": {"command": "node", "env": {"K": "SECRET"}}}}),
+                json!({"mcpServers": {}}),
+            ),
+        );
+        assert!(v.masked, "{:?}", v.files);
+        let j = serde_json::to_value(&v).unwrap();
+        assert_eq!(j["masked"], true);
+        assert_eq!(j["title"], json!({"ja": "題", "en": "Title"}));
     }
 
     /// Values are shown by their place in the document, not by key names:

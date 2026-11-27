@@ -46,7 +46,7 @@ impl Ctx<'_> {
         let loaded = match overlaid {
             Some(Some(bytes)) => serde_json::from_slice::<ledger::Ledger>(&bytes)
                 .map(|l| (crate::write::engine::Snap::File(bytes), l))
-                .map_err(|_| "~/.acm/disabled/ledger.json の形式が正しくありません".to_string()),
+                .map_err(|_| crate::text::common::ledger_invalid()),
             Some(None) => Ok((
                 crate::write::engine::Snap::Absent,
                 ledger::Ledger::default(),

@@ -29,3 +29,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Stora
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt", "time", "net", "io-util"] }
 tempfile = "3.27.0"
+# The source scan of `tests/i18n_lint.rs` (both already in Cargo.lock).
+syn = { version = "2.0.119", features = ["full", "visit"] }
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }

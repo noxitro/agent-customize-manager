@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::text::Text;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -122,7 +124,7 @@ pub struct Reader {
     pub switchable: bool,
     /// Why it cannot be switched (when `switchable` is false).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+    pub reason: Option<Text>,
 }
 
 impl Reader {
@@ -184,7 +186,7 @@ pub enum Origin {
         approved: bool,
         /// Off by a record acm does not write (a project's settings file):
         /// why it cannot be switched here.
-        blocked: Option<String>,
+        blocked: Option<Text>,
     },
     Plugin {
         key: String,
@@ -297,7 +299,7 @@ pub struct Asset {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Text>,
     /// Switched off by acm moving it to `~/.acm/disabled/`.
     #[serde(skip_serializing_if = "is_false")]
     pub stashed: bool,
@@ -319,7 +321,7 @@ pub struct Harness {
     pub name: String,
     pub detected: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub errors: Vec<String>,
+    pub errors: Vec<Text>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -328,7 +330,7 @@ pub struct AssetsResponse {
     pub harnesses: Vec<Harness>,
     /// Problems that belong to no harness (acm's own ledger).
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub errors: Vec<String>,
+    pub errors: Vec<Text>,
     /// Which official CLIs were found (plugin switches). Never serialised.
     #[serde(skip)]
     pub cli: CliFound,

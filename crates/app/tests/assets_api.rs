@@ -11,6 +11,24 @@ use common::{json, login, send, start_with_home};
 
 const LONG: Duration = Duration::from_secs(600);
 
+/// `v` with every sentence (`{"ja": …, "en": …}`) replaced by its Japanese
+/// (the core snapshot is the Japanese projection).
+fn japanese(v: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::Object(m)
+            if m.len() == 2
+                && m.get("ja").is_some_and(Value::is_string)
+                && m.get("en").is_some_and(Value::is_string) =>
+        {
+            m["ja"].clone()
+        }
+        Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (k, japanese(v))).collect()),
+        Value::Array(a) => Value::Array(a.into_iter().map(japanese).collect()),
+        other => other,
+    }
+}
+
 fn id_of(body: &serde_json::Value, kind: &str, name: &str) -> String {
     body["assets"]
         .as_array()
@@ -58,7 +76,8 @@ async fn assets_and_content_over_http() {
     assert!(dplug.as_object().unwrap().contains_key("enabled"));
     assert!(dplug["enabled"].is_null());
 
-    // Same JSON as the core snapshot (the HTTP layer adds nothing).
+    // Same JSON as the core snapshot (the HTTP layer adds nothing), once
+    // the sentences are projected to Japanese like the snapshot.
     let snapshot: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -67,7 +86,7 @@ async fn assets_and_content_over_http() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(body, snapshot);
+    assert_eq!(japanese(body.clone()), snapshot);
 
     // Content of a linked skill.
     let id = id_of(&body, "skill", "linked-skill");

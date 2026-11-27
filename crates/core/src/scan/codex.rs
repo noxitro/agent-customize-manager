@@ -15,6 +15,7 @@ use serde_json::Value;
 use super::{Ctx, Extra, Layout, Role, mcp, util};
 use crate::model::{HarnessId, Kind, McpForm, Scope, Source};
 use crate::safefs::normalize;
+use crate::text::Text;
 
 const H: HarnessId = HarnessId::Codex;
 
@@ -241,7 +242,7 @@ impl Ctx<'_> {
                     "{} に記録がないため、有効かどうか分かりません",
                     self.display.path(&config)
                 );
-                self.push_codex_plugin(&name, &market, &key, None, vec![note]);
+                self.push_codex_plugin(&name, &market, &key, None, vec![note.into()]);
             }
         }
     }
@@ -252,7 +253,7 @@ impl Ctx<'_> {
         market: &str,
         key: &str,
         enabled: Option<bool>,
-        mut warnings: Vec<String>,
+        mut warnings: Vec<Text>,
     ) {
         // Names come from config.toml: never let them leave the cache folder.
         let usable = is_path_segment(name) && is_path_segment(market);
@@ -261,7 +262,7 @@ impl Ctx<'_> {
         } else {
             warnings.push(
                 "名前か marketplace に区切り文字(/ \\ : ..)が含まれるため、プラグインのファイルを探していません"
-                    .to_string(),
+                    .into(),
             );
             None
         };
@@ -271,7 +272,7 @@ impl Ctx<'_> {
         };
         warnings.extend(manifest_warnings);
         if dir.is_none() && usable {
-            warnings.push("プラグインのファイル(キャッシュ)が見つかりません".to_string());
+            warnings.push("プラグインのファイル(キャッシュ)が見つかりません".into());
         }
         let (description, updated_at) = match &manifest {
             Some((d, _, file)) => (d.clone(), util::mtime(file)),

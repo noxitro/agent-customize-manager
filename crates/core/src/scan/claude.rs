@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::Ctx;
 use crate::model::{HarnessId, McpForm, Origin, Scope};
+use crate::text::Text;
 
 const H: HarnessId = HarnessId::Claude;
 
@@ -180,7 +181,7 @@ impl Ctx<'_> {
             // are an older form that Claude Code moves into
             // `settings.local.json` at start-up (measured on 2.1.310). A
             // server with no record is "unknown" (null): it will be asked.
-            let mut rejected: Vec<(String, String)> = Vec::new();
+            let mut rejected: Vec<(String, Text)> = Vec::new();
             let mut approved = string_set(project.enabled_mcpjson_servers.as_ref());
             approved.extend(self.claude_mcpjson.approved.iter().cloned());
             let mut approve_all = self.claude_mcpjson.approve_all
@@ -193,9 +194,9 @@ impl Ctx<'_> {
             for n in &self.claude_mcpjson.rejected {
                 rejected.push((
                     n.clone(),
-                    format!(
+                    Text::from(format!(
                         "ユーザーの設定({shown} の disabledMcpjsonServers)で無効になっています。すべてのプロジェクトに効くため、acm では切り替えません"
-                    ),
+                    )),
                 ));
             }
             for n in string_set(project.disabled_mcpjson_servers.as_ref()) {
@@ -213,9 +214,9 @@ impl Ctx<'_> {
                 for n in string_set(s.disabled_mcpjson_servers.as_ref()) {
                     rejected.push((
                         n,
-                        format!(
+                        Text::from(format!(
                             "プロジェクトの設定({shown})で無効になっています。acm はプロジェクトのファイルを書き換えません"
-                        ),
+                        )),
                     ));
                 }
                 approved.extend(string_set(s.enabled_mcpjson_servers.as_ref()));

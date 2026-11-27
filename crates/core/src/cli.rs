@@ -53,6 +53,14 @@ pub enum ResolveError {
     NodeNotFound { shim: PathBuf },
 }
 
+impl ResolveError {
+    /// The sentence for the screen. For now the Japanese of `Display` in
+    /// both languages; the paths are to be shown in the `~` form.
+    pub fn text(&self, _paths: &crate::paths::Paths) -> crate::text::Text {
+        crate::text::Text::from(self.to_string())
+    }
+}
+
 /// The parts of the environment that drive the search.
 #[derive(Debug, Clone, Default)]
 pub struct SearchEnv {
@@ -396,6 +404,15 @@ pub enum RunError {
 }
 
 impl RunError {
+    /// The sentence for the screen. For now the Japanese of `Display` in
+    /// both languages.
+    pub fn text(&self, paths: &crate::paths::Paths) -> crate::text::Text {
+        match self {
+            RunError::Resolve(e) => e.text(paths),
+            other => crate::text::Text::from(other.to_string()),
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             RunError::Resolve(ResolveError::NotFound(_)) => "cli_not_found",

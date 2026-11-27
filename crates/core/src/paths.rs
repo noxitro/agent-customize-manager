@@ -62,6 +62,14 @@ pub enum PathsError {
     NoHome,
 }
 
+impl PathsError {
+    /// The sentence for a message box. For now the Japanese of `Display`
+    /// in both languages.
+    pub fn text(&self) -> crate::text::Text {
+        crate::text::Text::from(self.to_string())
+    }
+}
+
 /// Resolved path table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -317,6 +325,12 @@ impl Paths {
     /// `~/.acm/server.json`: `{pid, port, relaunch_secret}` of the running instance.
     pub fn server_json(&self) -> PathBuf {
         self.state_dir().join("server.json")
+    }
+
+    /// `~/.acm/prefs.json`: what the screen remembers between runs (the
+    /// language, the kind tab and the sort orders).
+    pub fn prefs_json(&self) -> PathBuf {
+        self.state_dir().join("prefs.json")
     }
 
     /// `~/.acm/server.lock`: OS file lock held by the running instance.
@@ -611,6 +625,10 @@ mod tests {
         assert_eq!(
             p.server_json(),
             Path::new("fake-home").join(".acm").join("server.json")
+        );
+        assert_eq!(
+            p.prefs_json(),
+            Path::new("fake-home").join(".acm").join("prefs.json")
         );
         assert_eq!(
             p.log_file(),

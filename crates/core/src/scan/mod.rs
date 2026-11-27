@@ -36,6 +36,7 @@ use crate::model::{
 };
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs, normalize, real_path};
+use crate::text::Text;
 use util::Display;
 
 /// Upper bound for configuration files (JSON).
@@ -109,7 +110,7 @@ struct Location {
     source: Option<Source>,
     lock_updated_at: Option<String>,
     /// Notes found while collecting (e.g. SKILL.md links out of its folder).
-    notes: Vec<String>,
+    notes: Vec<Text>,
     scope: Scope,
 }
 
@@ -126,7 +127,7 @@ struct Ctx<'a> {
     fs: SafeFs,
     display: Display,
     detected: [bool; 5],
-    errors: [Vec<String>; 5],
+    errors: [Vec<Text>; 5],
     locations: Vec<Location>,
     assets: Vec<Asset>,
     /// `~/.claude/settings.json#skillOverrides`
@@ -153,7 +154,7 @@ struct Ctx<'a> {
     /// `permissions.deny` names of `Agent(<name>)` / `Task(<name>)` rules.
     claude_denied_agents: HashSet<String>,
     /// Errors that belong to no harness (acm's ledger).
-    global_errors: Vec<String>,
+    global_errors: Vec<Text>,
     /// Settings files read from memory instead of the disk ([`scan_overlaid`]).
     overlay: Overlay,
     /// Budget of folders for the nested skill search of one root.
@@ -241,7 +242,8 @@ impl<'a> Ctx<'a> {
         self.detected[h.index()]
     }
 
-    fn error(&mut self, h: HarnessId, msg: String) {
+    fn error(&mut self, h: HarnessId, msg: impl Into<Text>) {
+        let msg = msg.into();
         let list = &mut self.errors[h.index()];
         if !list.contains(&msg) {
             list.push(msg);
@@ -371,12 +373,16 @@ impl<'a> Ctx<'a> {
 
     // ---- reading -------------------------------------------------------------
 
-    fn read_failure(&self, path: &Path, e: &ReadError) -> String {
+    fn read_failure(&self, path: &Path, e: &ReadError) -> Text {
         let shown = self.display.path(path);
         match e {
-            ReadError::Denied => format!("{shown} は読みません(認証情報の可能性があるため)"),
-            ReadError::TooLarge => format!("{shown} を読めませんでした(ファイルが大きすぎます)"),
-            _ => format!("{shown} を読めませんでした"),
+            ReadError::Denied => {
+                Text::from(format!("{shown} は読みません(認証情報の可能性があるため)"))
+            }
+            ReadError::TooLarge => Text::from(format!(
+                "{shown} を読めませんでした(ファイルが大きすぎます)"
+            )),
+            _ => Text::from(format!("{shown} を読めませんでした")),
         }
     }
 
@@ -461,7 +467,7 @@ impl<'a> Ctx<'a> {
         let Some(lock) = self.read_json::<Lock>(owner, &path, false) else {
             // Copy a parse error to every harness that reads the shared folder.
             if let Some(msg) = self.errors[owner.index()].last().cloned()
-                && msg.contains(".skill-lock.json")
+                && msg.ja().contains(".skill-lock.json")
             {
                 for h in owners.iter().skip(1) {
                     self.error(*h, msg.clone());
@@ -565,7 +571,7 @@ impl<'a> Ctx<'a> {
                 continue;
             };
             let linked = parent_is_link || is_link;
-            let mut notes: Vec<String> = Vec::new();
+            let mut notes: Vec<Text> = Vec::new();
             let (name, content) = match layout {
                 Layout::Skills => {
                     if !real.is_dir() {
@@ -607,12 +613,12 @@ impl<'a> Ctx<'a> {
                             .and_then(|t| t.parent().map(|d| normalize(d) != normalize(&real)))
                             .unwrap_or(true);
                         if outside {
-                            notes.push(format!(
+                            notes.push(Text::from(format!(
                                 "SKILL.md はフォルダーの外のファイル({})へのリンクです",
                                 real_path(&skill_md)
                                     .map(|t| self.display.path(&t))
                                     .unwrap_or_else(|| "不明".into())
-                            ));
+                            )));
                         }
                     }
                     (file_name.clone(), skill_md)
@@ -742,7 +748,7 @@ impl<'a> Ctx<'a> {
             // Best location first: the one with the most direct reader.
             locs.sort_by_key(|l| l.readers.iter().map(|(r, _)| r.via).min());
             let first = &locs[0];
-            let mut warnings: Vec<String> = Vec::new();
+            let mut warnings: Vec<Text> = Vec::new();
             for loc in &locs {
                 for n in &loc.notes {
                     if !warnings.contains(n) {
@@ -770,9 +776,9 @@ impl<'a> Ctx<'a> {
                             )
                         }
                         None => {
-                            warnings.push(format!(
+                            warnings.push(Text::from(format!(
                                 "{file_label} を読めませんでした(TOML の形式が正しくありません)"
-                            ));
+                            )));
                             (None, String::new())
                         }
                     },
@@ -791,13 +797,15 @@ impl<'a> Ctx<'a> {
                                 (f.name, f.description.unwrap_or_default())
                             }
                             frontmatter::Parsed::Missing => {
-                                warnings.push(format!("{file_label} に frontmatter がありません"));
+                                warnings.push(Text::from(format!(
+                                    "{file_label} に frontmatter がありません"
+                                )));
                                 (None, String::new())
                             }
                             frontmatter::Parsed::Invalid(f) => {
-                                warnings.push(format!(
+                                warnings.push(Text::from(format!(
                                     "{file_label} の frontmatter を解釈できませんでした(YAML の形式が正しくありません)"
-                                ));
+                                )));
                                 fm_disabled = f.disabled == Some(true);
                                 (f.name, f.description.unwrap_or_default())
                             }
@@ -1188,7 +1196,7 @@ impl<'a> Ctx<'a> {
 
     /// `(description, name, file)` of the first readable plugin manifest among
     /// `candidates`, plus warnings for manifests that exist but cannot be read.
-    fn manifest_description(&mut self, candidates: &[PathBuf]) -> (Option<Manifest>, Vec<String>) {
+    fn manifest_description(&mut self, candidates: &[PathBuf]) -> (Option<Manifest>, Vec<Text>) {
         let mut warnings = Vec::new();
         for c in candidates {
             if !c.is_file() {
@@ -1202,10 +1210,10 @@ impl<'a> Ctx<'a> {
                 }
             };
             let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-                warnings.push(format!(
+                warnings.push(Text::from(format!(
                     "{} を読めませんでした(JSON の形式が正しくありません)",
                     self.display.path(c)
-                ));
+                )));
                 continue;
             };
             let desc = v
@@ -1339,8 +1347,12 @@ name: {rel}
         };
         let cut = "~/.agents/skills の下が大きすぎるため、途中までしか読んでいません";
         let r = run(3);
-        let oc = &r.harnesses[HarnessId::Opencode.index()].errors;
-        assert_eq!(oc, &[cut.to_string()], "{oc:?}");
+        let oc: Vec<&str> = r.harnesses[HarnessId::Opencode.index()]
+            .errors
+            .iter()
+            .map(Text::ja)
+            .collect();
+        assert_eq!(oc, [cut], "{oc:?}");
         assert!(
             !r.assets.iter().any(|a| a.name == "zz/deep"),
             "cut before zz"

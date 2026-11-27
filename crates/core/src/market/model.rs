@@ -4,6 +4,7 @@
 use serde::Serialize;
 
 use crate::model::HarnessId;
+use crate::text::Text;
 
 /// What a listing offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -228,7 +229,7 @@ pub struct SourceStatus {
     pub catalogs: Vec<String>,
     /// Problems and notes, already worded for the UI.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub messages: Vec<String>,
+    pub messages: Vec<Text>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limited: Option<Limited>,
 }
@@ -259,5 +260,5 @@ pub struct MarketDetail {
     pub origin: Option<Origin>,
     /// Why the detail could not be fetched (the item itself is still shown).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
+    pub message: Option<Text>,
 }

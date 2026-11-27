@@ -8,7 +8,6 @@
 //! temporary name first and then renamed over the old one.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -18,8 +17,6 @@ use crate::scan::util::asset_id;
 
 /// How long a copy is used without asking the network again.
 pub const TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// Makes temporary file names unique within the process.
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Cache files larger than this are ignored (a response is at most 5 MB).
 const MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
@@ -96,26 +93,13 @@ impl Cache {
         (e.url == key).then_some(e)
     }
 
-    /// Writes `entry` atomically (temporary file, then rename).
+    /// Writes `entry` atomically ([`crate::fsutil::write_atomic`]).
     pub fn store(&self, source: &str, entry: &Entry) -> std::io::Result<()> {
         let f = self.file(source, &entry.url);
         let dir = f.parent().expect("cache file has a parent");
         std::fs::create_dir_all(dir)?;
         let data = serde_json::to_vec(entry).map_err(std::io::Error::other)?;
-        // Process id plus a counter: two writers of the same entry (in this
-        // process or another acm) never share a temporary file.
-        let tmp = dir.join(format!(
-            ".{}.{}-{}.tmp",
-            f.file_name().unwrap_or_default().to_string_lossy(),
-            std::process::id(),
-            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::write(&tmp, &data)?;
-        if let Err(e) = std::fs::rename(&tmp, &f) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-        Ok(())
+        crate::fsutil::write_atomic(&f, &data)
     }
 
     /// `true` when `entry` was confirmed less than [`TTL`] before `now`.

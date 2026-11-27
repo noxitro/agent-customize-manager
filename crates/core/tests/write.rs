@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use acm_core::model::{Asset, AssetsResponse, HarnessId, Kind};
 use acm_core::paths::Paths;
 use acm_core::scan;
+use acm_core::text::Text;
 use acm_core::write::display;
 use acm_core::write::engine::{
     self, Change, Format, Hooks, LinkKind, Plan, PlanKind, Role, Snap, WriteError,
@@ -346,7 +347,7 @@ fn credential_files_are_never_written() {
     // A hand-made plan aimed at it is refused at apply time too.
     let forged = Plan::new(
         PlanKind::Toggle,
-        "forged".into(),
+        Text::verbatim("forged"),
         None,
         Some(false),
         vec![Change {
@@ -481,7 +482,7 @@ fn links_are_removed_and_recreated_as_links() {
     );
     let p = Plan::new(
         PlanKind::Toggle,
-        "unlink".into(),
+        Text::verbatim("unlink"),
         None,
         Some(false),
         vec![Change {

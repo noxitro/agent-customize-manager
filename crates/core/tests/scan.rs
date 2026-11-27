@@ -30,8 +30,13 @@ fn state_in(a: &Asset, h: HarnessId) -> Option<bool> {
         .and_then(|r| r.enabled)
 }
 
-fn errors(r: &AssetsResponse, h: HarnessId) -> &[String] {
-    &r.harnesses[h.index()].errors
+/// The harness's errors, in Japanese.
+fn errors(r: &AssetsResponse, h: HarnessId) -> Vec<String> {
+    r.harnesses[h.index()]
+        .errors
+        .iter()
+        .map(|e| e.ja().to_string())
+        .collect()
 }
 
 #[test]
@@ -290,12 +295,18 @@ fn broken_plugin_files_are_reported() {
     assert!(
         demo.warnings
             .iter()
-            .any(|w| w.contains("plugin.json") && w.contains("JSON の形式が正しくありません")),
+            .any(|w| w.ja().contains("plugin.json")
+                && w.ja().contains("JSON の形式が正しくありません")),
         "{:?}",
         demo.warnings
     );
     let cplug = find(&r, Kind::Plugin, "cplug");
-    assert!(cplug.warnings.iter().any(|w| w.contains("plugin.json")));
+    assert!(
+        cplug
+            .warnings
+            .iter()
+            .any(|w| w.ja().contains("plugin.json"))
+    );
     let cl = errors(&r, HarnessId::Claude);
     assert!(
         cl.iter()
@@ -374,7 +385,7 @@ fn links_to_credentials_never_expose_them() {
             .unwrap_or_else(|| panic!("{n}"));
         assert_eq!(a.description, "");
         assert!(
-            a.warnings.iter().any(|w| w.contains("読みません")),
+            a.warnings.iter().any(|w| w.ja().contains("読みません")),
             "{n}: {:?}",
             a.warnings
         );
@@ -410,7 +421,7 @@ fn skill_md_linking_outside_its_folder_is_flagged() {
     assert!(
         a.warnings
             .iter()
-            .any(|w| w.contains("フォルダーの外") && w.contains("~/notes/elsewhere.md")),
+            .any(|w| w.ja().contains("フォルダーの外") && w.ja().contains("~/notes/elsewhere.md")),
         "{:?}",
         a.warnings
     );
@@ -427,14 +438,14 @@ fn frontmatter_problems_become_warnings() {
     assert!(
         nofm.warnings
             .iter()
-            .any(|w| w.contains("frontmatter がありません"))
+            .any(|w| w.ja().contains("frontmatter がありません"))
     );
     let bad = find(&r, Kind::Skill, "bad-yaml");
     assert_eq!(bad.description, "Use when: things");
     assert!(
         bad.warnings
             .iter()
-            .any(|w| w.contains("解釈できませんでした"))
+            .any(|w| w.ja().contains("解釈できませんでした"))
     );
 }
 
@@ -683,12 +694,32 @@ fn optional_symlink_is_treated_like_a_junction() {
     assert!(readers(a).contains(&(HarnessId::Claude, Via::Link)));
 }
 
-/// Full JSON of the fixture. Set `UPDATE_SNAPSHOTS=1` to rewrite it.
+/// `v` with every sentence (`{"ja": …, "en": …}`) replaced by its Japanese.
+fn japanese(v: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::Object(m)
+            if m.len() == 2
+                && m.get("ja").is_some_and(Value::is_string)
+                && m.get("en").is_some_and(Value::is_string) =>
+        {
+            m["ja"].clone()
+        }
+        Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (k, japanese(v))).collect()),
+        Value::Array(a) => Value::Array(a.into_iter().map(japanese).collect()),
+        other => other,
+    }
+}
+
+/// Full JSON of the fixture, projected to Japanese (the sentences carry
+/// both languages; the snapshot did not change when the English came in).
+/// Set `UPDATE_SNAPSHOTS=1` to rewrite it.
 #[test]
 fn snapshot_of_full_response() {
     let fx = fixture::build();
     let r = scan::scan(&fx.paths);
-    let actual = serde_json::to_string_pretty(&r).unwrap() + "\n";
+    let actual =
+        serde_json::to_string_pretty(&japanese(serde_json::to_value(&r).unwrap())).unwrap() + "\n";
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("snapshots")
@@ -812,7 +843,12 @@ fn codex_assets() {
     assert_eq!(find(&r, Kind::Plugin, "cx-plugin-off").enabled, Some(false));
     let orphan = find(&r, Kind::Plugin, "cx-orphan");
     assert_eq!(orphan.enabled, None);
-    assert!(orphan.warnings.iter().any(|w| w.contains("記録がない")));
+    assert!(
+        orphan
+            .warnings
+            .iter()
+            .any(|w| w.ja().contains("記録がない"))
+    );
     let ps = find(&r, Kind::Skill, "cx-plugin-skill");
     assert_eq!(readers(ps), [(HarnessId::Codex, Via::Plugin)]);
     assert_eq!(ps.source.label, "cx-plugin");
@@ -997,7 +1033,7 @@ fn other_harness_credentials_are_denied() {
     for i in 0..4 {
         let a = find(&r, Kind::Skill, &format!("cred-{i}"));
         assert!(
-            a.warnings.iter().any(|w| w.contains("読みません")),
+            a.warnings.iter().any(|w| w.ja().contains("読みません")),
             "{i}: {:?}",
             a.warnings
         );
@@ -1036,7 +1072,7 @@ fn codex_plugin_names_cannot_leave_the_cache() {
             .find(|a| a.kind == Kind::Plugin && a.name == name)
             .unwrap_or_else(|| panic!("{name} missing"));
         assert!(
-            a.warnings.iter().any(|w| w.contains("区切り文字")),
+            a.warnings.iter().any(|w| w.ja().contains("区切り文字")),
             "{name}: {:?}",
             a.warnings
         );
@@ -1110,7 +1146,7 @@ fn moved_credential_locations_are_denied() {
     for i in 0..creds.len() {
         let a = find(&r, Kind::Skill, &format!("moved-cred-{i}"));
         assert!(
-            a.warnings.iter().any(|w| w.contains("読みません")),
+            a.warnings.iter().any(|w| w.ja().contains("読みません")),
             "{i}: {:?}",
             a.warnings
         );
