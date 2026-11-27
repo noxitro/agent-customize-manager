@@ -32,7 +32,10 @@ export class WriteError extends Error {
   constructor(
     public code: string,
     public problem: Problem,
-    /** 全文(サーバーの message)。失敗の描き方を problem の構造に替えるまでの、仮の表示に使う */
+    /**
+     * 全文(サーバーの message)。{ja, en} ならサーバーは構造(problem)も返している。
+     * 文字列だけのとき(開発用の fixture)の仮の表示に使う
+     */
     public text: TextLike = '',
   ) {
     super(code);

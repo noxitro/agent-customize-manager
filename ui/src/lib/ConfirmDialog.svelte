@@ -119,14 +119,32 @@
     return key ? t(key) : errMessage || t('cf.err.unknown');
   });
   /**
+   * サーバーが失敗を構造(lines・state・left・backup・cliOutput)で返したか。
+   * 今のサーバーは message を {ja, en} で返す。開発用の fixture は文字列の message だけなので、仮の分け方で描く
+   */
+  const structured = $derived(err != null && err.text != null && typeof err.text === 'object');
+  /**
    * サーバーの文をそのまま出すとき(言い換えの無い失敗)は、1 文ずつに分けて先頭だけを太字にし、
    * CLI の出力は別の枠に出す。「何が起きたか」「いまの状態」「どこに写しがあるか」を読み分けられるように。
-   * (仮の分け方。problem の lines・state・backup・cliOutput で描く形に替える)
+   * 構造で返したときはその順(何が起きたか → acm がどうしたか → 戻していないパス → 写しの場所 → CLI の出力)に描き、
+   * 文字列だけのときは仮に句点と CLI の出力の目印で分ける
    */
   const CLI_MARK = 'CLI の出力: ';
   const raw = $derived(err != null && !['stale', 'verify_failed', 'digest_mismatch', 'plan_not_found', 'network'].includes(err.code) && !!errMessage);
   const errLines = $derived.by(() => {
-    if (!raw) return { lines: [errText], out: '' };
+    const none = { left: [] as string[], backup: '' };
+    if (!raw || !err) return { lines: [errText], out: '', ...none };
+    if (structured) {
+      const p = err.problem;
+      const lines = p.lines.map(tx).filter(Boolean);
+      const state = tx(p.state);
+      return {
+        lines: [...(lines.length ? lines : [t('cf.err.unknown')]), ...(state ? [state] : [])],
+        left: p.left,
+        backup: tx(p.backup),
+        out: p.cliOutput ?? '',
+      };
+    }
     const at = errText.indexOf(CLI_MARK);
     const main = at < 0 ? errText : errText.slice(0, at);
     const lines = main
@@ -134,10 +152,17 @@
       .map((x) => x.trim())
       .filter(Boolean)
       .map((x) => `${x}。`);
-    return { lines: lines.length ? lines : [errText], out: at < 0 ? '' : errText.slice(at + CLI_MARK.length) };
+    return { lines: lines.length ? lines : [errText], out: at < 0 ? '' : errText.slice(at + CLI_MARK.length), ...none };
   });
-  /** サーバーの文(どのファイルかなど)。言い換えと重ならないときだけ添える */
-  const errDetail = $derived(err && known(err.code) ? errMessage : '');
+  /**
+   * サーバーの文(どのファイルかなど)。言い換えと重ならないときだけ添える。
+   * 構造で返したときは lines だけにし、state(「計画を作り直してください」など)は言い換えと重なるので出さない
+   */
+  const errDetail = $derived.by((): string[] => {
+    if (!err || !known(err.code)) return [];
+    if (structured) return err.problem.lines.map(tx).filter(Boolean);
+    return errMessage ? [errMessage] : [];
+  });
   function known(code: string) {
     return ['stale', 'verify_failed'].includes(code);
   }
@@ -207,7 +232,12 @@
       <Icon name="alert" size={15} />
       <div>
         {#each errLines.lines as line, i (i)}<p class:detail={i > 0}>{line}</p>{/each}
-        {#if errDetail}<p class="detail">{errDetail}</p>{/if}
+        {#each errDetail as line, i (i)}<p class="detail">{line}</p>{/each}
+        {#if errLines.left.length}
+          <p class="detail">{t('cf.err.left')}</p>
+          <ul class="left" translate="no">{#each errLines.left as p, i (i)}<li>{p}</li>{/each}</ul>
+        {/if}
+        {#if errLines.backup}<p class="detail">{errLines.backup}</p>{/if}
         {#if errLines.out}
           <p class="detail out-title">{t('cf.cliOutput')}</p>
           <code class="out" translate="no">{errLines.out}</code>
@@ -383,6 +413,13 @@
   .alert .out-title {
     font-weight: 800;
     margin-top: 6px;
+  }
+  .alert .left {
+    margin: 2px 0 0;
+    padding-left: 1.4em;
+    color: var(--ink);
+    font: var(--fs-1) / 1.6 var(--mono);
+    overflow-wrap: anywhere;
   }
   .alert .out {
     display: block;
