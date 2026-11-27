@@ -306,7 +306,7 @@ fn a_moved_cli_folder_is_not_switched() {
     let r = scan::scan(&paths);
     let demo = find(&r, "demo");
     assert!(!demo.readers[0].switchable);
-    let reason = demo.readers[0].reason.as_deref().unwrap();
+    let reason = demo.readers[0].reason.as_ref().unwrap().ja();
     assert!(reason.contains("CLAUDE_CONFIG_DIR"), "{reason}");
     assert_eq!(
         plan(&paths, "demo", false).unwrap_err().code(),
@@ -317,6 +317,7 @@ fn a_moved_cli_folder_is_not_switched() {
     let paths = e.paths.clone().with_cli_moved("COPILOT_HOME");
     let r = scan::scan(&paths);
     let reason = find(&r, "cplug").readers[0].reason.clone().unwrap();
+    let reason = reason.ja();
     assert!(reason.contains("COPILOT_HOME"), "{reason}");
     assert!(find(&r, "demo").readers[0].switchable);
 }
@@ -348,8 +349,9 @@ fn plugin_keys_are_checked() {
         assert!(
             a.readers[0]
                 .reason
-                .as_deref()
+                .as_ref()
                 .unwrap()
+                .ja()
                 .contains("使えない文字")
         );
         let err = plan(&e.paths, name, false).unwrap_err();
@@ -367,16 +369,18 @@ fn a_missing_cli_is_reported() {
     assert!(
         demo.readers[0]
             .reason
-            .as_deref()
+            .as_ref()
             .unwrap()
+            .ja()
             .contains("CLI(claude)が見つかりません")
     );
     let cplug = find(&r, "cplug");
     assert!(
         cplug.readers[0]
             .reason
-            .as_deref()
+            .as_ref()
             .unwrap()
+            .ja()
             .contains("CLI(copilot)が見つかりません")
     );
     // Copilot plugins installed without a marketplace stay read-only.
@@ -386,8 +390,9 @@ fn a_missing_cli_is_reported() {
     assert!(
         dplug.readers[0]
             .reason
-            .as_deref()
+            .as_ref()
             .unwrap()
+            .ja()
             .contains("config.json")
     );
 }
@@ -507,20 +512,22 @@ fn a_plugin_switch_that_hangs_is_stopped() {
     assert!(matches!(err, WriteError::Cli { .. }));
 }
 
-/// The plan shows what the command resolved to (`~` form).
+/// The plan shows what the command resolved to (`~` form): the file that
+/// runs, and the program that runs it.
 #[test]
 fn the_plan_shows_the_file_that_runs() {
     let e = env();
     let p = plan(&e.paths, "demo", false).unwrap();
     let shown = &p.commands[0].resolved;
-    assert!(
-        shown.starts_with("~/stub-bin/node_modules/stub/claude.js("),
-        "{shown}"
-    );
-    assert!(shown.ends_with("node.exe で実行)"), "{shown}");
-    assert!(!shown.contains(&*e.fx.home.to_string_lossy()), "{shown}");
+    assert_eq!(shown, "~/stub-bin/node_modules/stub/claude.js");
+    let runner = p.commands[0].runner.as_deref().unwrap();
+    assert!(runner.ends_with("node.exe"), "{runner}");
+    for s in [shown.as_str(), runner] {
+        assert!(!s.contains(&*e.fx.home.to_string_lossy()), "{s}");
+    }
     let view = serde_json::to_value(display::view(&e.paths, &p)).unwrap();
     assert_eq!(view["commands"][0]["resolved"], shown.as_str());
+    assert_eq!(view["commands"][0]["runner"], runner);
 }
 
 /// The approval covers the commands: what runs, what it resolved to, and
@@ -642,7 +649,8 @@ fn restoring_a_cli_switch_carries_a_note() {
     assert!(
         r.notes
             .iter()
-            .any(|n| n.contains("設定ファイルを直接書き戻します") && n.contains("食い違う")),
+            .any(|n| n.ja().contains("設定ファイルを直接書き戻します")
+                && n.ja().contains("食い違う")),
         "{:?}",
         r.notes
     );

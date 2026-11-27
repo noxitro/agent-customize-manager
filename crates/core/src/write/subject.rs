@@ -1,0 +1,444 @@
+//! What a plan (and the backup it leaves) is about, kept as a structure so
+//! its title can be written in any language when it is shown.
+//!
+//! `manifest.json` keeps both: `subject` (this) and `title` (the Japanese
+//! title, which older versions of acm require). Reading is lenient: a
+//! `subject` that does not fit is ignored, and a backup written before
+//! `subject` existed gets one from its title when the title has one of the
+//! two shapes acm wrote ([`Subject::from_legacy_title`]).
+//!
+//! A restore of a restore does not nest its title: it counts (`depth`)
+//! from the innermost switch (`バックアップから戻す(×2): …`).
+
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::model::HarnessId;
+use crate::text::{self, Sep, Text};
+
+/// A switch: an asset turned on or off in some harnesses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToggleSubject {
+    pub asset_name: String,
+    pub harnesses: Vec<HarnessId>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Subject {
+    Toggle(ToggleSubject),
+    #[serde(rename_all = "camelCase")]
+    Restore {
+        /// The backup that is put back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of_id: Option<String>,
+        /// The innermost switch, when it is known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<ToggleSubject>,
+        /// How many restores deep (1 or more).
+        #[serde(default = "one")]
+        depth: u32,
+        /// The title of what is put back, when `base` is not known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        legacy_title: Option<String>,
+    },
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// `バックアップから戻す: `: the start of a restore's title.
+const RESTORE_PREFIX: &str = "バックアップから戻す: "; // i18n-allow: 古い題名を読む
+/// `バックアップから戻す(×n): `: the same, `n` restores deep.
+const RESTORE_COUNT_START: &str = "バックアップから戻す(×"; // i18n-allow: 古い題名を読む
+const RESTORE_COUNT_END: &str = "): ";
+const ON_SUFFIX: &str = " で有効にする"; // i18n-allow: 古い題名を読む
+const OFF_SUFFIX: &str = " で無効にする"; // i18n-allow: 古い題名を読む
+
+impl ToggleSubject {
+    pub fn title(&self) -> Text {
+        let who = text::list(&self.harnesses, Sep::Dot);
+        if self.enabled {
+            crate::text!(
+                "「{name}」を {who} で有効にする",
+                "Enable “{name}” in {who}",
+                name = self.asset_name,
+                who = who,
+            )
+        } else {
+            crate::text!(
+                "「{name}」を {who} で無効にする",
+                "Disable “{name}” in {who}",
+                name = self.asset_name,
+                who = who,
+            )
+        }
+    }
+
+    /// `「{name}」を {who} で{有効|無効}にする`, the title acm wrote for a
+    /// switch (with the harnesses' names, joined with `・`).
+    fn from_legacy_title(t: &str) -> Option<ToggleSubject> {
+        let (rest, enabled) = if let Some(r) = t.strip_suffix(ON_SUFFIX) {
+            (r, true)
+        } else {
+            (t.strip_suffix(OFF_SUFFIX)?, false)
+        };
+        // From the right: a name may hold `」を ` itself.
+        let (left, who) = rest.rsplit_once("」を ")?; // i18n-allow: 古い題名を読む
+        let name = left.strip_prefix('「')?; // i18n-allow: 古い題名を読む
+        if name.is_empty() {
+            return None;
+        }
+        let harnesses = who
+            .split('・') // i18n-allow: 古い題名を読む
+            .map(|w| HarnessId::ALL.into_iter().find(|h| h.name() == w))
+            .collect::<Option<Vec<_>>>()?;
+        Some(ToggleSubject {
+            asset_name: name.to_string(),
+            harnesses,
+            enabled,
+        })
+    }
+}
+
+impl Subject {
+    /// The title in both languages.
+    pub fn title(&self) -> Text {
+        match self {
+            Subject::Toggle(t) => t.title(),
+            Subject::Restore {
+                base,
+                depth,
+                legacy_title,
+                ..
+            } => {
+                let inner = match (base, legacy_title) {
+                    (Some(b), _) => b.title(),
+                    // The old title is shown as it was written.
+                    (None, Some(t)) => Text::verbatim(t.as_str()),
+                    (None, None) => {
+                        return crate::text!("バックアップから戻す", "Restore from backup");
+                    }
+                };
+                if *depth <= 1 {
+                    crate::text!(
+                        "バックアップから戻す: {inner}",
+                        "Restore from backup: {inner}",
+                        inner = inner,
+                    )
+                } else {
+                    crate::text!(
+                        "バックアップから戻す(×{depth}): {inner}",
+                        "Restore from backup (×{depth}): {inner}",
+                        depth = *depth,
+                        inner = inner,
+                    )
+                }
+            }
+        }
+    }
+
+    /// The subject of a plan that restores backup `of_id`, made from that
+    /// backup's subject (or, when it has none, its title `src_title`).
+    pub fn restore_of(of_id: &str, src: Option<&Subject>, src_title: &str) -> Subject {
+        let of_id = Some(of_id.to_string());
+        match src {
+            Some(Subject::Toggle(t)) => Subject::Restore {
+                of_id,
+                base: Some(t.clone()),
+                depth: 1,
+                legacy_title: None,
+            },
+            Some(Subject::Restore {
+                base,
+                depth,
+                legacy_title,
+                ..
+            }) => Subject::Restore {
+                of_id,
+                base: base.clone(),
+                depth: (*depth).max(1).saturating_add(1),
+                legacy_title: legacy_title.clone(),
+            },
+            None => Subject::Restore {
+                of_id,
+                base: None,
+                depth: 1,
+                legacy_title: Some(src_title.to_string()),
+            },
+        }
+    }
+
+    /// A subject from a title written before subjects were kept. `None`
+    /// when the title has neither shape (it is then shown as it is).
+    ///
+    /// 1. `バックアップから戻す: ` (or `バックアップから戻す(×n): `) is taken
+    ///    off the front as often as it is there, adding 1 (or `n`) to the
+    ///    depth each time;
+    /// 2. what is left must be a switch's title (see
+    ///    `ToggleSubject::from_legacy_title`), with harness names acm knows.
+    ///
+    /// A restore whose inner title is not a switch's keeps that title as it
+    /// is (`legacy_title`), so the restore of it does not nest.
+    pub fn from_legacy_title(t: &str) -> Option<Subject> {
+        let mut rest = t;
+        let mut depth: u32 = 0;
+        loop {
+            if let Some(r) = rest.strip_prefix(RESTORE_PREFIX) {
+                rest = r;
+                depth = depth.saturating_add(1);
+                continue;
+            }
+            if let Some(r) = rest.strip_prefix(RESTORE_COUNT_START)
+                && let Some((n, r)) = r.split_once(RESTORE_COUNT_END)
+                && !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(n) = n.parse::<u32>()
+                && n >= 1
+            {
+                rest = r;
+                depth = depth.saturating_add(n);
+                continue;
+            }
+            break;
+        }
+        let base = ToggleSubject::from_legacy_title(rest);
+        if depth == 0 {
+            return base.map(Subject::Toggle);
+        }
+        Some(Subject::Restore {
+            of_id: None,
+            legacy_title: base.is_none().then(|| rest.to_string()),
+            base,
+            depth,
+        })
+    }
+}
+
+/// `deserialize_with` for `manifest.json`'s `subject`: a value that is not
+/// a subject this version knows (another `type`, a broken one) is `None`,
+/// so the backup still shows up in the list.
+pub fn lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Subject>, D::Error> {
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// The title of a backup: from its subject, else from its stored title
+/// when that has a known shape, else the stored title as it is.
+pub fn title_for(subject: Option<&Subject>, stored_title: &str) -> Text {
+    if let Some(s) = subject {
+        return s.title();
+    }
+    match Subject::from_legacy_title(stored_title) {
+        Some(s) => s.title(),
+        None => Text::verbatim(stored_title),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn toggle(name: &str, harnesses: &[HarnessId], enabled: bool) -> ToggleSubject {
+        ToggleSubject {
+            asset_name: name.into(),
+            harnesses: harnesses.to_vec(),
+            enabled,
+        }
+    }
+
+    fn restore(base: Option<ToggleSubject>, depth: u32, legacy: Option<&str>) -> Subject {
+        Subject::Restore {
+            of_id: None,
+            base,
+            depth,
+            legacy_title: legacy.map(str::to_string),
+        }
+    }
+
+    /// Titles as acm wrote them (the two shapes have not changed since the
+    /// switches came in), and what they are read as.
+    #[test]
+    fn legacy_titles_are_read() {
+        use HarnessId::*;
+        let x_off = toggle("x", &[Codex], false);
+        let cases: Vec<(&str, Option<Subject>)> = vec![
+            (
+                "「e2e-skill」を Claude Code で無効にする",
+                Some(Subject::Toggle(toggle("e2e-skill", &[Claude], false))),
+            ),
+            (
+                "「a」を b」を Copilot・OpenCode で有効にする",
+                Some(Subject::Toggle(toggle(
+                    "a」を b",
+                    &[Copilot, Opencode],
+                    true,
+                ))),
+            ),
+            (
+                "バックアップから戻す: 「x」を Codex で無効にする",
+                Some(restore(Some(x_off.clone()), 1, None)),
+            ),
+            (
+                "バックアップから戻す: バックアップから戻す: 「x」を Codex で無効にする",
+                Some(restore(Some(x_off.clone()), 2, None)),
+            ),
+            // The count of a restore title adds its own depth.
+            (
+                "バックアップから戻す(×2): 「x」を Codex で無効にする",
+                Some(restore(Some(x_off.clone()), 2, None)),
+            ),
+            (
+                "バックアップから戻す: バックアップから戻す(×3): 「x」を Codex で無効にする",
+                Some(restore(Some(x_off.clone()), 4, None)),
+            ),
+            // A restore of something that is not a switch keeps its title.
+            (
+                "バックアップから戻す: 何か",
+                Some(restore(None, 1, Some("何か"))),
+            ),
+            (
+                "バックアップから戻す: バックアップから戻す: 何か",
+                Some(restore(None, 2, Some("何か"))),
+            ),
+            ("「x」を Claude Code・Foo で無効にする", None),
+            ("「x」をClaude Code で無効にする", None),
+            ("「x」を Claude Code で消す", None),
+            ("x」を Claude Code で無効にする", None),
+            ("「」を Claude Code で無効にする", None),
+            ("何か", None),
+            ("", None),
+        ];
+        for (title, want) in cases {
+            assert_eq!(Subject::from_legacy_title(title), want, "{title}");
+        }
+    }
+
+    #[test]
+    fn titles_in_both_languages() {
+        use HarnessId::*;
+        let t = Subject::Toggle(toggle("e2e-skill", &[Claude, Copilot], false)).title();
+        assert_eq!(t.ja(), "「e2e-skill」を Claude Code・Copilot で無効にする");
+        assert_eq!(t.en(), "Disable “e2e-skill” in Claude Code, Copilot");
+        let on = toggle("p", &[Codex], true);
+        assert_eq!(
+            Subject::Toggle(on.clone()).title().en(),
+            "Enable “p” in Codex"
+        );
+        let t = restore(Some(on.clone()), 1, None).title();
+        assert_eq!(t.ja(), "バックアップから戻す: 「p」を Codex で有効にする");
+        assert_eq!(t.en(), "Restore from backup: Enable “p” in Codex");
+        let t = restore(Some(on), 2, None).title();
+        assert_eq!(
+            t.ja(),
+            "バックアップから戻す(×2): 「p」を Codex で有効にする"
+        );
+        assert_eq!(t.en(), "Restore from backup (×2): Enable “p” in Codex");
+        let t = restore(None, 1, Some("何か")).title();
+        assert_eq!(t.ja(), "バックアップから戻す: 何か");
+        assert_eq!(t.en(), "Restore from backup: 何か");
+        let t = restore(None, 3, Some("何か")).title();
+        assert_eq!(t.ja(), "バックアップから戻す(×3): 何か");
+    }
+
+    /// Every title acm writes reads back as the same subject.
+    #[test]
+    fn written_titles_read_back() {
+        use HarnessId::*;
+        let base = toggle("a」を b", &[Claude, Opencode, Strata], true);
+        for s in [
+            Subject::Toggle(base.clone()),
+            restore(Some(base.clone()), 1, None),
+            restore(Some(base.clone()), 5, None),
+            restore(None, 1, Some("何か")),
+            restore(None, 2, Some("何か")),
+        ] {
+            assert_eq!(Subject::from_legacy_title(s.title().ja()), Some(s.clone()));
+        }
+    }
+
+    #[test]
+    fn restores_count_instead_of_nesting() {
+        use HarnessId::*;
+        let base = toggle("x", &[Claude], false);
+        let first = Subject::restore_of("id1", Some(&Subject::Toggle(base.clone())), "ignored");
+        assert_eq!(
+            first,
+            Subject::Restore {
+                of_id: Some("id1".into()),
+                base: Some(base.clone()),
+                depth: 1,
+                legacy_title: None
+            }
+        );
+        let second = Subject::restore_of("id2", Some(&first), "ignored");
+        assert_eq!(
+            second.title().ja(),
+            "バックアップから戻す(×2): 「x」を Claude Code で無効にする"
+        );
+        let unknown = Subject::restore_of("id3", None, "何か");
+        assert_eq!(unknown.title().ja(), "バックアップから戻す: 何か");
+        let again = Subject::restore_of("id4", Some(&unknown), "ignored");
+        assert_eq!(again.title().ja(), "バックアップから戻す(×2): 何か");
+    }
+
+    #[test]
+    fn serialised_shape() {
+        use HarnessId::*;
+        let s = Subject::Toggle(toggle("x", &[Claude, Codex], false));
+        assert_eq!(
+            serde_json::to_value(&s).unwrap(),
+            serde_json::json!({"type": "toggle", "assetName": "x", "harnesses": ["claude", "codex"], "enabled": false})
+        );
+        let r = Subject::restore_of("20261127-101500-1a2b3c", Some(&s), "");
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["type"], "restore");
+        assert_eq!(v["ofId"], "20261127-101500-1a2b3c");
+        assert_eq!(v["depth"], 1);
+        assert_eq!(v["base"]["assetName"], "x");
+        assert!(v.get("legacyTitle").is_none());
+        let back: Subject = serde_json::from_value(v).unwrap();
+        assert_eq!(back, r);
+        // `depth` defaults to 1.
+        let r: Subject =
+            serde_json::from_value(serde_json::json!({"type": "restore", "legacyTitle": "t"}))
+                .unwrap();
+        assert_eq!(r, restore(None, 1, Some("t")));
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Holder {
+        #[serde(default, deserialize_with = "lenient")]
+        subject: Option<Subject>,
+    }
+
+    #[test]
+    fn unknown_subjects_are_ignored() {
+        let read = |j: &str| serde_json::from_str::<Holder>(j).unwrap().subject;
+        assert_eq!(read("{}"), None);
+        assert_eq!(read(r#"{"subject": null}"#), None);
+        assert_eq!(read(r#"{"subject": {"type": "future", "x": 1}}"#), None);
+        assert_eq!(read(r#"{"subject": {"type": "toggle"}}"#), None);
+        assert_eq!(read(r#"{"subject": "text"}"#), None);
+        assert_eq!(
+            read(
+                r#"{"subject": {"type": "toggle", "assetName": "x", "harnesses": ["claude"], "enabled": true}}"#
+            ),
+            Some(Subject::Toggle(toggle("x", &[HarnessId::Claude], true)))
+        );
+    }
+
+    #[test]
+    fn title_for_falls_back_in_order() {
+        let s = Subject::Toggle(toggle("x", &[HarnessId::Codex], true));
+        assert_eq!(title_for(Some(&s), "stored").en(), "Enable “x” in Codex");
+        assert_eq!(
+            title_for(None, "「x」を Codex で有効にする").en(),
+            "Enable “x” in Codex"
+        );
+        let t = title_for(None, "手で書いた題名");
+        assert_eq!((t.ja(), t.en()), ("手で書いた題名", "手で書いた題名"));
+    }
+}

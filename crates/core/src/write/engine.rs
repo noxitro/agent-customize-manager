@@ -34,6 +34,8 @@ use crate::model::HarnessId;
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs, normalize};
 use crate::scan::util::{Display, iso8601};
+use crate::text::{BackupAt, Describe, Problem, Text};
+use crate::write::subject::Subject;
 
 /// Largest file acm rewrites or backs up.
 pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
@@ -41,45 +43,47 @@ pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 /// One application at a time in this process.
 static APPLY_LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Why a write (or a plan of one) failed. The screen gets its
+/// [`Describe::problem`]; `Display` is the Japanese message (logs, tests).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteError {
-    #[error("{0} には書き込みません(認証情報の可能性があるため)")]
+    /// A file on the deny-list (`~` form).
     Denied(String),
-    #[error("{0}")]
-    Link(String),
-    #[error("{0} が計画の後に変わりました。計画を作り直してください")]
+    Link(Text),
+    /// A path that changed after the plan was made (`~` form).
     Stale(String),
-    #[error("{0} を読めませんでした({1})")]
-    Parse(String, String),
-    #[error("{0}")]
-    Unsupported(String),
-    #[error("{0}")]
-    Io(String),
-    #[error("書いた後の確認で {0} が計画と違いました。元に戻しました")]
+    /// What an external CLI starts changed after the plan was made (the
+    /// CLI's name). Its code is `stale` too: a new plan gets through.
+    StaleLaunch(String),
+    /// A file that cannot be read as what it is (`~` form, why).
+    Parse(String, Text),
+    Unsupported(Text),
+    Io(Text),
+    /// The check after writing found this path (`~` form) different.
     Verify(String),
-    #[error("{0}")]
-    Backup(String),
+    Backup(Text),
     /// An external CLI did not leave the expected state (or could not run).
     /// Nothing is put back: the CLI may have changed its own state too.
-    #[error("{reason}。acm は元に戻していません。書き換える前の設定は {dir} にあります{output}")]
     Cli {
         code: &'static str,
-        reason: String,
-        /// `。CLI の出力: ...` (summarised, home shown as `~`), or empty.
-        output: String,
+        reason: Text,
+        /// What the CLI printed (summarised, home shown as `~`).
+        output: Option<String>,
+        /// The backup folder (`~` form).
         dir: String,
     },
     /// An external CLI could not be started; nothing was written or run.
-    #[error("{reason}。何も実行していません")]
-    CliStart { code: &'static str, reason: String },
+    CliStart {
+        code: &'static str,
+        reason: Text,
+    },
     /// A write failed and some paths could not be put back.
-    #[error(
-        "書き込みに失敗し({cause})、次のパスは元に戻していません: {left}(ほかのプログラムが書き換えていたか、読めなかったか、書き戻せなかったため)。書き換える前のファイルは {dir} にあります"
-    )]
     RollbackFailed {
-        cause: String,
-        /// The paths left as they are (`~` form), joined with `、`.
-        left: String,
+        /// The lines of the failure that started it.
+        cause: Vec<Text>,
+        /// The paths left as they are (`~` form).
+        left: Vec<String>,
+        /// The backup folder (`~` form).
         dir: String,
     },
 }
@@ -89,7 +93,7 @@ impl WriteError {
         match self {
             WriteError::Denied(_) => "denied",
             WriteError::Link(_) => "link",
-            WriteError::Stale(_) => "stale",
+            WriteError::Stale(_) | WriteError::StaleLaunch(_) => "stale",
             WriteError::Parse(..) => "parse",
             WriteError::Unsupported(_) => "unsupported",
             WriteError::Io(_) => "io",
@@ -100,6 +104,122 @@ impl WriteError {
         }
     }
 }
+
+/// "Make the plan again", the state of a stale plan.
+fn replan() -> Text {
+    crate::text!("計画を作り直してください。", "Check again.")
+}
+
+impl Describe for WriteError {
+    fn code(&self) -> &'static str {
+        WriteError::code(self)
+    }
+
+    fn problem(&self) -> Problem {
+        match self {
+            WriteError::Denied(p) => Problem::line(crate::text!(
+                "{p} には書き込みません(認証情報の可能性があるため)。",
+                "acm does not write {p} (it may hold credentials).",
+                p = p,
+            )),
+            WriteError::Link(t)
+            | WriteError::Unsupported(t)
+            | WriteError::Io(t)
+            | WriteError::Backup(t) => Problem::line(t.clone()),
+            WriteError::Stale(p) => Problem {
+                lines: vec![crate::text!(
+                    "{p} が計画の後に変わりました。",
+                    "{p} changed after the plan was made.",
+                    p = p,
+                )],
+                state: Some(replan()),
+                ..Problem::default()
+            },
+            WriteError::StaleLaunch(prog) => Problem {
+                lines: vec![crate::text!(
+                    "CLI({prog})の起動先が計画の後に変わりました。",
+                    "The program the {prog} CLI runs changed after the plan was made.",
+                    prog = prog,
+                )],
+                state: Some(replan()),
+                ..Problem::default()
+            },
+            WriteError::Parse(p, why) => Problem::line(crate::text!(
+                "{p} を読めませんでした({why})。",
+                "Could not read {p} ({why}).",
+                p = p,
+                why = why,
+            )),
+            WriteError::Verify(p) => Problem {
+                lines: vec![crate::text!(
+                    "書いた後の確認で {p} が計画と違いました。",
+                    "After writing, {p} did not match the plan.",
+                    p = p,
+                )],
+                state: Some(crate::text!("元に戻しました。", "acm put everything back.")),
+                ..Problem::default()
+            },
+            WriteError::Cli {
+                reason,
+                output,
+                dir,
+                ..
+            } => Problem {
+                lines: vec![reason.as_sentence()],
+                state: Some(crate::text!(
+                    "acm は元に戻していません。",
+                    "acm has not undone anything."
+                )),
+                backup: Some(BackupAt {
+                    dir: dir.clone(),
+                    text: crate::text!(
+                        "書き換える前の設定は {dir} にあります。",
+                        "The settings from before the change are in {dir}.",
+                        dir = dir,
+                    ),
+                }),
+                cli_output: output.clone(),
+                ..Problem::default()
+            },
+            WriteError::CliStart { reason, .. } => Problem {
+                lines: vec![reason.as_sentence()],
+                state: Some(crate::text!("何も実行していません。", "Nothing was run.")),
+                ..Problem::default()
+            },
+            WriteError::RollbackFailed { cause, left, dir } => Problem {
+                lines: std::iter::once(crate::text!(
+                    "書き込みに失敗しました。",
+                    "The write failed."
+                ))
+                .chain(cause.iter().map(Text::as_sentence))
+                .collect(),
+                state: Some(crate::text!(
+                    "一部のパスを元に戻せませんでした(ほかのプログラムが書き換えていたか、読めなかったか、書き戻せなかったため)。",
+                    "acm could not put some paths back (another program had changed them, or acm could not read or write them)."
+                )),
+                left: left.clone(),
+                backup: Some(BackupAt {
+                    dir: dir.clone(),
+                    text: crate::text!(
+                        "書き換える前のファイルは {dir} にあります。",
+                        "The files from before the change are in {dir}.",
+                        dir = dir,
+                    ),
+                }),
+                cli_output: None,
+            },
+        }
+    }
+}
+
+/// The Japanese message (`Describe::problem`'s, in one piece).
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.problem().message().ja())
+    }
+}
+
+impl std::error::Error for WriteError {}
 
 /// Kind of a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,9 +313,9 @@ pub struct Change {
     pub format: Format,
     pub role: Role,
     /// Shown instead of a diff (the ledger, a moved file).
-    pub summary: Option<String>,
+    pub summary: Option<Text>,
     /// Shown next to the file (a restore that loses a later change).
-    pub warning: Option<String>,
+    pub warning: Option<Text>,
 }
 
 /// Predicted state of one harness.
@@ -228,9 +348,14 @@ pub struct CliCommand {
     /// An allow-listed command name (`claude`, `copilot`).
     pub program: String,
     pub args: Vec<String>,
-    /// What `program` resolved to when the plan was made, for the person
-    /// to see (`~` form, user folder names hidden).
+    /// The file `program` resolved to when the plan was made, for the
+    /// person to see (`~` form, user folder names hidden): the JS entry of
+    /// an npm shim, or the executable itself.
     pub resolved: String,
+    /// The program that runs `resolved` when that is another one
+    /// (`node.exe` for an npm shim), in the same form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
     /// The resolved executable and its leading arguments (the JS entry of
     /// an npm shim). The plan is stale when it resolves differently.
     #[serde(skip)]
@@ -256,14 +381,15 @@ impl CliCommand {
             .collect()
     }
 
-    /// A resolved command for the person: the file run, and the program
-    /// that runs it when that is another one (`node.exe` for an npm shim).
-    pub fn launch_shown(paths: &Paths, spec: &crate::cli::LaunchSpec) -> String {
+    /// A resolved command for the person ([`CliCommand::resolved`] and
+    /// [`CliCommand::runner`]): the file run, and the program that runs it
+    /// when that is another one (`node.exe` for an npm shim).
+    pub fn launch_shown(paths: &Paths, spec: &crate::cli::LaunchSpec) -> (String, Option<String>) {
         let d = Display::new(paths.home());
         let show = |p: &Path| crate::scan::util::mask_user_dirs(&d.path(p));
         match spec.args.first() {
-            Some(entry) => format!("{}({} で実行)", show(Path::new(entry)), show(&spec.program)),
-            None => show(&spec.program),
+            Some(entry) => (show(Path::new(entry)), Some(show(&spec.program))),
+            None => (show(&spec.program), None),
         }
     }
 }
@@ -273,7 +399,7 @@ impl CliCommand {
 #[serde(rename_all = "camelCase")]
 pub struct Skipped {
     pub harness: HarnessId,
-    pub reason: String,
+    pub reason: Text,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,13 +417,16 @@ pub struct Plan {
     pub digest: String,
     pub created_at: String,
     pub kind: PlanKind,
-    pub title: String,
+    pub title: Text,
+    /// What the plan is about, kept in its backup so the title can be
+    /// written in any language later ([`Plan::with_subject`]).
+    pub subject: Option<Subject>,
     pub asset_id: Option<String>,
     pub enabled: Option<bool>,
     pub changes: Vec<Change>,
     pub effects: Vec<Effect>,
     pub skipped: Vec<Skipped>,
-    pub notes: Vec<String>,
+    pub notes: Vec<Text>,
     /// Folder name under `~/.acm/backups/` used when it is applied.
     pub backup_id: String,
     /// External commands to run instead of writing `changes` (whose new
@@ -376,13 +505,13 @@ impl Plan {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         kind: PlanKind,
-        title: String,
+        title: Text,
         asset_id: Option<String>,
         enabled: Option<bool>,
         changes: Vec<Change>,
         effects: Vec<Effect>,
         skipped: Vec<Skipped>,
-        notes: Vec<String>,
+        notes: Vec<Text>,
     ) -> Self {
         let id = new_id();
         let now = SystemTime::now();
@@ -392,6 +521,7 @@ impl Plan {
             created_at: iso8601(now).unwrap_or_default(),
             kind,
             title,
+            subject: None,
             asset_id,
             enabled,
             changes,
@@ -407,6 +537,13 @@ impl Plan {
     pub fn with_commands(mut self, commands: Vec<CliCommand>) -> Self {
         self.digest = plan_digest(&self.id, &self.changes, &commands);
         self.commands = commands;
+        self
+    }
+
+    /// Says what the plan is about; the title becomes the subject's.
+    pub fn with_subject(mut self, subject: Subject) -> Self {
+        self.title = subject.title();
+        self.subject = Some(subject);
         self
     }
 }
@@ -438,28 +575,28 @@ pub fn check_path(
         return Err(WriteError::Denied(shown(paths, path)));
     }
     if !path.is_absolute() {
-        return Err(WriteError::Unsupported(format!(
+        return Err(WriteError::Unsupported(Text::from(format!(
             "{} は絶対パスではありません",
             shown(paths, path)
-        )));
+        ))));
     }
     for a in path.ancestors().skip(1) {
         if a.parent().is_none() {
             break;
         }
         if is_link(a) {
-            return Err(WriteError::Link(format!(
+            return Err(WriteError::Link(Text::from(format!(
                 "{} はリンクの先にあるため書き込みません(リンク: {})",
                 shown(paths, path),
                 shown(paths, a)
-            )));
+            ))));
         }
     }
     if !link_ok && is_link(path) {
-        return Err(WriteError::Link(format!(
+        return Err(WriteError::Link(Text::from(format!(
             "{} はリンクのため書き込みません(リンク先を書き換えることになるため)",
             shown(paths, path)
-        )));
+        ))));
     }
     Ok(())
 }
@@ -491,19 +628,19 @@ pub fn snap_of(paths: &Paths, fs: &SafeFs, path: &Path) -> Result<Snap, WriteErr
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Snap::Absent),
         Err(_) => {
-            return Err(WriteError::Io(format!(
+            return Err(WriteError::Io(Text::from(format!(
                 "{} を確かめられませんでした",
                 shown(paths, path)
-            )));
+            ))));
         }
     };
     let ft = meta.file_type();
     if ft.is_symlink() {
         let target = std::fs::read_link(path).map_err(|_| {
-            WriteError::Io(format!(
+            WriteError::Io(Text::from(format!(
                 "{} のリンク先を読めませんでした",
                 shown(paths, path)
-            ))
+            )))
         })?;
         return Ok(Snap::Link {
             target,
@@ -511,23 +648,23 @@ pub fn snap_of(paths: &Paths, fs: &SafeFs, path: &Path) -> Result<Snap, WriteErr
         });
     }
     if ft.is_dir() {
-        return Err(WriteError::Unsupported(format!(
+        return Err(WriteError::Unsupported(Text::from(format!(
             "{} はフォルダーです",
             shown(paths, path)
-        )));
+        ))));
     }
     match fs.read_all(path, MAX_FILE_BYTES) {
         Ok(b) => Ok(Snap::File(b)),
         Err(ReadError::NotFound) => Ok(Snap::Absent),
         Err(ReadError::Denied) => Err(WriteError::Denied(shown(paths, path))),
-        Err(ReadError::TooLarge) => Err(WriteError::Unsupported(format!(
+        Err(ReadError::TooLarge) => Err(WriteError::Unsupported(Text::from(format!(
             "{} が大きすぎます",
             shown(paths, path)
-        ))),
-        Err(ReadError::Io(_)) => Err(WriteError::Io(format!(
+        )))),
+        Err(ReadError::Io(_)) => Err(WriteError::Io(Text::from(format!(
             "{} を読めませんでした",
             shown(paths, path)
-        ))),
+        )))),
     }
 }
 
@@ -542,7 +679,10 @@ fn ensure_unchanged(paths: &Paths, fs: &SafeFs, c: &Change) -> Result<(), WriteE
 }
 
 fn io(paths: &Paths, p: &Path, what: &str) -> WriteError {
-    WriteError::Io(format!("{} を{what}できませんでした", shown(paths, p)))
+    WriteError::Io(Text::from(format!(
+        "{} を{what}できませんでした",
+        shown(paths, p)
+    )))
 }
 
 /// Creates the folder of `path` when it lies under `~/.acm`; elsewhere the
@@ -556,25 +696,12 @@ fn ensure_parent(paths: &Paths, path: &Path) -> Result<(), WriteError> {
     }
     let under_state = normalize(parent).starts_with(&normalize(&paths.state_dir()));
     if !under_state {
-        return Err(WriteError::Unsupported(format!(
+        return Err(WriteError::Unsupported(Text::from(format!(
             "{} のフォルダーがありません",
             shown(paths, path)
-        )));
+        ))));
     }
     std::fs::create_dir_all(parent).map_err(|_| io(paths, parent, "作成"))
-}
-
-fn temp_name(path: &Path) -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!(
-        ".{name}.acm-{}-{}.tmp",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ))
 }
 
 /// Removes whatever is at `path`: a file, or a link (the link only).
@@ -590,10 +717,10 @@ fn remove_existing(paths: &Paths, path: &Path) -> Result<(), WriteError> {
             LinkKind::Dir | LinkKind::Junction => std::fs::remove_dir(path),
         }
     } else if ft.is_dir() {
-        return Err(WriteError::Unsupported(format!(
+        return Err(WriteError::Unsupported(Text::from(format!(
             "{} はフォルダーです",
             shown(paths, path)
-        )));
+        ))));
     } else {
         std::fs::remove_file(path)
     };
@@ -704,7 +831,8 @@ fn put(
     match to {
         Snap::File(bytes) => {
             ensure_parent(paths, path).map_err(untouched)?;
-            let tmp = temp_name(path);
+            // Like `fsutil::write_atomic`, with one more look before the swap.
+            let tmp = crate::fsutil::temp_path(path);
             let written = (|| {
                 use std::io::Write;
                 let mut f = std::fs::File::create_new(&tmp)?;
@@ -810,7 +938,18 @@ pub struct Manifest {
     pub id: String,
     pub created_at: String,
     pub kind: PlanKind,
+    /// The plan's title in Japanese. Always written: older versions of acm
+    /// need it (a manifest without it is left out of their list).
     pub title: String,
+    /// What the plan was about ([`Plan::subject`]); the title on the
+    /// screen is made from it ([`backup_title`]). Read leniently: a subject
+    /// this version does not know is `None`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::write::subject::lenient"
+    )]
+    pub subject: Option<Subject>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asset_id: Option<String>,
     /// `pending` while writing, then `applied` or `rolledBack`.
@@ -856,10 +995,10 @@ fn backup(paths: &Paths, plan: &Plan) -> Result<(PathBuf, Manifest), WriteError>
                 // Read the copy back: a backup that is not there is no backup.
                 let back = std::fs::read(&blob).map_err(|_| io(paths, &blob, "バックアップ"))?;
                 if &back != bytes {
-                    return Err(WriteError::Backup(format!(
+                    return Err(WriteError::Backup(Text::from(format!(
                         "{} のバックアップが元と一致しません",
                         shown(paths, &c.path)
-                    )));
+                    ))));
                 }
                 e.before = "file".into();
                 e.blob = Some(name);
@@ -877,7 +1016,8 @@ fn backup(paths: &Paths, plan: &Plan) -> Result<(PathBuf, Manifest), WriteError>
         id: plan.backup_id.clone(),
         created_at: plan.created_at.clone(),
         kind: plan.kind,
-        title: plan.title.clone(),
+        title: plan.title.ja().to_owned(),
+        subject: plan.subject.clone(),
         asset_id: plan.asset_id.clone(),
         status: "pending".into(),
         entries,
@@ -902,6 +1042,13 @@ pub fn list_backups(paths: &Paths) -> Vec<Manifest> {
         .collect();
     out.sort_by(|a, b| b.id.cmp(&a.id));
     out
+}
+
+/// The title of a backup as the screen shows it.
+pub fn backup_title(m: &Manifest) -> Text {
+    // For now the stored (Japanese) title; it is to be made from
+    // `m.subject` (`subject::title_for`) with the other sentences here.
+    Text::from(m.title.clone())
 }
 
 /// One backup by id.
@@ -979,9 +1126,8 @@ pub fn plan_restore(paths: &Paths, id: &str) -> Result<Plan, WriteError> {
         if now.same(&target) {
             continue;
         }
-        let warning = (now.digest() != e.after_digest).then(|| {
-            "acm が書いた後にも変わっています。戻すと、その後の変更も消えます".to_string()
-        });
+        let warning = (now.digest() != e.after_digest)
+            .then(|| "acm が書いた後にも変わっています。戻すと、その後の変更も消えます".into());
         changes.push(Change {
             path: e.path.clone(),
             before: now,
@@ -998,18 +1144,18 @@ pub fn plan_restore(paths: &Paths, id: &str) -> Result<Plan, WriteError> {
         ));
     }
     let effects = restore_effects(paths, &changes);
-    let mut notes = Vec::new();
+    let mut notes: Vec<Text> = Vec::new();
     if !m.commands.is_empty() {
         let mut programs = m.commands.clone();
         programs.dedup();
-        notes.push(format!(
+        notes.push(Text::from(format!(
             "この記録は公式の CLI({})で切り替えたときのものです。戻すときは CLI を使わず、設定ファイルを直接書き戻します。CLI が自分で持っている記録と食い違うことがあります",
             programs.join("・")
-        ));
+        )));
     }
     Ok(Plan::new(
         PlanKind::Restore,
-        format!("バックアップから戻す: {}", m.title),
+        Text::from(format!("バックアップから戻す: {}", m.title)),
         m.asset_id.clone(),
         None,
         changes,
@@ -1244,13 +1390,11 @@ pub fn apply(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
         return Err(if restored {
             e
         } else {
-            let cause = match &e {
-                WriteError::Verify(p) => format!("書いた後の確認で {p} が計画と違いました"),
-                other => other.to_string(),
-            };
+            // What happened, without what acm did about it (it did not put
+            // everything back after all).
             WriteError::RollbackFailed {
-                cause,
-                left: left.join("、"),
+                cause: e.problem().lines,
+                left,
                 dir: shown(paths, &dir),
             }
         });
@@ -1377,27 +1521,23 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
         let spec =
             crate::cli::resolve_in(&cmd.program, &search).map_err(|e| WriteError::CliStart {
                 code: crate::cli::RunError::Resolve(e.clone()).code(),
-                reason: e.to_string(),
+                reason: e.text(paths),
             })?;
         if CliCommand::launch_of(&spec) != cmd.launch {
-            return Err(WriteError::Stale(format!("CLI({})の起動先", cmd.program)));
+            return Err(WriteError::StaleLaunch(cmd.program.clone()));
         }
         specs.push(spec);
     }
     let (dir, mut manifest) = backup(paths, plan)?;
     let shown_dir = shown(paths, &dir);
-    let fail = |manifest: &mut Manifest, code: &'static str, reason: String, output: String| {
+    let fail = |manifest: &mut Manifest, code: &'static str, reason: Text, output: String| {
         manifest.status = "failed".into();
         let _ = write_manifest(paths, &dir, manifest);
         log::warn!("外部コマンドでの切り替えに失敗しました({code})");
         WriteError::Cli {
             code,
             reason,
-            output: if output.is_empty() {
-                String::new()
-            } else {
-                format!("。CLI の出力: {output}")
-            },
+            output: (!output.is_empty()).then_some(output),
             dir: shown_dir.clone(),
         }
     };
@@ -1426,7 +1566,7 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             Ok(o) => o,
             Err(e) => {
                 let code = e.code();
-                return Err(fail(&mut manifest, code, e.to_string(), String::new()));
+                return Err(fail(&mut manifest, code, e.text(paths), String::new()));
             }
         };
         let summary = output_summary(paths, &format!("{}\n{}", out.stdout, out.stderr));
@@ -1441,11 +1581,11 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             return Err(fail(
                 &mut manifest,
                 "cli_failed",
-                format!(
+                Text::from(format!(
                     "{} の実行後に {} を読めませんでした",
                     cmd.program,
                     shown(paths, &cmd.file)
-                ),
+                )),
                 summary,
             ));
         };
@@ -1462,12 +1602,12 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             return Err(fail(
                 &mut manifest,
                 "cli_failed",
-                format!(
+                Text::from(format!(
                     "{} を実行しましたが{code_note}、{} の {} が求めた状態になっていません",
                     cmd.program,
                     shown(paths, &cmd.file),
                     cmd.key.join(".")
-                ),
+                )),
                 summary,
             ));
         }
@@ -1475,12 +1615,12 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             return Err(fail(
                 &mut manifest,
                 "cli_unexpected",
-                format!(
+                Text::from(format!(
                     "{} の実行で、{} の {} 以外の設定も変わりました",
                     cmd.program,
                     shown(paths, &cmd.file),
                     cmd.key.join(".")
-                ),
+                )),
                 summary,
             ));
         }
@@ -1496,10 +1636,10 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             return Err(fail(
                 &mut manifest,
                 "cli_failed",
-                format!(
+                Text::from(format!(
                     "{} を実行しましたが、一覧での状態が求めた状態になっていません",
                     cmd.program
-                ),
+                )),
                 summary,
             ));
         }
@@ -1517,4 +1657,241 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
         backup_id: plan.backup_id.clone(),
         backup_dir: dir,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DIR: &str = "~/.acm/backups/20261127-101500-1a2b3c";
+
+    fn cli(output: Option<&str>) -> WriteError {
+        WriteError::Cli {
+            code: "cli_failed",
+            reason: "claude を実行しましたが、一覧での状態が求めた状態になっていません".into(),
+            output: output.map(str::to_string),
+            dir: DIR.into(),
+        }
+    }
+
+    fn rollback() -> WriteError {
+        WriteError::RollbackFailed {
+            cause: vec!["書いた後の確認で ~/a が計画と違いました。".into()],
+            left: vec!["~/a".into(), "~/b".into()],
+            dir: DIR.into(),
+        }
+    }
+
+    /// The Japanese message of each failure: the wording from before the
+    /// English came in, with the end of the last sentence added.
+    #[test]
+    fn messages_in_japanese() {
+        let cases: Vec<(WriteError, String)> = vec![
+            (
+                WriteError::Denied("~/.claude/.credentials.json".into()),
+                "~/.claude/.credentials.json には書き込みません(認証情報の可能性があるため)。"
+                    .into(),
+            ),
+            (
+                WriteError::Link(
+                    "~/a はリンクのため書き込みません(リンク先を書き換えることになるため)".into(),
+                ),
+                "~/a はリンクのため書き込みません(リンク先を書き換えることになるため)。".into(),
+            ),
+            (
+                WriteError::Stale("~/a".into()),
+                "~/a が計画の後に変わりました。計画を作り直してください。".into(),
+            ),
+            (
+                WriteError::StaleLaunch("claude".into()),
+                "CLI(claude)の起動先が計画の後に変わりました。計画を作り直してください。".into(),
+            ),
+            (
+                WriteError::Parse("~/a".into(), "形式が正しくありません".into()),
+                "~/a を読めませんでした(形式が正しくありません)。".into(),
+            ),
+            (
+                WriteError::Unsupported("~/a はフォルダーです".into()),
+                "~/a はフォルダーです。".into(),
+            ),
+            (
+                WriteError::Io("~/a を書き込みできませんでした".into()),
+                "~/a を書き込みできませんでした。".into(),
+            ),
+            (
+                WriteError::Verify("~/a".into()),
+                "書いた後の確認で ~/a が計画と違いました。元に戻しました。".into(),
+            ),
+            (
+                WriteError::Backup(
+                    "バックアップの置き場所がすでにあります。計画を作り直してください".into(),
+                ),
+                "バックアップの置き場所がすでにあります。計画を作り直してください。".into(),
+            ),
+            (
+                cli(Some("already in that state")),
+                format!(
+                    "claude を実行しましたが、一覧での状態が求めた状態になっていません。acm は元に戻していません。書き換える前の設定は {DIR} にあります。CLI の出力: already in that state"
+                ),
+            ),
+            (
+                cli(None),
+                format!(
+                    "claude を実行しましたが、一覧での状態が求めた状態になっていません。acm は元に戻していません。書き換える前の設定は {DIR} にあります。"
+                ),
+            ),
+            (
+                WriteError::CliStart {
+                    code: "cli_not_found",
+                    reason: "CLI が見つかりません: claude".into(),
+                },
+                "CLI が見つかりません: claude。何も実行していません。".into(),
+            ),
+            (
+                rollback(),
+                format!(
+                    "書き込みに失敗しました。書いた後の確認で ~/a が計画と違いました。一部のパスを元に戻せませんでした(ほかのプログラムが書き換えていたか、読めなかったか、書き戻せなかったため)。元に戻していないパス: ~/a、~/b。書き換える前のファイルは {DIR} にあります。"
+                ),
+            ),
+        ];
+        for (e, want) in cases {
+            assert_eq!(e.to_string(), want, "{e:?}");
+            assert_eq!(e.problem().message().ja(), want);
+        }
+    }
+
+    /// The parts the screen shows apart: what happened, what acm did, the
+    /// paths left, the backup and the CLI's output.
+    #[test]
+    fn problems_keep_their_parts() {
+        let p = cli(Some("out")).problem();
+        assert_eq!(p.lines.len(), 1);
+        assert!(p.lines[0].ja().ends_with('。'));
+        assert_eq!(
+            p.state.as_ref().unwrap().en(),
+            "acm has not undone anything."
+        );
+        let b = p.backup.unwrap();
+        assert_eq!(b.dir, DIR);
+        assert!(b.text.ja().contains(DIR) && b.text.en().contains(DIR));
+        assert_eq!(p.cli_output.as_deref(), Some("out"));
+        assert!(p.left.is_empty());
+
+        let p = rollback().problem();
+        assert_eq!(p.lines[0].en(), "The write failed.");
+        assert_eq!(p.lines.len(), 2);
+        assert_eq!(p.left, ["~/a", "~/b"]);
+        assert_eq!(p.backup.unwrap().dir, DIR);
+        assert!(p.state.is_some() && p.cli_output.is_none());
+        assert!(!rollback().to_string().contains("元に戻しました"));
+
+        // A stale plan: "make it again" is what to do, not what happened.
+        for e in [
+            WriteError::Stale("~/a".into()),
+            WriteError::StaleLaunch("claude".into()),
+        ] {
+            assert_eq!(e.code(), "stale");
+            let p = e.problem();
+            assert_eq!(p.lines.len(), 1);
+            assert!(!p.lines[0].ja().contains("作り直して"));
+            assert_eq!(p.state.unwrap().en(), "Check again.");
+        }
+        let p = WriteError::Verify("~/a".into()).problem();
+        assert_eq!(p.state.unwrap().ja(), "元に戻しました。");
+        let p = WriteError::Denied("~/a".into()).problem();
+        assert!(p.state.is_none() && p.backup.is_none());
+        assert_eq!(
+            p.lines[0].en(),
+            "acm does not write ~/a (it may hold credentials)."
+        );
+    }
+
+    /// `manifest.json` as the version before `subject` read it.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    #[allow(dead_code)]
+    struct OldManifest {
+        version: u32,
+        id: String,
+        created_at: String,
+        kind: PlanKind,
+        title: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        asset_id: Option<String>,
+        status: String,
+        entries: Vec<BackupEntry>,
+        #[serde(default)]
+        commands: Vec<String>,
+    }
+
+    fn manifest(subject: Option<Subject>) -> Manifest {
+        Manifest {
+            version: 1,
+            id: "20261127-101500-1a2b3c".into(),
+            created_at: "2026-11-27T10:15:00Z".into(),
+            kind: PlanKind::Toggle,
+            title: "「x」を Claude Code で無効にする".into(),
+            subject,
+            asset_id: None,
+            status: "applied".into(),
+            entries: Vec::new(),
+            commands: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn manifests_stay_compatible() {
+        use crate::write::subject::ToggleSubject;
+        let subject = Subject::Toggle(ToggleSubject {
+            asset_name: "x".into(),
+            harnesses: vec![HarnessId::Claude],
+            enabled: false,
+        });
+        // A new manifest reads with the old definition (title kept).
+        let new = serde_json::to_string(&manifest(Some(subject.clone()))).unwrap();
+        assert!(new.contains("\"subject\""), "{new}");
+        let old: OldManifest = serde_json::from_str(&new).unwrap();
+        assert_eq!(old.title, "「x」を Claude Code で無効にする");
+        // An old manifest (no subject) reads with the new definition.
+        let without = serde_json::to_string(&manifest(None)).unwrap();
+        assert!(!without.contains("subject"), "{without}");
+        let m: Manifest = serde_json::from_str(&without).unwrap();
+        assert_eq!(m.subject, None);
+        let m: Manifest = serde_json::from_str(&new).unwrap();
+        assert_eq!(m.subject, Some(subject));
+        // A subject this version does not know does not lose the backup.
+        let mut v: serde_json::Value = serde_json::from_str(&new).unwrap();
+        for odd in [
+            serde_json::json!({"type": "future", "what": 1}),
+            serde_json::json!({"type": "toggle"}),
+            serde_json::json!(42),
+        ] {
+            v["subject"] = odd;
+            let m: Manifest = serde_json::from_value(v.clone()).unwrap();
+            assert_eq!(m.subject, None);
+            assert_eq!(backup_title(&m).ja(), "「x」を Claude Code で無効にする");
+        }
+    }
+
+    #[test]
+    fn the_runner_is_shown_apart() {
+        let paths = Paths::from_home("C:/Users/someone");
+        let spec = crate::cli::LaunchSpec {
+            program: "C:/Program Files/nodejs/node.exe".into(),
+            args: vec!["C:/Users/someone/stub/claude.js".into()],
+            found: "C:/Users/someone/stub/claude.cmd".into(),
+        };
+        let (resolved, runner) = CliCommand::launch_shown(&paths, &spec);
+        assert_eq!(resolved, "~/stub/claude.js");
+        assert_eq!(runner.as_deref(), Some("C:/Program Files/nodejs/node.exe"));
+        let spec = crate::cli::LaunchSpec {
+            program: "C:/tools/copilot.exe".into(),
+            args: Vec::new(),
+            found: "C:/tools/copilot.exe".into(),
+        };
+        assert_eq!(
+            CliCommand::launch_shown(&paths, &spec),
+            ("C:/tools/copilot.exe".to_string(), None)
+        );
+    }
 }

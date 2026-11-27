@@ -44,8 +44,9 @@ use acm_core::model::AssetsResponse;
 use acm_core::paths::Paths;
 use acm_core::safefs::ReadError;
 use acm_core::scan::{self, util::is_asset_id};
+use acm_core::text::{Describe, Problem, Text};
 use acm_core::write::display::{self, PlanView};
-use acm_core::write::engine::{self, Hooks, Plan, WriteError};
+use acm_core::write::engine::{self, Hooks, Plan};
 use acm_core::write::toggle::{self, PlanError, Request as ToggleRequest};
 
 use crate::auth::{Auth, RandomError, ct_eq};
@@ -408,8 +409,35 @@ fn is_api(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/")
 }
 
-fn json_error(status: StatusCode, code: &str, message: &str) -> Response {
-    (status, Json(json!({ "error": code, "message": message }))).into_response()
+/// The error body of every API: the code, the whole message and its parts
+/// (`state`, `left`, `backup` and `backupDir`, `cliOutput` only when they
+/// have a value). Sentences are `{"ja": "…", "en": "…"}`.
+fn problem_response(status: StatusCode, code: &str, p: &Problem) -> Response {
+    let mut b = json!({ "error": code, "message": p.message(), "lines": p.lines });
+    if let Some(s) = &p.state {
+        b["state"] = json!(s);
+    }
+    if !p.left.is_empty() {
+        b["left"] = json!(p.left);
+    }
+    if let Some(k) = &p.backup {
+        b["backup"] = json!(k.text);
+        b["backupDir"] = json!(k.dir);
+    }
+    if let Some(o) = &p.cli_output {
+        b["cliOutput"] = json!(o);
+    }
+    (status, Json(b)).into_response()
+}
+
+/// An error of one sentence.
+fn json_error(status: StatusCode, code: &str, t: Text) -> Response {
+    problem_response(status, code, &Problem::line(t))
+}
+
+/// A plan or write error, with the status of its code.
+fn describe_error(e: &impl Describe) -> Response {
+    problem_response(write_status(e.code()), e.code(), &e.problem())
 }
 
 /// The `Host` value if it names this server, lower-cased.
@@ -448,7 +476,7 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
             return json_error(
                 StatusCode::FORBIDDEN,
                 "forbidden_origin",
-                "別のサイトからの要求は受け付けません",
+                "別のサイトからの要求は受け付けません".into(),
             );
         }
     }
@@ -458,7 +486,7 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
             return json_error(
                 StatusCode::FORBIDDEN,
                 "forbidden_origin",
-                "別のサイトからの要求は受け付けません",
+                "別のサイトからの要求は受け付けません".into(),
             );
         }
     }
@@ -469,7 +497,7 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
             return json_error(
                 StatusCode::FORBIDDEN,
                 "forbidden",
-                "受け付けられない要求です",
+                "受け付けられない要求です".into(),
             );
         }
         let ok = headers
@@ -480,14 +508,14 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
             return json_error(
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
-                "認証に失敗しました",
+                "認証に失敗しました".into(),
             );
         }
     } else if !state.has_session(headers) {
         return json_error(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
-            "セッションがありません。acm をもう一度起動してください",
+            "セッションがありません。acm をもう一度起動してください".into(),
         );
     }
     state.touch();
@@ -543,7 +571,7 @@ async fn assets(State(state): State<Arc<AppState>>) -> Response {
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",
-                "資産を読み取れませんでした",
+                "資産を読み取れませんでした".into(),
             )
         }
     }
@@ -553,7 +581,7 @@ fn content_not_found() -> Response {
     json_error(
         StatusCode::NOT_FOUND,
         "not_found",
-        "この資産には表示できる中身がありません",
+        "この資産には表示できる中身がありません".into(),
     )
 }
 
@@ -588,12 +616,12 @@ async fn asset_content(
         Ok(Err(ReadError::Denied)) => json_error(
             StatusCode::FORBIDDEN,
             "forbidden",
-            "このファイルは読みません(認証情報の可能性があるため)",
+            "このファイルは読みません(認証情報の可能性があるため)".into(),
         ),
         Ok(Err(_)) | Err(_) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
-            "ファイルを読めませんでした",
+            "ファイルを読めませんでした".into(),
         ),
     }
 }
@@ -609,7 +637,7 @@ async fn market_load(
         return Err(Box::new(json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
-            "通信の準備ができなかったため、マーケットを読めません",
+            "通信の準備ができなかったため、マーケットを読めません".into(),
         )));
     };
     let scan = state.scan().await.map_err(|e| {
@@ -617,7 +645,7 @@ async fn market_load(
         Box::new(json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
-            "資産を読み取れませんでした",
+            "資産を読み取れませんでした".into(),
         ))
     })?;
     let started = Instant::now();
@@ -656,7 +684,7 @@ fn market_not_found() -> Response {
     json_error(
         StatusCode::NOT_FOUND,
         "not_found",
-        "この掲載は見つかりません。一覧を更新してください",
+        "この掲載は見つかりません。一覧を更新してください".into(),
     )
 }
 
@@ -684,7 +712,7 @@ async fn market_item(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<St
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
-            "通信の準備ができなかったため、マーケットを読めません",
+            "通信の準備ができなかったため、マーケットを読めません".into(),
         );
     };
     Json(market::detail(&state.paths, fetcher, &item, SystemTime::now()).await).into_response()
@@ -709,7 +737,7 @@ async fn launch_code(State(state): State<Arc<AppState>>) -> Response {
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",
-                "起動コードを発行できませんでした",
+                "起動コードを発行できませんでした".into(),
             )
         }
     }
@@ -729,19 +757,11 @@ fn write_status(code: &str) -> StatusCode {
     }
 }
 
-fn plan_error(e: &PlanError) -> Response {
-    json_error(write_status(e.code()), e.code(), &e.to_string())
-}
-
-fn engine_error(e: &WriteError) -> Response {
-    json_error(write_status(e.code()), e.code(), &e.to_string())
-}
-
 fn bad_request() -> Response {
     json_error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "bad_request",
-        "要求の形式が正しくありません",
+        "要求の形式が正しくありません".into(),
     )
 }
 
@@ -749,7 +769,7 @@ fn internal() -> Response {
     json_error(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
-        "処理が異常終了しました",
+        "処理が異常終了しました".into(),
     )
 }
 
@@ -759,7 +779,7 @@ fn plan_response(state: &AppState, plan: Plan) -> Response {
     log::info!(
         "計画を作りました({} 件のパス): {}",
         plan.changes.len(),
-        plan.title
+        plan.title.ja()
     );
     Json(view).into_response()
 }
@@ -770,7 +790,7 @@ async fn create_plan(State(state): State<Arc<AppState>>, body: Bytes) -> Respons
         return bad_request();
     };
     if !is_asset_id(&req.asset_id) {
-        return plan_error(&PlanError::NotFound);
+        return describe_error(&PlanError::NotFound);
     }
     let paths = state.paths.clone();
     let made = tokio::task::spawn_blocking(move || {
@@ -780,7 +800,7 @@ async fn create_plan(State(state): State<Arc<AppState>>, body: Bytes) -> Respons
     .await;
     match made {
         Ok(Ok(plan)) => plan_response(&state, plan),
-        Ok(Err(e)) => plan_error(&e),
+        Ok(Err(e)) => describe_error(&e),
         Err(_) => internal(),
     }
 }
@@ -803,14 +823,14 @@ async fn apply_plan(
         return json_error(
             StatusCode::NOT_FOUND,
             "plan_not_found",
-            "計画の期限が切れたか、すでに使われました。作り直してください",
+            "計画の期限が切れたか、すでに使われました。作り直してください".into(),
         );
     };
     if !ct_eq(&body.digest, &plan.digest) {
         return json_error(
             StatusCode::CONFLICT,
             "digest_mismatch",
-            "確認した内容と計画が一致しません。作り直してください",
+            "確認した内容と計画が一致しません。作り直してください".into(),
         );
     }
     let _writing = state.write_lock.lock().await;
@@ -829,7 +849,7 @@ async fn apply_plan(
             "backupDir": acm_core::scan::util::Display::new(state.paths.home()).path(&done.backup_dir),
         }))
         .into_response(),
-        Ok(Err(e)) => engine_error(&e),
+        Ok(Err(e)) => describe_error(&e),
         Err(_) => internal(),
     }
 }
@@ -848,7 +868,7 @@ async fn backups(State(state): State<Arc<AppState>>) -> Response {
                 "id": m.id,
                 "createdAt": m.created_at,
                 "kind": m.kind,
-                "title": m.title,
+                "title": engine::backup_title(m),
                 "status": m.status,
                 "assetId": m.asset_id,
                 "dir": home.path(&state.paths.backups_dir().join(&m.id)),
@@ -868,7 +888,7 @@ async fn restore_plan(
         return json_error(
             StatusCode::NOT_FOUND,
             "not_found",
-            "このバックアップは見つかりません",
+            "このバックアップは見つかりません".into(),
         );
     }
     let paths = state.paths.clone();
@@ -882,20 +902,24 @@ async fn restore_plan(
             return json_error(
                 StatusCode::NOT_FOUND,
                 "not_found",
-                "このバックアップは見つかりません",
+                "このバックアップは見つかりません".into(),
             );
         }
         Err(e) => Err(e),
     };
     match made {
         Ok(Ok(plan)) => plan_response(&state, plan),
-        Ok(Err(e)) => engine_error(&e),
+        Ok(Err(e)) => describe_error(&e),
         Err(_) => internal(),
     }
 }
 
 async fn api_not_found() -> Response {
-    json_error(StatusCode::NOT_FOUND, "not_found", "存在しない API です")
+    json_error(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "存在しない API です".into(),
+    )
 }
 
 fn html_page(status: StatusCode, title: &str, message: &str) -> Response {
@@ -1059,6 +1083,66 @@ async fn static_handler(State(state): State<Arc<AppState>>, req: Request) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acm_core::write::engine::WriteError;
+
+    async fn body(res: Response) -> serde_json::Value {
+        let b = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&b).unwrap()
+    }
+
+    /// The error body carries the parts of the problem apart; a part
+    /// without a value is left out.
+    #[tokio::test]
+    async fn errors_are_sent_in_parts() {
+        let dir = "~/.acm/backups/20261127-101500-1a2b3c";
+        let res = describe_error(&WriteError::Cli {
+            code: "cli_failed",
+            reason: "claude を実行しましたが、一覧での状態が求めた状態になっていません".into(),
+            output: Some("out".into()),
+            dir: dir.into(),
+        });
+        assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+        let v = body(res).await;
+        assert_eq!(v["error"], "cli_failed");
+        assert!(
+            v["message"]["ja"]
+                .as_str()
+                .unwrap()
+                .ends_with("CLI の出力: out")
+        );
+        assert!(v["message"]["en"].is_string());
+        assert_eq!(v["lines"].as_array().unwrap().len(), 1);
+        assert_eq!(v["state"]["en"], "acm has not undone anything.");
+        assert!(v["backup"]["ja"].as_str().unwrap().contains(dir));
+        assert_eq!(v["backupDir"], dir);
+        assert_eq!(v["cliOutput"], "out");
+        assert!(v.get("left").is_none());
+
+        let res = describe_error(&WriteError::RollbackFailed {
+            cause: vec!["~/a を置き換えできませんでした".into()],
+            left: vec!["~/a".into()],
+            dir: dir.into(),
+        });
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let v = body(res).await;
+        assert_eq!(v["left"], json!(["~/a"]));
+        assert_eq!(v["lines"].as_array().unwrap().len(), 2);
+        assert!(v.get("cliOutput").is_none());
+
+        let res = describe_error(&PlanError::NotFound);
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let v = body(res).await;
+        assert_eq!(v["lines"].as_array().unwrap().len(), 2);
+
+        let v = body(bad_request()).await;
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys.len(), 3, "{v}");
+        assert_eq!(v["error"], "bad_request");
+        assert_eq!(v["lines"][0]["ja"], "要求の形式が正しくありません。");
+        assert_eq!(v["message"]["ja"], "要求の形式が正しくありません。");
+    }
 
     #[test]
     fn code_param_parsing() {

@@ -255,7 +255,12 @@ async fn stale_and_refused_plans_report_why() {
         .await;
     assert_eq!(res.status, 422);
     assert_eq!(json(&res)["error"], "not_switchable");
-    assert!(json(&res)["message"].as_str().unwrap().contains("Strata"));
+    assert!(
+        json(&res)["message"]["ja"]
+            .as_str()
+            .unwrap()
+            .contains("Strata")
+    );
 
     std::fs::write(fx.paths.copilot_settings(), "{oops").unwrap();
     let id = c.id_of("skill", "cop-only").await;
@@ -303,7 +308,7 @@ async fn a_failed_check_is_rolled_back_over_http() {
     // the answer points at the backup.
     assert_eq!(json(&res)["error"], "rollback_failed");
     assert!(
-        json(&res)["message"]
+        json(&res)["message"]["ja"]
             .as_str()
             .unwrap()
             .contains("~/.acm/backups/"),
@@ -453,7 +458,7 @@ async fn plugin_switches_run_the_cli() {
     assert_eq!(res.status, 502, "{}", res.text());
     assert_eq!(json(&res)["error"], "cli_failed");
     assert!(
-        json(&res)["message"]
+        json(&res)["message"]["ja"]
             .as_str()
             .unwrap()
             .contains("~/.acm/backups/")

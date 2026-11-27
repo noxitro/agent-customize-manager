@@ -91,7 +91,7 @@ async fn market_api_is_guarded_and_works_offline() {
         let s = by(id);
         assert_eq!(s["state"], "error", "{id}: {s}");
         assert!(
-            s["messages"][0]
+            s["messages"][0]["ja"]
                 .as_str()
                 .unwrap()
                 .contains("許可していない接続先"),

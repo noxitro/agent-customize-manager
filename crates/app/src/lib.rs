@@ -4,6 +4,7 @@ pub mod auth;
 pub mod instance;
 pub mod logging;
 pub mod notify;
+pub mod prefs;
 pub mod rawhttp;
 pub mod server;
 

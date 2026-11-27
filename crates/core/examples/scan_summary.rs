@@ -28,12 +28,14 @@ fn main() {
     }
     println!("counts: {counts:?}");
     for h in &r.harnesses {
+        let errors: Vec<&str> = h.errors.iter().map(|e| e.ja()).collect();
         println!(
-            "harness {} detected={} errors={:?}",
-            h.name, h.detected, h.errors
+            "harness {} detected={} errors={errors:?}",
+            h.name, h.detected
         );
     }
     for a in &r.assets {
+        let warnings: Vec<&str> = a.warnings.iter().map(|w| w.ja()).collect();
         let readers: Vec<String> = a
             .readers
             .iter()
@@ -49,7 +51,7 @@ fn main() {
             a.source.label,
             a.update,
             readers.join(","),
-            a.warnings,
+            warnings,
             a.mcp
                 .as_ref()
                 .map(|m| format!(" mcp={}", serde_json::to_string(m).unwrap()))

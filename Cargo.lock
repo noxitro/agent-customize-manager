@@ -29,10 +29,12 @@ version = "0.1.0"
 dependencies = [
  "junction",
  "log",
+ "proc-macro2",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
+ "syn 2.0.119",
  "tempfile",
  "thiserror",
  "tokio",

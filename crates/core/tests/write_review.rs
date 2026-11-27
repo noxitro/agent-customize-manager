@@ -14,6 +14,7 @@ use acm_core::model::{Asset, AssetsResponse, HarnessId, Kind};
 use acm_core::paths::Paths;
 use acm_core::safefs::SafeFs;
 use acm_core::scan;
+use acm_core::text::Text;
 use acm_core::write::engine::{
     self, Change, Format, Hooks, LinkKind, Plan, PlanKind, Role, Snap, WriteError,
 };
@@ -109,7 +110,7 @@ fn json_the_scan_cannot_read_is_not_switched() {
         r.harnesses[HarnessId::Copilot.index()]
             .errors
             .iter()
-            .any(|e| e.contains("settings.json")),
+            .any(|e| e.ja().contains("settings.json")),
         "the scan cannot read it"
     );
     let err = plan(&fx.paths, Kind::Skill, "cop-only", false, None).unwrap_err();
@@ -227,7 +228,7 @@ fn opencode_wildcard_gets_an_allow_rule() {
     );
     let p = toggle_ok(&fx.paths, Kind::Skill, "oc-skill", true, None);
     assert!(
-        p.notes.iter().any(|n| n.contains("許可する規則")),
+        p.notes.iter().any(|n| n.ja().contains("許可する規則")),
         "{:?}",
         p.notes
     );
@@ -255,7 +256,7 @@ fn opencode_rule_moves_to_the_end() {
     fs::write(&jsonc, &text).unwrap();
     let p = toggle_ok(&fx.paths, Kind::Skill, "oc-skill", false, None);
     assert!(
-        p.notes.iter().any(|n| n.contains("「ask」")),
+        p.notes.iter().any(|n| n.ja().contains("「ask」")),
         "{:?}",
         p.notes
     );
@@ -339,7 +340,7 @@ fn mcp_json_servers_rejected_by_the_project_are_read_only() {
     let pending = find(&r, Kind::Mcp, "pending");
     assert_eq!(pending.enabled, Some(false));
     assert!(!pending.readers[0].switchable);
-    let why = pending.readers[0].reason.as_deref().unwrap();
+    let why = pending.readers[0].reason.as_ref().unwrap().ja();
     assert!(why.contains("プロジェクトの設定"), "{why}");
     assert!(why.contains("settings.local.json"), "{why}");
     let legacy = find(&r, Kind::Mcp, "rejected");
@@ -347,8 +348,9 @@ fn mcp_json_servers_rejected_by_the_project_are_read_only() {
     assert!(
         legacy.readers[0]
             .reason
-            .as_deref()
+            .as_ref()
             .unwrap()
+            .ja()
             .contains("旧形式")
     );
     for name in ["pending", "rejected"] {
@@ -370,7 +372,7 @@ fn two_path_plan(fx: &fixture::Fixture) -> (Plan, PathBuf, Vec<u8>, PathBuf, Pat
     fs::create_dir_all(&other).unwrap();
     let p = Plan::new(
         PlanKind::Toggle,
-        "two paths".into(),
+        Text::verbatim("two paths"),
         None,
         Some(false),
         vec![
@@ -597,7 +599,7 @@ fn a_link_is_not_made_over_a_new_file() {
     let target = fs::read_link(&link).unwrap();
     let p = Plan::new(
         PlanKind::Toggle,
-        "link".into(),
+        Text::verbatim("link"),
         None,
         Some(true),
         vec![Change {
@@ -684,7 +686,7 @@ fn a_link_in_place_of_the_file_stops_the_write() {
     assert_eq!(err.code(), "link", "{err}");
     let forged = Plan::new(
         PlanKind::Toggle,
-        "forged".into(),
+        Text::verbatim("forged"),
         None,
         Some(false),
         vec![Change {

@@ -8,5 +8,6 @@ pub mod display;
 pub mod engine;
 pub mod jsonc_edit;
 pub mod ledger;
+pub mod subject;
 pub mod toggle;
 pub mod value_ops;

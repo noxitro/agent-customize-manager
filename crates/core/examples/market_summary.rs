@@ -45,7 +45,7 @@ fn main() {
                 .unwrap_or_default(),
         );
         for m in &s.messages {
-            println!("    - {m}");
+            println!("    - {}", m.ja());
         }
     }
     let installed = res

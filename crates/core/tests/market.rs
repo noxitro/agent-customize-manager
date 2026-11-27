@@ -417,7 +417,7 @@ fn every_source_is_listed_and_matched() {
     let codex = src(&r, SourceId::CodexPlugins);
     assert_eq!(codex.origin, Some(Origin::Disk));
     assert!(
-        codex.messages.iter().any(|m| m.contains("remote")),
+        codex.messages.iter().any(|m| m.ja().contains("remote")),
         "{:?}",
         codex.messages
     );
@@ -563,7 +563,9 @@ fn a_failing_source_does_not_hide_the_others() {
     assert_eq!(reg.state, SourceState::Error);
     assert_eq!(reg.count, 0);
     assert!(
-        reg.messages[0].contains("時間内に応答がありませんでした"),
+        reg.messages[0]
+            .ja()
+            .contains("時間内に応答がありませんでした"),
         "{:?}",
         reg.messages
     );
@@ -576,7 +578,7 @@ fn a_failing_source_does_not_hide_the_others() {
         skills
             .messages
             .iter()
-            .any(|m| m.contains("vercel-labs/agent-skills"))
+            .any(|m| m.ja().contains("vercel-labs/agent-skills"))
     );
     assert_eq!(src(&r, SourceId::ClaudePlugins).state, SourceState::Ok);
     assert_eq!(src(&r, SourceId::CopilotPlugins).state, SourceState::Ok);
@@ -601,7 +603,7 @@ fn the_previous_copy_is_shown_with_its_date_when_the_network_fails() {
             "{id:?}"
         );
         assert!(
-            s.messages.iter().any(|m| m.contains("前回の取得分")),
+            s.messages.iter().any(|m| m.ja().contains("前回の取得分")),
             "{:?}",
             s.messages
         );
@@ -649,7 +651,11 @@ fn an_unknown_registry_shape_fails_only_the_registry() {
     let r = load(&h, &m, t(0), false);
     let reg = src(&r, SourceId::McpRegistry);
     assert_eq!(reg.state, SourceState::Error);
-    assert!(reg.messages[0].contains("API の版"), "{:?}", reg.messages);
+    assert!(
+        reg.messages[0].ja().contains("API の版"),
+        "{:?}",
+        reg.messages
+    );
     assert!(r.items.iter().any(|i| i.source == SourceId::SkillRepos));
 }
 
@@ -685,7 +691,7 @@ fn skill_details_are_fetched_on_demand_and_cached() {
     let xlsx = item(&r, SourceId::SkillRepos, "xlsx").clone();
     let d = rt().block_on(market::detail(&h.paths, &m, &xlsx, t(30)));
     assert!(d.text.is_none());
-    assert!(d.message.unwrap().contains("SKILL.md"));
+    assert!(d.message.unwrap().ja().contains("SKILL.md"));
 }
 
 #[test]
@@ -745,7 +751,10 @@ fn a_hard_link_to_credentials_is_never_read_as_a_marketplace() {
     let claude = src(&r, SourceId::ClaudePlugins);
     assert_eq!(claude.state, SourceState::Partial);
     assert!(
-        claude.messages.iter().any(|m| m.contains("読みません")),
+        claude
+            .messages
+            .iter()
+            .any(|m| m.ja().contains("読みません")),
         "{:?}",
         claude.messages
     );
@@ -774,7 +783,7 @@ fn network_locations_are_not_opened() {
         assert!(
             s.messages
                 .iter()
-                .any(|m| m.contains("ネットワーク上の場所")),
+                .any(|m| m.ja().contains("ネットワーク上の場所")),
             "{id:?}: {:?}",
             s.messages
         );

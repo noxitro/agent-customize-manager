@@ -31,6 +31,7 @@ use crate::model::AssetsResponse;
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs};
 use crate::scan::util::{Display, asset_id, iso8601};
+use crate::text::Text;
 use cache::{Cache, Cached, Got};
 use installed::Index;
 use model::{
@@ -98,7 +99,7 @@ pub(crate) struct Acc {
     id: SourceId,
     pub items: Vec<MarketItem>,
     catalogs: Vec<String>,
-    messages: Vec<String>,
+    messages: Vec<Text>,
     oldest: Option<u64>,
     origins: Vec<Origin>,
     stale: bool,
@@ -148,20 +149,20 @@ impl Acc {
             self.stale = true;
             // The date itself is the status's `fetchedAt` (shown next to it).
             let why = c.note.clone().unwrap_or_default();
-            self.messages.push(format!(
+            self.messages.push(Text::from(format!(
                 "{catalog}: 取得できなかったため、前回の取得分を表示しています。{why}"
-            ));
+            )));
         } else if let Some(n) = &c.note {
-            self.messages.push(format!("{catalog}: {n}"));
+            self.messages.push(Text::from(format!("{catalog}: {n}")));
         }
     }
 
-    pub fn fail(&mut self, msg: impl Into<String>) {
+    pub fn fail(&mut self, msg: impl Into<Text>) {
         self.failed = true;
         self.messages.push(msg.into());
     }
 
-    pub fn note(&mut self, msg: impl Into<String>) {
+    pub fn note(&mut self, msg: impl Into<Text>) {
         self.messages.push(msg.into());
     }
 
@@ -302,13 +303,15 @@ pub async fn detail<F: Fetch>(
                     _ => Origin::Cache,
                 });
                 if c.got == Got::Stale {
-                    d.message = Some(format!(
+                    d.message = Some(Text::from(format!(
                         "取得できなかったため、前回の取得分を表示しています。{}",
                         c.note.unwrap_or_default()
-                    ));
+                    )));
                 }
             }
-            Err(e) => d.message = Some(format!("SKILL.md を取得できませんでした。{e}")),
+            Err(e) => {
+                d.message = Some(Text::from(format!("SKILL.md を取得できませんでした。{e}")));
+            }
         }
     }
     d
