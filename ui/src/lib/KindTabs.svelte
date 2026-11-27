@@ -13,6 +13,7 @@
     controls,
     onreload,
     reloading = false,
+    keys = false,
   }: {
     /** flag: その種類の「更新あり」の件数(0 や未指定なら札を出さない) */
     tabs: { id: Id; label: string; count: number | null; flag?: number }[];
@@ -29,6 +30,8 @@
     /** 一覧を読み直す(渡したときだけ右端にボタンを出す) */
     onreload?: () => void;
     reloading?: boolean;
+    /** 数字キーで種類を開ける(App の近道)。各タブに aria-keyshortcuts を付ける */
+    keys?: boolean;
   } = $props();
 
   function name(tab: { label: string; count: number | null; flag?: number }) {
@@ -63,6 +66,7 @@
         aria-selected={selected === tab.id}
         aria-controls={controls}
         aria-label={name(tab)}
+        aria-keyshortcuts={keys ? String(i + 1) : undefined}
         tabindex={selected === tab.id ? 0 : -1}
         class:on={selected === tab.id}
         onclick={() => onselect(tab.id)}
@@ -82,6 +86,7 @@
         type="button"
         class="reload"
         title={t('list.reloadHint')}
+        aria-keyshortcuts="R"
         aria-disabled={reloading}
         aria-busy={reloading}
         onclick={() => !reloading && onreload()}

@@ -11,6 +11,7 @@
     quit,
     onquit,
     onbackups,
+    onhelp,
     ontolist,
     searchEl = $bindable(),
   }: {
@@ -22,6 +23,8 @@
     onquit: () => void;
     /** バックアップの一覧を開く */
     onbackups: () => void;
+    /** 「見方」(画面の短い説明)を開く */
+    onhelp: () => void;
     /** 検索欄で ↓ か Enter: 一覧の行へ移る */
     ontolist: () => void;
     searchEl?: HTMLInputElement;
@@ -69,7 +72,11 @@
   </label>
 
   <div class="end">
-    <button type="button" class="pack-btn" onclick={onbackups}>
+    <!-- 1100px 以下は記号だけ(名前は title と読み上げに残す) -->
+    <button type="button" class="pack-btn help" aria-haspopup="dialog" title={t('help.open')} onclick={onhelp}>
+      <Icon name="help" size={14} /><span class="lbl">{t('help.open')}</span>
+    </button>
+    <button type="button" class="pack-btn bk" onclick={onbackups}>
       <Icon name="history" size={14} /><span class="bk-label">{t('bk.open')}</span>
     </button>
     <div class="lang" role="group" aria-label={t('lang.label')}>
@@ -244,13 +251,17 @@
     .bar {
       grid-template-columns: auto minmax(0, 1fr) auto;
     }
-    .brand {
+    .brand,
+    .help .lbl {
       position: absolute;
       width: 1px;
       height: 1px;
       overflow: hidden;
       clip-path: inset(50%);
       white-space: nowrap;
+    }
+    .help {
+      padding: 4px 8px;
     }
   }
   @media (max-width: 759px) {
@@ -293,9 +304,15 @@
       grid-column: 3;
       flex-direction: row-reverse;
     }
-    .pack-btn {
+    /* 2 段目は「自分のもの/探索 … 見方(記号) バックアップ」 */
+    .help {
       grid-row: 2;
-      grid-column: 2 / 4;
+      grid-column: 2;
+      justify-self: end;
+    }
+    .pack-btn.bk {
+      grid-row: 2;
+      grid-column: 3;
       justify-self: end;
     }
     .quit-msg {

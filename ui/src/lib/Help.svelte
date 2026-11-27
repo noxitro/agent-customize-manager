@@ -1,0 +1,268 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import Mark from './Mark.svelte';
+  import Modal from './Modal.svelte';
+  import { t, type Key } from './i18n.svelte';
+
+  /** 「見方」: 画面の言葉(ハーネス・範囲・実体・記号・状態・スイッチ・キー操作)の短い説明 */
+  let { onclose }: { onclose: () => void } = $props();
+
+  let headingEl: HTMLHeadingElement | undefined = $state();
+
+  const scopes = [
+    ['scope.user', 'help.scopeUser'],
+    ['scope.project', 'help.scopeProject'],
+    ['scope.local', 'help.scopeLocal'],
+  ] as const satisfies readonly (readonly [Key, Key])[];
+
+  const marks = ['direct', 'link', 'shared', 'plugin', 'none', 'missing'] as const;
+
+  /** 見本の語は、一覧の状態の欄と同じ線の形で描く(line: 線の形、flag: 黄色の札、quiet: 薄墨) */
+  const states: { label: Key; body: Key; look?: 'dashed' | 'dotted' | 'flag' | 'quiet' }[] = [
+    { label: 'state.enabled', body: 'help.stEnabled' },
+    { label: 'state.disabled', body: 'help.stDisabled', look: 'dashed' },
+    { label: 'state.partly', body: 'help.stPartly', look: 'dashed' },
+    { label: 'state.unknown', body: 'detail.stateUnknown', look: 'dotted' },
+    { label: 'state.update', body: 'help.stUpdate', look: 'flag' },
+    { label: 'state.unknownSource', body: 'detail.unknownSource', look: 'quiet' },
+    { label: 'state.stashed', body: 'help.stStashed', look: 'dashed' },
+  ];
+
+  /** キーの名前は訳さない(どの言語でもキーの刻印と同じ) */
+  const keys: { keys: string[]; range?: boolean; body: Key }[] = [
+    { keys: ['/'], body: 'help.key.search' },
+    { keys: ['↓', 'Enter'], body: 'help.key.toList' },
+    { keys: ['↑', '↓', 'Home', 'End', 'PageUp', 'PageDown'], body: 'help.key.move' },
+    { keys: ['Enter'], body: 'help.key.open' },
+    { keys: ['←', '→'], body: 'help.key.tabs' },
+    { keys: ['1', '5'], range: true, body: 'help.key.kind' },
+    { keys: ['R'], body: 'help.key.reload' },
+    { keys: ['Esc'], body: 'help.key.close' },
+  ];
+
+  onMount(async () => {
+    await tick();
+    headingEl?.focus();
+  });
+</script>
+
+<Modal labelledby="help-title" onescape={onclose}>
+  <header>
+    <h2 id="help-title" bind:this={headingEl} tabindex="-1">{t('help.title')}</h2>
+  </header>
+
+  <dl class="kv">
+    <dt>{t('help.harness')}</dt>
+    <dd><p>{t('help.harnessBody')}</p></dd>
+
+    <dt>{t('filter.scope')}</dt>
+    <dd>
+      <dl class="sub">
+        {#each scopes as [label, body] (label)}<dt>{t(label)}</dt><dd>{t(body)}</dd>{/each}
+      </dl>
+    </dd>
+
+    <dt>{t('detail.real')}</dt>
+    <dd><p>{t('help.realBody')}</p></dd>
+
+    <dt>{t('list.legend')}</dt>
+    <dd>
+      <p>{t('help.marksBody')}</p>
+      <ul class="marks">
+        {#each marks as v (v)}
+          <li><Mark via={v} />{v === 'missing' ? t('harness.notDetected') : t(`via.${v}`)}</li>
+        {/each}
+        <li><Mark via="direct" state="off" />{t('legend.off')}</li>
+        <li><Mark via="direct" state="unknown" />{t('legend.unknown')}</li>
+      </ul>
+    </dd>
+
+    <dt>{t('col.state')}</dt>
+    <dd>
+      <dl class="sub states">
+        {#each states as s (s.label)}
+          <dt><span class="st {s.look ?? ''}">{t(s.label)}</span></dt>
+          <dd>{t(s.body)}</dd>
+        {/each}
+      </dl>
+    </dd>
+
+    <dt>{t('help.switch')}</dt>
+    <dd><p>{t('help.switchBody')}</p></dd>
+
+    <dt>{t('help.keys')}</dt>
+    <dd>
+      <table class="keys">
+        <caption class="vh">{t('help.keys')}</caption>
+        <tbody>
+          {#each keys as k (k.body)}
+            <tr>
+              <th scope="row" translate="no">
+                {#if k.range}<kbd>{k.keys[0]}</kbd><span class="to">–</span><kbd>{k.keys[1]}</kbd>{:else}{#each k.keys as key, i (i)}<kbd>{key}</kbd>{/each}{/if}
+              </th>
+              <td>{t(k.body)}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      <p class="note">{t('help.keyScope')}</p>
+    </dd>
+  </dl>
+
+  <footer class="actions">
+    <button type="button" class="plain" onclick={onclose}>{t('cf.close')}</button>
+  </footer>
+</Modal>
+
+<style>
+  header {
+    border-bottom: var(--bar) solid var(--rule);
+    padding-bottom: 8px;
+  }
+  h2 {
+    font-size: var(--fs-5);
+    font-weight: 900;
+    line-height: 1.15;
+    letter-spacing: -0.01em;
+  }
+  /* 開いたときに焦点を置く見出し(操作できる要素ではないので輪は出さない) */
+  h2:focus {
+    outline: none;
+  }
+  .kv {
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr);
+    margin-top: 2px;
+  }
+  .kv > dt,
+  .kv > dd {
+    padding: 8px 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .kv > dt {
+    font-weight: 800;
+    border-right: 1px solid var(--rule);
+    padding-right: 8px;
+  }
+  .kv > dd {
+    padding-left: 12px;
+    min-width: 0;
+  }
+  /* 最後の段は、下の中線(操作の区切り)だけで閉じる */
+  .kv > dt:nth-last-child(2),
+  .kv > dd:last-child {
+    border-bottom: 0;
+  }
+  p {
+    max-width: 65ch;
+  }
+  .sub {
+    display: grid;
+    grid-template-columns: fit-content(40%) minmax(0, 1fr);
+    gap: 3px 12px;
+  }
+  .sub dt {
+    font-weight: 700;
+  }
+  .sub dd {
+    color: var(--ink-2);
+  }
+  .states {
+    margin-top: 1px;
+  }
+  .st {
+    font-weight: 800;
+  }
+  .dashed {
+    border-bottom: 2px dashed currentColor;
+  }
+  .dotted {
+    border-bottom: 2px dotted currentColor;
+  }
+  .flag {
+    background: var(--flag);
+    color: var(--flag-ink);
+    padding: 0 6px;
+  }
+  .quiet {
+    font-weight: 400;
+    color: var(--ink-2);
+  }
+  .marks {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+    gap: 3px 16px;
+    margin-top: 6px;
+  }
+  .marks li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .keys {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .keys th,
+  .keys td {
+    text-align: left;
+    vertical-align: top;
+    padding: 3px 0;
+    border-bottom: 1px solid var(--hair);
+  }
+  /* キーの列は狭く取り、キーが多い行だけ折り返す(説明をキーの近くに置く) */
+  .keys th {
+    width: 12.5em;
+    padding-right: 12px;
+    font-weight: 400;
+  }
+  .keys td {
+    color: var(--ink-2);
+  }
+  kbd {
+    display: inline-block;
+    margin: 1px 4px 1px 0;
+    font: 600 var(--fs-1) / 1 var(--font);
+    border: 1px solid var(--hair);
+    padding: 2px 6px;
+  }
+  .to {
+    margin-right: 4px;
+  }
+  .note {
+    margin-top: 6px;
+    color: var(--ink-2);
+    font-size: var(--fs-1);
+  }
+  .actions {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: var(--mid) solid var(--rule);
+  }
+  .plain {
+    border: 1.5px solid var(--rule);
+    background: var(--label);
+    padding: 6px 18px;
+    font-weight: 700;
+  }
+  .plain:hover {
+    background: var(--ink);
+    color: var(--label);
+  }
+  @media (max-width: 759px) {
+    .kv {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .kv > dt {
+      border-right: 0;
+      border-bottom: 0;
+      padding-bottom: 0;
+    }
+    .kv > dd {
+      padding-left: 0;
+    }
+    .keys th {
+      width: 9em;
+    }
+  }
+</style>

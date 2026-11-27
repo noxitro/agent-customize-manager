@@ -10,6 +10,7 @@
   let {
     heading,
     sub,
+    action,
     make,
     onclose,
     oncancel,
@@ -21,6 +22,8 @@
     heading: string;
     /** 見出しの下に添える文(どのバックアップへ戻すのか、など) */
     sub?: string;
+    /** どの操作の確認か(主ボタンの名前に使う)。toggle: スイッチ / restore: バックアップから戻す / undo: 適用の直後の「元に戻す」 */
+    action: 'toggle' | 'restore' | 'undo';
     /** 計画を作る(差分を出すだけで、まだ書かない) */
     make: () => Promise<Plan>;
     onclose: () => void;
@@ -142,6 +145,19 @@
   const stateText = (v: boolean | null | undefined, after: boolean) =>
     v === true ? t('cf.state.on') : v === false ? t('cf.state.off') : after ? t('cf.state.unknown') : t('cf.state.was');
 
+  /**
+   * 主ボタンの名前は、この画面の結論(何が起きるか)にする。「適用」は手順の名詞として、
+   * 見出し(適用しました)と進行中の文(適用しています…)にだけ残す。
+   * CLI の計画は外部のプログラムを動かすので、仕組みも名前に入れる。
+   */
+  const applyLabel = $derived.by(() => {
+    if (action === 'undo') return t('cf.undo');
+    if (action === 'restore' || plan?.kind === 'restore') return t('cf.doRestore');
+    const on = plan?.enabled === true;
+    if (plan?.commands?.length) return t(on ? 'cf.doCliOn' : 'cf.doCliOff');
+    return t(on ? 'cf.doOn' : 'cf.doOff');
+  });
+
   /** 伏せ字があるか。サーバーが masked を返す前は、差分の文字で確かめる */
   const masked = $derived(
     plan?.masked ?? plan?.files.some((f) => f.lines.some((l) => `${l.before ?? ''}${l.after ?? ''}`.includes('••••'))) ?? false,
@@ -236,6 +252,7 @@
               </li>
             {/each}
           </ol>
+          <!-- 設定ファイルを書かないこと・結果を確かめることは、サーバーの補足が言う。ここでは重ならない事実だけ -->
           <p class="note">{t('cf.commandsNote')}</p>
         </dd>
       {/if}
@@ -281,7 +298,8 @@
       <dt>{t('cf.backup')}</dt>
       <dd>
         <span class="path" translate="no">{plan.backupDir}</span>
-        <p class="note">{t('cf.backupNote')}</p>
+        <!-- CLI の計画は自動では戻さず、戻すときも CLI を使わない。その限界をここ 1 か所で言う -->
+        <p class="note">{plan.commands?.length ? t('cf.backupNoteCli') : t('cf.backupNote')}</p>
       </dd>
     </dl>
   {/if}
@@ -289,7 +307,7 @@
   <footer class="actions">
     {#if phase === 'ready' || phase === 'applying'}
       <button type="button" class="primary" bind:this={actionEl} onclick={apply} aria-disabled={phase === 'applying'} aria-busy={phase === 'applying'}>
-        {phase === 'applying' ? (plan?.commands?.length ? t('cf.runningCli') : t('cf.applying')) : plan?.commands?.length ? t('cf.applyCli') : t('cf.apply')}
+        {phase === 'applying' ? (plan?.commands?.length ? t('cf.runningCli') : t('cf.applying')) : applyLabel}
       </button>
       <button type="button" class="plain" onclick={cancel} aria-disabled={phase === 'applying'} disabled={phase === 'applying'}>{t('cf.cancel')}</button>
     {:else if retryable}

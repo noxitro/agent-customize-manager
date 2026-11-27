@@ -148,7 +148,8 @@ test('skill: 差分を確かめて無効にし、バックアップから戻す'
   // まだ何も書いていない
   expect(readFileSync(settings)).toEqual(original);
 
-  await dialog.getByRole('button', { name: '適用', exact: true }).click();
+  // 主ボタンの名前は操作の結論(「適用」は手順の名詞として見出しに残る)
+  await dialog.getByRole('button', { name: '無効にする', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
   await dialog.getByRole('button', { name: '閉じる' }).click();
   await expect(dialog).toBeHidden();
@@ -162,7 +163,7 @@ test('skill: 差分を確かめて無効にし、バックアップから戻す'
   await list.getByRole('button', { name: 'この変更の前に戻す' }).first().click();
   await expect(page.getByRole('dialog').getByRole('heading', { name: 'バックアップから戻す' })).toBeVisible();
   await expect(page.getByRole('dialog').getByRole('rowheader', { name: 'skillOverrides.e2e-skill' })).toBeVisible();
-  await page.getByRole('dialog').getByRole('button', { name: '適用', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '戻す', exact: true }).click();
   await expect(page.getByRole('dialog').getByRole('heading', { name: '適用しました' })).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: '閉じる' }).click();
   expect(readFileSync(settings)).toEqual(original);
@@ -182,7 +183,7 @@ test('MCP: 値を伏せた差分で台帳へ退避し、詳細から有効に戻
   await expect(dialog.getByRole('rowheader', { name: 'mcpServers.e2e-srv' })).toBeVisible();
   await expect(dialog.getByText('~/.acm/disabled/ledger.json', { exact: true })).toBeVisible();
   expect(await dialog.innerText()).not.toContain(SECRET);
-  await dialog.getByRole('button', { name: '適用', exact: true }).click();
+  await dialog.getByRole('button', { name: '無効にする', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
   await dialog.getByRole('button', { name: '閉じる' }).click();
   await expect(row.getByText('無効(acm が退避)')).toBeVisible();
@@ -196,7 +197,7 @@ test('MCP: 値を伏せた差分で台帳へ退避し、詳細から有効に戻
   await page.keyboard.press('Enter');
   await expect(dialog.getByRole('heading', { name: '「e2e-srv」を有効にする' })).toBeVisible();
   // 差分ができてから(確かめている間は「閉じる」だけ)
-  await expect(dialog.getByRole('button', { name: '適用', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '有効にする', exact: true })).toBeVisible();
   await page.keyboard.press('Tab');
   await page.keyboard.press('Enter');
   await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
@@ -214,16 +215,16 @@ test('適用の直後に「元に戻す」で取り消し、検索で種類を�
   const row = page.getByRole('row', { name: /e2e-skill/ });
   await row.getByRole('switch').click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '適用', exact: true }).click();
+  await dialog.getByRole('button', { name: '無効にする', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
   // 適用した後も、何が変わったかが残る
   await expect(dialog.locator('.effects')).toContainText('Claude Code');
 
-  // 元に戻す → 戻す確認(差分)→ 適用
+  // 元に戻す → 戻す確認(差分)→ 適用(主ボタンも「元に戻す」)
   await dialog.getByRole('button', { name: '元に戻す' }).click();
   await expect(dialog.getByRole('heading', { name: '直前の変更を元に戻す' })).toBeVisible();
   await expect(dialog.getByRole('rowheader', { name: 'skillOverrides.e2e-skill' })).toBeVisible();
-  await dialog.getByRole('button', { name: '適用', exact: true }).click();
+  await dialog.getByRole('button', { name: '元に戻す', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
   // 戻す操作そのものには「元に戻す」を出さない
   await expect(dialog.getByRole('button', { name: '元に戻す' })).toHaveCount(0);
@@ -247,23 +248,107 @@ test('適用の直後に「元に戻す」で取り消し、検索で種類を�
   await stopAcm(page, acm!.proc);
 });
 
+test('キー操作: 数字で種類を開き、R で読み直す。検索欄と確認の画面では効かない。「見方」を開いて Esc で閉じる', async ({ page }) => {
+  const settings = join(home, '.claude/settings.json');
+  // 一覧の読み直し(GET /api/assets)の回数。R が効いたか・効かなかったかを確かめる
+  const isList = (url: string) => new URL(url).pathname === '/api/assets';
+  let lists = 0;
+  page.on('request', (r) => {
+    if (isList(r.url())) lists++;
+  });
+  await page.goto(acm!.url);
+  const row = page.getByRole('row', { name: /e2e-skill/ });
+  await expect(row).toBeVisible();
+  const tab = (name: RegExp) => page.getByRole('tab', { name });
+  await expect(tab(/MCP/)).toHaveAttribute('aria-keyshortcuts', '2');
+
+  // 行の上で 2: MCP を開き、焦点は移った先の先頭の行へ
+  await row.click();
+  await page.keyboard.press('2');
+  await expect(tab(/MCP/)).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[role="row"]:focus')).toContainText('e2e-');
+
+  // タブの上で 4 と 1: 種類が替わり、焦点はタブのまま(矢印キーと同じ)
+  await tab(/MCP/).focus();
+  await page.keyboard.press('4');
+  await expect(tab(/Commands/)).toHaveAttribute('aria-selected', 'true');
+  await expect(tab(/Commands/)).toBeFocused();
+  await page.keyboard.press('1');
+  await expect(tab(/Skills/)).toHaveAttribute('aria-selected', 'true');
+  await expect(tab(/Skills/)).toBeFocused();
+
+  // 検索欄では数字は文字として入り、種類は替わらない
+  const search = page.getByRole('searchbox');
+  await search.focus();
+  await page.keyboard.press('2');
+  await expect(search).toHaveValue('2');
+  await expect(tab(/Skills/)).toHaveAttribute('aria-selected', 'true');
+  await search.fill('');
+
+  // 行の上で R: 外からの変更が読み直しで映り、選んだ行は保たれる
+  writeFileSync(settings, JSON.stringify({ model: 'sonnet', skillOverrides: { 'e2e-skill': 'off' } }));
+  await row.click();
+  const reread = page.waitForRequest((r) => isList(r.url()));
+  await page.keyboard.press('r');
+  await reread;
+  await expect(row.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+  await expect(row).toHaveAttribute('aria-selected', 'true');
+
+  // 確認の画面の上では効かない(背面は inert。Esc で閉じて開いた元のスイッチへ戻る)
+  await row.getByRole('switch').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('button', { name: '有効にする', exact: true })).toBeVisible();
+  const before = lists;
+  await page.keyboard.press('2');
+  await page.keyboard.press('r');
+  await page.waitForTimeout(300);
+  expect(lists).toBe(before);
+  await expect(tab(/Skills/)).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(row.getByRole('switch')).toBeFocused();
+
+  // 「見方」: 開くと見出しに焦点、焦点は箱の中を回り、数字は効かず、Esc で閉じて「見方」へ戻る
+  const help = page.getByRole('button', { name: '見方' });
+  await help.click();
+  const sheet = page.getByRole('dialog', { name: '画面の見方' });
+  await expect(sheet.getByRole('heading', { name: '画面の見方' })).toBeFocused();
+  await expect(sheet.getByRole('rowheader', { name: 'R', exact: true })).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(sheet.getByRole('button', { name: '閉じる' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(sheet.getByRole('button', { name: '閉じる' })).toBeFocused();
+  await page.keyboard.press('2');
+  await expect(tab(/Skills/)).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(help).toBeFocused();
+  // 「閉じる」でも同じく戻る
+  await help.click();
+  await sheet.getByRole('button', { name: '閉じる' }).click();
+  await expect(sheet).toBeHidden();
+  await expect(help).toBeFocused();
+
+  await stopAcm(page, acm!.proc);
+});
+
 test('計画の後にファイルが変わったら、適用せずに作り直しを求める', async ({ page }) => {
   const settings = join(home, '.claude/settings.json');
   await page.goto(acm!.url);
   const row = page.getByRole('row', { name: /e2e-skill/ });
   await row.getByRole('switch').click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('button', { name: '適用', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '無効にする', exact: true })).toBeVisible();
   // ほかのプログラムが書き換えた
   const changed = '{\n  "model": "opus"\n}\n';
   writeFileSync(settings, changed);
-  await dialog.getByRole('button', { name: '適用', exact: true }).click();
+  await dialog.getByRole('button', { name: '無効にする', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: '適用できませんでした' })).toBeVisible();
   await expect(dialog.getByText(/ほかのプログラムがファイルを書き換えました/)).toBeVisible();
   expect(readFileSync(settings, 'utf8')).toBe(changed);
   // 確かめ直すと、新しい内容で差分が出る
   await dialog.getByRole('button', { name: '確かめ直す' }).click();
-  await dialog.getByRole('button', { name: '適用', exact: true }).click();
+  await dialog.getByRole('button', { name: '無効にする', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
   expect(JSON.parse(readFileSync(settings, 'utf8'))).toEqual({ model: 'opus', skillOverrides: { 'e2e-skill': 'off' } });
   await dialog.getByRole('button', { name: '閉じる' }).click();
@@ -311,7 +396,8 @@ test(`プラグイン: ${REAL_CLI ? '本物の' : '代役の'} claude を偽 HOM
   if (REAL_CLI) await expect(dialog.locator('.cmds .resolved .path')).toContainText('claude');
   else await expect(dialog.locator('.cmds .resolved')).toHaveText(/~\/stub-bin\/node_modules\/stub\/claude\.js\(.+node\.exe で実行\)$/);
   await expect(dialog.getByText('予想(CLI が書き換えます)')).toBeVisible();
-  await dialog.getByRole('button', { name: '実行', exact: true }).click();
+  // CLI の計画は、外部のプログラムを動かすことを主ボタンの名前で言う
+  await dialog.getByRole('button', { name: 'CLI で無効にする', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible({ timeout: 120_000 });
   await dialog.getByRole('button', { name: '閉じる' }).click();
   expect(JSON.parse(readFileSync(settings, 'utf8')).enabledPlugins['demo@market']).toBe(false);
@@ -325,7 +411,7 @@ test(`プラグイン: ${REAL_CLI ? '本物の' : '代役の'} claude を偽 HOM
   await expect(restore.locator('.effects .an')).toContainText('demo');
   // CLI を使わずに設定ファイルを書き戻す、という注意
   await expect(restore.getByText(/設定ファイルを直接書き戻します/)).toBeVisible();
-  await restore.getByRole('button', { name: '適用', exact: true }).click();
+  await restore.getByRole('button', { name: '戻す', exact: true }).click();
   await expect(restore.getByRole('heading', { name: '適用しました' })).toBeVisible();
   await restore.getByRole('button', { name: '閉じる' }).click();
   expect(JSON.parse(readFileSync(settings, 'utf8')).enabledPlugins['demo@market']).toBe(true);

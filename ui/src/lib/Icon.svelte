@@ -8,6 +8,7 @@
     | 'file'
     | 'alert'
     | 'info'
+    | 'help'
     | 'filter'
     | 'lock'
     | 'refresh'
@@ -44,6 +45,8 @@
     <path d="M8 1.9 14.6 13.6H1.4z" /><path d="M8 6.2v3.4" /><path d="M8 11.6v.1" />
   {:else if name === 'info'}
     <circle cx="8" cy="8" r="6.2" /><path d="M8 7.2v3.6" /><path d="M8 5v.1" />
+  {:else if name === 'help'}
+    <circle cx="8" cy="8" r="6.2" /><path d="M6.3 6.3a1.8 1.8 0 1 1 2.5 1.6c-.5.3-.8.6-.8 1.2v.3" /><path d="M8 11.5v.1" />
   {:else if name === 'filter'}
     <path d="M2 3.5h12M4.5 8h7M7 12.5h2" />
   {:else if name === 'refresh'}

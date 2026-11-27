@@ -6,6 +6,7 @@
   import ConfirmDialog from './lib/ConfirmDialog.svelte';
   import Detail from './lib/Detail.svelte';
   import FilterBar from './lib/FilterBar.svelte';
+  import Help from './lib/Help.svelte';
   import Icon from './lib/Icon.svelte';
   import KindTabs from './lib/KindTabs.svelte';
   import Mark from './lib/Mark.svelte';
@@ -73,6 +74,8 @@
     heading: string;
     /** 見出しの下に添える文(どのバックアップか、など) */
     sub?: string;
+    /** どの操作の確認か(主ボタンの名前を決める) */
+    action: 'toggle' | 'restore' | 'undo';
     make: () => Promise<Plan>;
     /** バックアップの一覧から開いた(やめたら一覧へ戻る) */
     fromBackups?: boolean;
@@ -80,8 +83,10 @@
     undoable?: boolean;
   } | null>(null);
   let backupsOpen = $state(false);
-  const modal = $derived(confirm !== null || backupsOpen);
-  /** 確認・バックアップの画面を開いた元(閉じたら焦点を戻す) */
+  /** 「見方」(画面の短い説明) */
+  let helpOpen = $state(false);
+  const modal = $derived(confirm !== null || backupsOpen || helpOpen);
+  /** 確認・バックアップ・見方の画面を開いた元(閉じたら焦点を戻す) */
   let opener: HTMLElement | null = null;
 
   function remember() {
@@ -94,6 +99,7 @@
   async function closeModal() {
     confirm = null;
     backupsOpen = false;
+    helpOpen = false;
     await tick();
     if (opener?.isConnected) opener.focus();
     else if (selectedId) table?.focusRow(selectedId);
@@ -186,6 +192,7 @@
     remember();
     confirm = {
       heading: t(enabled ? 'cf.titleOn' : 'cf.titleOff', { name: a.name }),
+      action: 'toggle',
       make: () => createPlan({ assetId: a.id, enabled, harnesses }),
       undoable: true,
     };
@@ -196,6 +203,7 @@
     confirm = {
       heading: t('cf.titleRestore'),
       sub: t('cf.restoreSub', { date: fmtDateTime(b.createdAt), title: tx(b.title) }),
+      action: 'restore',
       make: () => restorePlan(b.id),
       fromBackups: true,
     };
@@ -203,7 +211,7 @@
 
   /** 適用した直後の「元に戻す」: いま作ったバックアップへ戻す確認に進む */
   function undo(backupId: string) {
-    confirm = { heading: t('cf.undoTitle'), make: () => restorePlan(backupId) };
+    confirm = { heading: t('cf.undoTitle'), action: 'undo', make: () => restorePlan(backupId) };
   }
 
   /** 戻す確認を「やめる」: バックアップの一覧へ戻る */
@@ -287,6 +295,54 @@
     if (selectedId) table?.focusRow(selectedId);
   }
 
+  /** 文字を打ち込む欄か(ラジオやチェックボックスのチップ、ボタンは含めない) */
+  function isTextEntry(el: Element): boolean {
+    if (el.closest('textarea, select, [contenteditable]:not([contenteditable="false"])')) return true;
+    return el instanceof HTMLInputElement && !['radio', 'checkbox', 'button', 'submit', 'reset', 'range', 'color', 'file'].includes(el.type);
+  }
+
+  /**
+   * 数字で種類を開き(自分のものは 1–5、探索は 1–3)、R で読み直す(自分のものだけ)。
+   * 一覧・絞り込み・詳細・種類タブに焦点があるときだけ効かせる(WCAG 2.1.4。body や上部の帯では効かない)。
+   * 探索の R は、ネットワークに出て GitHub の未認証の上限も減らすので、割り当てない。
+   * 処理したキーのときだけ true を返す。
+   */
+  function shortcut(e: KeyboardEvent, target: Element): boolean {
+    // Ctrl+数字はブラウザのタブ移動なので奪わない
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.repeat) return false;
+    const onTabs = !!target.closest('[role="tablist"]');
+    if (!onTabs && !target.closest('#work, #mwork')) return false;
+    if (/^[1-9]$/.test(e.key)) {
+      const n = Number(e.key);
+      if (view === 'mine') {
+        const k = KINDS[n - 1];
+        if (!k) return false;
+        if (k !== kind) {
+          if (onTabs) {
+            // 矢印キーと同じく、焦点はタブに置いたまま
+            selectKind(k);
+            tick().then(() => document.getElementById(`tab-${k}`)?.focus());
+          } else jumpKind(k);
+        }
+        return true;
+      }
+      const k = MARKET_KINDS[n - 1];
+      if (!k) return false;
+      if (k !== marketKind) {
+        if (onTabs) {
+          marketKind = k;
+          tick().then(() => document.getElementById(`mtab-${k}`)?.focus());
+        } else jumpMarketKind(k);
+      }
+      return true;
+    }
+    if ((e.key === 'r' || e.key === 'R') && view === 'mine' && load === 'ready' && !refreshing) {
+      refresh();
+      return true;
+    }
+    return false;
+  }
+
   function onkeydown(e: KeyboardEvent) {
     if (modal) return;
     if (e.key === 'Escape' && overlayOpen && view === 'mine') {
@@ -294,12 +350,14 @@
       closeOverlay();
       return;
     }
-    const target = e.target as HTMLElement;
-    const typing = target.closest('input, select, textarea, [contenteditable]');
-    if (e.key === '/' && !typing && !anyOverlay) {
+    const target = e.target;
+    if (!(target instanceof Element) || anyOverlay || isTextEntry(target)) return;
+    if (e.key === '/') {
       e.preventDefault();
       searchEl?.focus();
+      return;
     }
+    if (shortcut(e, target)) e.preventDefault();
   }
 
   onMount(() => {
@@ -351,6 +409,10 @@
           remember();
           backupsOpen = true;
         }}
+        onhelp={() => {
+          remember();
+          helpOpen = true;
+        }}
       />
       {#if view === 'mine'}
         <KindTabs
@@ -365,6 +427,7 @@
             : null}
           idPrefix="tab"
           controls="work"
+          keys
           onreload={load === 'ready' ? refresh : undefined}
           reloading={refreshing}
         />
@@ -381,6 +444,7 @@
             : null}
           idPrefix="mtab"
           controls="mwork"
+          keys
         />
       {/if}
     </header>
@@ -552,6 +616,7 @@
       <ConfirmDialog
         heading={confirm.heading}
         sub={confirm.sub}
+        action={confirm.action}
         make={confirm.make}
         onclose={closeModal}
         oncancel={confirm.fromBackups ? backToBackups : undefined}
@@ -564,6 +629,9 @@
         }}
       />
     {/key}
+  {/if}
+  {#if helpOpen}
+    <Help onclose={closeModal} />
   {/if}
   {#if backupsOpen}
     <Backups
