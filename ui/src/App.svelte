@@ -25,6 +25,7 @@
   import { fmtCount, fmtDateTime, i18n, t } from './lib/i18n.svelte';
   import { market, matchesMarket } from './lib/market.svelte';
   import { hasUpdate, isDisabled, isUnknownState } from './lib/labels';
+  import { tx } from './lib/text';
   import {
     HARNESS_NAME,
     KINDS,
@@ -185,7 +186,7 @@
     backupsOpen = false;
     confirm = {
       heading: t('cf.titleRestore'),
-      sub: t('cf.restoreSub', { date: fmtDateTime(b.createdAt), title: b.title }),
+      sub: t('cf.restoreSub', { date: fmtDateTime(b.createdAt), title: tx(b.title) }),
       make: () => restorePlan(b.id),
       fromBackups: true,
     };
@@ -402,9 +403,9 @@
                 <div>
                   <p class="notice-title">{t('harness.errorsTitle')}</p>
                   <ul>
-                    {#each data.errors ?? [] as err, i (i)}<li>{err}</li>{/each}
+                    {#each data.errors ?? [] as err, i (i)}<li>{tx(err)}</li>{/each}
                     {#each harnessErrors as h (h.id)}
-                      {#each h.errors ?? [] as err, i (i)}<li><b>{HARNESS_NAME[h.id]}</b>: {err}</li>{/each}
+                      {#each h.errors ?? [] as err, i (i)}<li><b>{HARNESS_NAME[h.id]}</b>: {tx(err)}</li>{/each}
                     {/each}
                   </ul>
                 </div>

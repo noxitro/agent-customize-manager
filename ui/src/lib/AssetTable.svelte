@@ -12,6 +12,7 @@
     switchableReaders,
     switchState,
   } from './labels';
+  import { tx } from './text';
   import { HARNESS_LETTER, HARNESS_NAME, HARNESS_ORDER, type Asset, type Harness, type HarnessId } from './types';
 
   let {
@@ -142,7 +143,7 @@
           state={sws}
           label={t('sw.ariaAll', { name: a.name })}
           disabled={!can || busy}
-          reason={can ? t('sw.busy') : (a.readers.find((r) => r.reason)?.reason ?? t('sw.cannot'))}
+          reason={can ? t('sw.busy') : tx(a.readers.find((r) => tx(r.reason))?.reason) || t('sw.cannot')}
           tabindex={a.id === tabStop ? 0 : -1}
           onchange={() => ontoggle(a, sws !== 'on')}
         />

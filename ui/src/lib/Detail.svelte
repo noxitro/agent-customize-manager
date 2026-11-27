@@ -5,6 +5,7 @@
   import { AuthError, fetchContent } from './api';
   import { fmtDate, t } from './i18n.svelte';
   import { hasUpdate, isDisabled, isPartlyOff, isUnknownState, sourceLabel, switchableReaders, switchState } from './labels';
+  import { textKey, tx, type TextLike } from './text';
   import { HARNESS_NAME, HARNESS_ORDER, type Asset, type AssetContent, type Harness, type HarnessId } from './types';
 
   let {
@@ -83,14 +84,17 @@
   const sw = $derived(switchableReaders(asset));
   const all = $derived(switchState(asset));
   const partly = $derived(isPartlyOff(asset));
-  /** 切り替えられないハーネスの理由(同じ理由はまとめる) */
+  /** 切り替えられないハーネスの理由(同じ理由はまとめる。言語を切り替えてもまとまりが変わらないよう、日本語で比べる) */
   const reasons = $derived.by(() => {
-    const out = new Map<string, string[]>();
+    const out = new Map<string, { reason: TextLike; names: string[] }>();
     for (const r of asset.readers) {
-      if (r.switchable || !r.reason) continue;
-      out.set(r.reason, [...(out.get(r.reason) ?? []), HARNESS_NAME[r.harness]]);
+      const key = textKey(r.reason);
+      if (r.switchable || !key) continue;
+      const g = out.get(key) ?? { reason: r.reason, names: [] };
+      g.names.push(HARNESS_NAME[r.harness]);
+      out.set(key, g);
     }
-    return [...out].map(([reason, names]) => ({ reason, names: names.join(t('sep.dot').trim()) }));
+    return [...out].map(([key, g]) => ({ key, reason: tx(g.reason), names: g.names.join(t('sep.dot').trim()) }));
   });
   const onCount = $derived(sw.filter((r) => r.enabled === true).length);
   const disableNote = $derived(
@@ -155,7 +159,7 @@
                   state={stateOf(r.enabled)}
                   label={t('sw.ariaOne', { name: asset.name, harness: HARNESS_NAME[h] })}
                   disabled={!r.switchable || busy}
-                  reason={r.switchable ? t('sw.busy') : r.reason || t('sw.cannot')}
+                  reason={r.switchable ? t('sw.busy') : tx(r.reason) || t('sw.cannot')}
                   onchange={() => ontoggle(r.enabled !== true, [h])}
                 />
               {/if}
@@ -165,7 +169,7 @@
       </ul>
       {#if reasons.length}
         <ul class="reasons">
-          {#each reasons as x (x.reason)}<li><b>{x.names}</b>: {x.reason}</li>{/each}
+          {#each reasons as x (x.key)}<li><b>{x.names}</b>: {x.reason}</li>{/each}
         </ul>
       {:else if sw.length > 1}
         <p class="note">{t('detail.switchHint')}</p>
@@ -231,7 +235,7 @@
       <dt>{t('detail.warnings')}</dt>
       <dd>
         <ul class="warn">
-          {#each asset.warnings as w, i (i)}<li><Icon name="alert" size={14} /><span>{w}</span></li>{/each}
+          {#each asset.warnings as w, i (i)}<li><Icon name="alert" size={14} /><span>{tx(w)}</span></li>{/each}
         </ul>
       </dd>
     {/if}

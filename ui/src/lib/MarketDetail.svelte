@@ -3,6 +3,7 @@
   import { AuthError, fetchMarketDetail } from './api';
   import { fmtCount, fmtDateLong, fmtDateTime, t } from './i18n.svelte';
   import { displayName, setDescription } from './market.svelte';
+  import { tx } from './text';
   import type { MarketDetail, MarketItem } from './types';
 
   let {
@@ -191,14 +192,14 @@
   {#if detail.status === 'loading'}
     <p class="content-msg" role="status">{t('mdetail.skillLoading')}</p>
   {:else if detail.status === 'error'}
-    <p class="content-msg err" role="alert">{detail.data?.message ?? t('mdetail.skillError')}</p>
+    <p class="content-msg err" role="alert">{tx(detail.data?.message) || t('mdetail.skillError')}</p>
   {:else if detail.status === 'open' && detail.data?.text != null}
     <section class="content" aria-label="SKILL.md">
       <p class="content-head">
         <span>{detail.data.file ?? 'SKILL.md'}</span>
         {#if detail.data.fetchedAt}<span class="when num">{t('mdetail.asOf', { date: fmtDateTime(detail.data.fetchedAt) })}</span>{/if}
       </p>
-      {#if detail.data.message}<p class="note">{detail.data.message}</p>{/if}
+      {#if tx(detail.data.message)}<p class="note">{tx(detail.data.message)}</p>{/if}
       {#if detail.data.truncated}<p class="note">{t('content.truncated')}</p>{/if}
       <pre>{detail.data.text}</pre>
     </section>

@@ -1,3 +1,5 @@
+import { fill } from './fill';
+
 export type Lang = 'ja' | 'en';
 
 const ja = {
@@ -293,6 +295,8 @@ const ja = {
   'cf.commandsNote': 'acm は設定ファイルを書かず、公式の CLI をシェルを介さずに実行します。実行の後に、狙った状態になったかを確かめます。うまくいかなかったときも acm は元に戻さず、バックアップの場所を示します。',
   'cf.predicted': '予想(CLI が書き換えます)',
   'cf.resolved': '実行するファイル',
+  'cf.runByPre': '(',
+  'cf.runByPost': ' で実行)',
   'cf.runningCli': 'CLI を実行しています…',
   'cf.applyCli': '実行',
   'list.reload': '再読み込み',
@@ -551,7 +555,7 @@ const en: Record<Key, string> = {
   'list.switchNote2': 'A switch covers every harness that reads it',
   'cf.titleOff': 'Disable “{name}”',
   'cf.titleOn': 'Enable “{name}”',
-  'cf.titleRestore': 'Restore from a backup',
+  'cf.titleRestore': 'Restore from backup',
   'cf.loading': 'Checking what would change…',
   'cf.effects': 'Harnesses affected',
   'cf.skipped': 'Harnesses left as they are',
@@ -610,6 +614,8 @@ const en: Record<Key, string> = {
   'cf.commandsNote': 'acm does not write the settings itself: it runs the official CLI directly (no shell), then checks the result. If it does not work out, acm does not undo anything and shows where the backup is.',
   'cf.predicted': 'Expected (the CLI writes it)',
   'cf.resolved': 'File run',
+  'cf.runByPre': ' (run by ',
+  'cf.runByPost': ')',
   'cf.runningCli': 'Running the CLI…',
   'cf.applyCli': 'Run',
   'list.reload': 'Reload',
@@ -656,10 +662,9 @@ export function setLang(lang: Lang) {
   }
 }
 
+/** 訳文の {x} は 1 回の走査で置き換える(値の中の {x} は置き換えず、知らない {x} は残す。fill.ts) */
 export function t(key: Key, params?: Record<string, string | number>): string {
-  let s = dict[i18n.lang][key];
-  if (params) for (const [k, v] of Object.entries(params)) s = s.replaceAll(`{${k}}`, String(v));
-  return s;
+  return fill(dict[i18n.lang][key], params);
 }
 
 /** title 用の省略しない日付(言語に合わせる) */

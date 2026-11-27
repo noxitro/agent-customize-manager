@@ -306,10 +306,10 @@ test(`プラグイン: ${REAL_CLI ? '本物の' : '代役の'} claude を偽 HOM
   await row.getByRole('switch').click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.locator('.cmds code')).toHaveText('claude plugin disable demo@market --scope user --json');
-  // 実際に起動するファイル(~ 表記)
-  const resolved = dialog.locator('.cmds .resolved .path');
-  if (REAL_CLI) await expect(resolved).toContainText('claude');
-  else await expect(resolved).toHaveText(/^~\/stub-bin\/node_modules\/stub\/claude\.js\(.+node\.exe で実行\)$/);
+  // 実際に起動するファイル(~ 表記)と、それを動かすプログラム。サーバーが runner を分けて返しても、
+  // 1 つの文字列で返しても、同じ見た目になること
+  if (REAL_CLI) await expect(dialog.locator('.cmds .resolved .path')).toContainText('claude');
+  else await expect(dialog.locator('.cmds .resolved')).toHaveText(/~\/stub-bin\/node_modules\/stub\/claude\.js\(.+node\.exe で実行\)$/);
   await expect(dialog.getByText('予想(CLI が書き換えます)')).toBeVisible();
   await dialog.getByRole('button', { name: '実行', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible({ timeout: 120_000 });

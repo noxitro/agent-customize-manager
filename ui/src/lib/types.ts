@@ -1,3 +1,5 @@
+import type { TextLike } from './text';
+
 export type Kind = 'skill' | 'mcp' | 'agent' | 'command' | 'plugin';
 export type HarnessId = 'claude' | 'copilot' | 'opencode' | 'codex' | 'strata';
 export type Scope = 'user' | 'project' | 'local';
@@ -17,7 +19,7 @@ export interface Reader {
   /** acm がこのハーネスで切り替えられるか(P4a) */
   switchable: boolean;
   /** 切り替えられない理由(switchable が false のとき) */
-  reason?: string;
+  reason?: TextLike;
 }
 
 export interface Source {
@@ -50,7 +52,7 @@ export interface Asset {
   /** kind が mcp のときだけ。値は伏せ、形だけを出す */
   mcp?: McpSummary;
   /** 読み取りで気づいた注意(例: 設定ファイルのパースに失敗) */
-  warnings?: string[];
+  warnings?: TextLike[];
   /** acm が ~/.acm/disabled/ へ退避して無効にしたもの */
   stashed?: boolean;
 }
@@ -82,14 +84,14 @@ export interface Harness {
   name: string;
   detected: boolean;
   /** 読み取りに失敗した設定ファイルなど(UI に注意として出す) */
-  errors?: string[];
+  errors?: TextLike[];
 }
 
 export interface AssetsResponse {
   assets: Asset[];
   harnesses: Harness[];
   /** どのハーネスにも属さない問題(acm の台帳が読めないなど) */
-  errors?: string[];
+  errors?: TextLike[];
 }
 
 // ---- 書き込み(P4a)。Rust の acm_core::write::display / engine と 1 対 1 ----
@@ -119,11 +121,13 @@ export interface CliCommand {
   args: string[];
   /** 計画を作ったときに解決した、実際に起動するファイル(~ 表記) */
   resolved: string;
+  /** resolved を動かすプログラム(npm のシムのときの node.exe)。無ければ resolved を直接起動する */
+  runner?: string;
 }
 
 export interface PlanSkipped {
   harness: HarnessId;
-  reason: string;
+  reason: TextLike;
 }
 
 /** 書き換える 1 つのキー。値は伏せ字の規則を当てた表示用の文字列 */
@@ -145,9 +149,9 @@ export interface PlanFile {
   role: FileRole;
   lines: DiffLine[];
   truncated?: boolean;
-  summary?: string;
+  summary?: TextLike;
   /** 例: acm が書いた後にも変わっている(戻すとその変更も消える) */
-  warning?: string;
+  warning?: TextLike;
   /** 後の状態は CLI が書く予想(acm は書かず、実行の後に確かめる) */
   predicted?: boolean;
 }
@@ -158,7 +162,7 @@ export interface Plan {
   /** 適用のときに送り返す。計画の中身と結びついている */
   digest: string;
   kind: 'toggle' | 'restore';
-  title: string;
+  title: TextLike;
   assetId?: string;
   enabled?: boolean;
   createdAt: string;
@@ -167,7 +171,9 @@ export interface Plan {
   files: PlanFile[];
   /** 適用したときに元のファイルを写す場所(~ 置き換え済み) */
   backupDir: string;
-  notes: string[];
+  notes: TextLike[];
+  /** 差分のどこかに伏せ字があるとき true(サーバーが入れる前は無い) */
+  masked?: boolean;
   /** 実行する外部コマンド(あれば acm は設定ファイルを書かない) */
   commands?: CliCommand[];
 }
@@ -213,7 +219,7 @@ export interface Backup {
   id: string;
   createdAt: string;
   kind: 'toggle' | 'restore';
-  title: string;
+  title: TextLike;
   /** applied / rolledBack / failed / pending */
   status: string;
   assetId?: string | null;
@@ -313,7 +319,7 @@ export interface MarketSource {
   /** 読んだ marketplace / リポジトリ */
   catalogs?: string[];
   /** 失敗や注意(画面にそのまま出す文) */
-  messages?: string[];
+  messages?: TextLike[];
   /** MCP Registry を先頭のページで打ち切ったとき */
   limited?: { pages: number; shown: number };
 }
@@ -335,7 +341,7 @@ export interface MarketDetail {
   fetchedAt: string | null;
   origin?: MarketOrigin;
   /** 取得できなかった理由 */
-  message?: string;
+  message?: TextLike;
 }
 
 export const MARKET_KINDS: MarketKind[] = ['mcp', 'plugin', 'skill'];

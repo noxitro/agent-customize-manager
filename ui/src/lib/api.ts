@@ -8,17 +8,56 @@ import type {
   Plan,
   PlanRequest,
 } from './types';
+import { isTextLike, type TextLike } from './text';
 
 export class AuthError extends Error {}
 
-/** 書き込みの API が返した失敗(code はサーバーの error、message は画面にそのまま出せる文) */
+/**
+ * 失敗の中身(サーバーのエラーの本文)。
+ * lines: 何が起きたか(1 文ずつ。先頭を太字にする)/ state: acm がどうしたか /
+ * left: 元に戻していないパス(~ 形式)/ backup: 書き換える前の写しがどこにあるかの文 /
+ * backupDir: その場所(~ 形式)/ cliOutput: CLI の出力(訳さない)
+ */
+export interface Problem {
+  lines: TextLike[];
+  state?: TextLike;
+  left: string[];
+  backup?: TextLike;
+  backupDir?: string;
+  cliOutput?: string;
+}
+
+/** 書き込みの API が返した失敗(code はサーバーの error) */
 export class WriteError extends Error {
   constructor(
     public code: string,
-    message: string,
+    public problem: Problem,
+    /** 全文(サーバーの message)。失敗の描き方を problem の構造に替えるまでの、仮の表示に使う */
+    public text: TextLike = '',
   ) {
-    super(message);
+    super(code);
   }
+}
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
+const textOf = (v: unknown): TextLike => (isTextLike(v) ? v : undefined);
+
+/**
+ * エラーの本文を読む。message は文字列(今のサーバー・開発用の fixture)と {ja, en} の両方を受ける。
+ * lines が無いときは、message を 1 行にする。
+ */
+function readError(data: Record<string, unknown>): WriteError {
+  const text = textOf(data.message);
+  const lines = Array.isArray(data.lines) ? data.lines.filter(isTextLike).filter((l) => l != null && l !== '') : [];
+  const problem: Problem = {
+    lines: lines.length ? lines : text ? [text] : [],
+    state: textOf(data.state),
+    left: Array.isArray(data.left) ? data.left.filter((p): p is string => typeof p === 'string') : [],
+    backup: textOf(data.backup),
+    backupDir: str(data.backupDir),
+    cliOutput: str(data.cliOutput),
+  };
+  return new WriteError(str(data.error) ?? 'internal', problem, text);
 }
 
 async function req(path: string, init?: RequestInit): Promise<Response> {
@@ -51,11 +90,11 @@ async function write<T>(path: string, body?: unknown): Promise<T> {
   try {
     res = await fetch(withMode(path), init);
   } catch {
-    throw new WriteError('network', '');
+    throw new WriteError('network', { lines: [], left: [] });
   }
   if (res.status === 401) throw new AuthError('unauthorized');
-  const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-  if (!res.ok) throw new WriteError(data.error ?? 'internal', data.message ?? '');
+  const data: unknown = await res.json().catch(() => ({}));
+  if (!res.ok) throw readError(data !== null && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : {});
   return data as T;
 }
 

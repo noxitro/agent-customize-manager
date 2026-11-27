@@ -4,6 +4,7 @@
   import Modal from './Modal.svelte';
   import { AuthError, fetchBackups } from './api';
   import { fmtDateTime, t, type Key } from './i18n.svelte';
+  import { tx } from './text';
   import type { Backup } from './types';
 
   let {
@@ -65,7 +66,7 @@
               <span class="kind">{t(b.kind === 'restore' ? 'bk.kind.restore' : 'bk.kind.toggle')}</span>
               <span class="status" class:dashed={b.status !== 'applied'}>{t(statusKey(b.status))}</span>
             </div>
-            <p class="title">{b.title}</p>
+            <p class="title">{tx(b.title)}</p>
             <ul class="paths">
               {#each b.files as f, i (i)}<li class="path" translate="no">{f}</li>{/each}
             </ul>

@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import { fmtCount, fmtDateLong, fmtDateTime, t } from './i18n.svelte';
+  import { tx } from './text';
   import type { MarketSource } from './types';
 
   let {
@@ -74,7 +75,7 @@
               <ul>
                 {#if s.limited}<li class="info">{t('msrc.limited', { pages: s.limited.pages, shown: fmtCount(s.limited.shown) })}</li>{/if}
                 {#each s.messages ?? [] as m, i (i)}
-                  <li class:bad={problem(s)}>{#if problem(s)}<Icon name="alert" size={13} />{/if}<span>{m}</span></li>
+                  <li class:bad={problem(s)}>{#if problem(s)}<Icon name="alert" size={13} />{/if}<span>{tx(m)}</span></li>
                 {/each}
               </ul>
             </td>

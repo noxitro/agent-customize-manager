@@ -2,8 +2,9 @@
   import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
-  import { AuthError, WriteError, applyPlan } from './api';
+  import { AuthError, WriteError, applyPlan, type Problem } from './api';
   import { t, type Key } from './i18n.svelte';
+  import { tx, type TextLike } from './text';
   import { HARNESS_NAME, type ApplyResult, type Plan } from './types';
 
   let {
@@ -37,14 +38,15 @@
   type Phase = 'loading' | 'ready' | 'planError' | 'applying' | 'done' | 'failed';
   let phase = $state<Phase>('loading');
   let plan = $state<Plan | null>(null);
-  let err = $state<{ code: string; message: string } | null>(null);
+  /** text はサーバーの全文(message)。problem はその構造(lines・state・backup など) */
+  let err = $state<{ code: string; problem: Problem; text: TextLike } | null>(null);
   let result = $state<ApplyResult | null>(null);
   let headingEl: HTMLHeadingElement | undefined = $state();
   let actionEl: HTMLButtonElement | undefined = $state();
 
   function toErr(e: unknown) {
-    if (e instanceof WriteError) return { code: e.code, message: e.message };
-    return { code: 'internal', message: '' };
+    if (e instanceof WriteError) return { code: e.code, problem: e.problem, text: e.text };
+    return { code: 'internal', problem: { lines: [], left: [] }, text: '' };
   }
 
   async function load() {
@@ -99,6 +101,8 @@
     err != null && ['stale', 'digest_mismatch', 'plan_not_found'].includes(err.code),
   );
 
+  /** サーバーの全文(画面の言語で選ぶ) */
+  const errMessage = $derived(err ? tx(err.text) : '');
   const errText = $derived.by(() => {
     if (!err) return '';
     const known: Record<string, Key> = {
@@ -109,14 +113,15 @@
       network: 'cf.err.network',
     };
     const key = known[err.code];
-    return key ? t(key) : err.message || t('cf.err.unknown');
+    return key ? t(key) : errMessage || t('cf.err.unknown');
   });
   /**
    * サーバーの文をそのまま出すとき(言い換えの無い失敗)は、1 文ずつに分けて先頭だけを太字にし、
    * CLI の出力は別の枠に出す。「何が起きたか」「いまの状態」「どこに写しがあるか」を読み分けられるように。
+   * (仮の分け方。problem の lines・state・backup・cliOutput で描く形に替える)
    */
   const CLI_MARK = 'CLI の出力: ';
-  const raw = $derived(err != null && !['stale', 'verify_failed', 'digest_mismatch', 'plan_not_found', 'network'].includes(err.code) && !!err.message);
+  const raw = $derived(err != null && !['stale', 'verify_failed', 'digest_mismatch', 'plan_not_found', 'network'].includes(err.code) && !!errMessage);
   const errLines = $derived.by(() => {
     if (!raw) return { lines: [errText], out: '' };
     const at = errText.indexOf(CLI_MARK);
@@ -129,7 +134,7 @@
     return { lines: lines.length ? lines : [errText], out: at < 0 ? '' : errText.slice(at + CLI_MARK.length) };
   });
   /** サーバーの文(どのファイルかなど)。言い換えと重ならないときだけ添える */
-  const errDetail = $derived(err && known(err.code) && err.message ? err.message : '');
+  const errDetail = $derived(err && known(err.code) ? errMessage : '');
   function known(code: string) {
     return ['stale', 'verify_failed'].includes(code);
   }
@@ -137,8 +142,9 @@
   const stateText = (v: boolean | null | undefined, after: boolean) =>
     v === true ? t('cf.state.on') : v === false ? t('cf.state.off') : after ? t('cf.state.unknown') : t('cf.state.was');
 
+  /** 伏せ字があるか。サーバーが masked を返す前は、差分の文字で確かめる */
   const masked = $derived(
-    plan?.files.some((f) => f.lines.some((l) => `${l.before ?? ''}${l.after ?? ''}`.includes('••••'))) ?? false,
+    plan?.masked ?? plan?.files.some((f) => f.lines.some((l) => `${l.before ?? ''}${l.after ?? ''}`.includes('••••'))) ?? false,
   );
 
   onMount(() => {
@@ -213,7 +219,7 @@
         <dt>{t('cf.skipped')}</dt>
         <dd>
           <ul class="skipped">
-            {#each plan.skipped as s (s.harness)}<li><b>{HARNESS_NAME[s.harness]}</b>: {s.reason}</li>{/each}
+            {#each plan.skipped as s (s.harness)}<li><b>{HARNESS_NAME[s.harness]}</b>: {tx(s.reason)}</li>{/each}
           </ul>
         </dd>
       {/if}
@@ -225,7 +231,8 @@
             {#each plan.commands as c, i (i)}
               <li>
                 <code translate="no"><span class="prog">{c.program}</span> {c.args.join(' ')}</code>
-                <p class="resolved">{t('cf.resolved')}<span class="path" translate="no">{c.resolved}</span></p>
+                <!-- 括弧・パス・ラベルを並べて描く(span の間に空白を入れない) -->
+                <p class="resolved">{t('cf.resolved')}<span class="path" translate="no">{c.resolved}</span>{#if c.runner}<span class="runner">{t('cf.runByPre')}<span class="rpath" translate="no">{c.runner}</span>{t('cf.runByPost')}</span>{/if}</p>
               </li>
             {/each}
           </ol>
@@ -242,8 +249,8 @@
                 <span class="path" translate="no">{f.path}</span>
                 <span class="act">{t(`cf.role.${f.role}`)}{t('sep.dot')}{f.predicted ? t('cf.predicted') : t(`cf.act.${f.action}`)}</span>
               </p>
-              {#if f.warning}<p class="warn"><Icon name="alert" size={13} />{f.warning}</p>{/if}
-              {#if f.summary}<p class="note">{f.summary}</p>{/if}
+              {#if tx(f.warning)}<p class="warn"><Icon name="alert" size={13} />{tx(f.warning)}</p>{/if}
+              {#if tx(f.summary)}<p class="note">{tx(f.summary)}</p>{/if}
               {#if f.lines.length}
                 <table>
                   <caption class="vh">{f.path}</caption>
@@ -268,7 +275,7 @@
 
       {#if plan.notes.length}
         <dt>{t('cf.notes')}</dt>
-        <dd><ul class="notes">{#each plan.notes as n, i (i)}<li>{n}</li>{/each}</ul></dd>
+        <dd><ul class="notes">{#each plan.notes as n, i (i)}<li>{tx(n)}</li>{/each}</ul></dd>
       {/if}
 
       <dt>{t('cf.backup')}</dt>
@@ -428,6 +435,10 @@
   }
   .resolved .path {
     margin-left: 6px;
+    color: var(--ink);
+  }
+  .resolved .rpath {
+    font-family: var(--mono);
     color: var(--ink);
   }
   .prog {
