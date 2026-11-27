@@ -1,8 +1,16 @@
-import type { Asset, McpSummary, Reader, Source } from './types';
+import type { Asset, McpSummary, Reader } from './types';
 import { t } from './i18n.svelte';
 
-export function sourceLabel(s: Source): string {
+/**
+ * 出所の表記。プラグインそのものの出所は marketplace の名前、プラグインの中の skill などの出所は
+ * それを含むプラグインの名前(サーバーはどちらも kind を plugin で送る)。
+ * 一覧では marketplace の名前だけを出し、詳細の「更新元」(long)では marketplace であることを添える。
+ */
+export function sourceLabel(a: Asset, long = false): string {
+  const s = a.source;
   if (s.kind === 'manual' || !s.label) return t('source.manual');
+  if (a.kind === 'plugin' && (s.kind === 'plugin' || s.kind === 'marketplace'))
+    return long ? t('source.marketplace', { label: s.label }) : s.label;
   if (s.kind === 'plugin') return t('source.plugin', { label: s.label });
   return s.label;
 }

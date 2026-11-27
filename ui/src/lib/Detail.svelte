@@ -2,6 +2,7 @@
   import Icon from './Icon.svelte';
   import Mark from './Mark.svelte';
   import Switch from './Switch.svelte';
+  import Url from './Url.svelte';
   import { AuthError, fetchContent } from './api';
   import { fmtDate, t } from './i18n.svelte';
   import { hasUpdate, isDisabled, isPartlyOff, isUnknownState, sourceLabel, switchableReaders, switchState } from './labels';
@@ -203,7 +204,7 @@
             <dt>{t('mcp.args')}</dt>
             <dd>{m.argCount ? t('mcp.argsMasked', { n: m.argCount }) : t('mcp.none')}</dd>
           {/if}
-          {#if m.url}<dt>{t('mcp.url')}</dt><dd class="path" translate="no">{m.url}</dd>{/if}
+          {#if m.url}<dt>{t('mcp.url')}</dt><dd><Url url={m.url} /></dd>{/if}
           {#if m.envKeys?.length}
             <dt>{t('mcp.env')}</dt>
             <dd><span class="keys">{#each m.envKeys as k (k)}<code>{k}</code>{/each}</span><span class="masked">{t('mcp.valuesMasked')}</span></dd>
@@ -224,7 +225,7 @@
           {repo}<Icon name="external" size={12} /><span class="vh">{t('mlink.external')}</span>
         </a>
       {:else}
-        {sourceLabel(asset.source)}
+        {sourceLabel(asset, true)}
       {/if}
     </dd>
 
@@ -282,10 +283,11 @@
 </article>
 
 <style>
+  /* 下の余白は、操作の欄の padding-bottom(10px)と合わせて 18px にする */
   .label {
     background: var(--label);
     border: 3px solid var(--rule);
-    padding: 16px 18px 18px;
+    padding: 16px 18px 8px;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -293,7 +295,7 @@
   .overlay {
     border: 0;
     min-height: 100%;
-    padding: 12px 16px 24px;
+    padding: 12px 16px 8px;
   }
   .back {
     align-self: flex-start;
@@ -531,12 +533,19 @@
     font: var(--fs-1) / 1.6 var(--mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    max-height: 420px;
-    overflow: auto;
   }
+  /*
+   * 中身は詳細の 1 本のスクロールで読む(pre の中ではスクロールしない)。操作の欄はスクロールする箱の下端に
+   * 貼り付け、中身を開いても押し出されないようにする。区切りは上の中線だけで、影は付けない
+   */
   .actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    background: var(--label);
     margin-top: 14px;
     padding-top: 12px;
+    padding-bottom: 10px;
     border-top: var(--mid) solid var(--rule);
   }
   .btns {

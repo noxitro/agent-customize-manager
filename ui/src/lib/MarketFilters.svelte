@@ -14,6 +14,7 @@
     shown,
     total,
     narrow,
+    limited,
   }: {
     /** 選んだ掲載元(掲載元が 1 つの種類では、掲載先) */
     origin: string;
@@ -25,12 +26,20 @@
     shown: number;
     total: number;
     narrow: boolean;
+    /** 掲載元が先頭のページで打ち切ったとき(MCP Registry)。件数の後ろに範囲を添える */
+    limited?: { pages: number };
   } = $props();
 
   let open = $state(false);
   const installedOptions: InstalledFilter[] = ['all', 'yes', 'no'];
   const instLabel = (v: InstalledFilter) => (v === 'all' ? t('filter.all') : v === 'yes' ? t('mfilter.yes') : t('mfilter.no'));
   const active = $derived((origin !== 'all' ? 1 : 0) + (installed !== 'all' ? 1 : 0));
+  /** 件数の後ろの範囲(英語は前に空白が付く)。点線の下線は空白の後ろからだけ引く */
+  const tail = $derived.by(() => {
+    const s = limited ? t('mlist.limitedTail', { pages: limited.pages }) : '';
+    const body = s.trimStart();
+    return { lead: s.slice(0, s.length - body.length), body };
+  });
 </script>
 
 <div class="filters">
@@ -82,7 +91,9 @@
   </div>
 
   <p class="sum num" aria-live="polite">
-    {shown === total ? t('list.count', { shown: fmtCount(shown) }) : t('list.countOf', { total: fmtCount(total), shown: fmtCount(shown) })}
+    {shown === total ? t('list.count', { shown: fmtCount(shown) }) : t('list.countOf', { total: fmtCount(total), shown: fmtCount(shown) })}{#if limited}{tail.lead}<span
+        class="lim">{tail.body}</span
+      >{/if}
   </p>
 </div>
 
@@ -185,6 +196,10 @@
     font-size: var(--fs-1);
     white-space: nowrap;
   }
+  /* 取得した範囲が全部ではないこと(不完全)を、点線の下線で示す */
+  .lim {
+    border-bottom: 2px dotted currentColor;
+  }
   .toggle {
     display: inline-flex;
     align-items: center;
@@ -217,6 +232,9 @@
     legend {
       width: 100%;
       margin-bottom: 4px;
+    }
+    .sum {
+      white-space: normal;
     }
   }
 </style>

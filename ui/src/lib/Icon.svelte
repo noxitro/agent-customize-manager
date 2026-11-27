@@ -1,5 +1,18 @@
 <script lang="ts">
-  type Name = 'search' | 'close' | 'chevron' | 'power' | 'back' | 'file' | 'alert' | 'filter' | 'lock' | 'refresh' | 'external' | 'history';
+  type Name =
+    | 'search'
+    | 'close'
+    | 'chevron'
+    | 'power'
+    | 'back'
+    | 'file'
+    | 'alert'
+    | 'info'
+    | 'filter'
+    | 'lock'
+    | 'refresh'
+    | 'external'
+    | 'history';
   let { name, size = 16 }: { name: Name; size?: number } = $props();
 </script>
 
@@ -29,6 +42,8 @@
     <path d="M4 1.75h5l3 3v9.5H4z" /><path d="M9 1.75v3h3" />
   {:else if name === 'alert'}
     <path d="M8 1.9 14.6 13.6H1.4z" /><path d="M8 6.2v3.4" /><path d="M8 11.6v.1" />
+  {:else if name === 'info'}
+    <circle cx="8" cy="8" r="6.2" /><path d="M8 7.2v3.6" /><path d="M8 5v.1" />
   {:else if name === 'filter'}
     <path d="M2 3.5h12M4.5 8h7M7 12.5h2" />
   {:else if name === 'refresh'}

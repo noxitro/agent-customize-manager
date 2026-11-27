@@ -142,7 +142,7 @@
     >
       <span role="gridcell" class="c-name" translate="no">{a.name}</span>
       <span role="gridcell" class="c-desc">{describe(a)}</span>
-      <span role="gridcell" class="c-src" title={sourceLabel(a.source)}>{sourceLabel(a.source)}</span>
+      <span role="gridcell" class="c-src" title={sourceLabel(a)}>{sourceLabel(a)}</span>
       <span role="gridcell" class="c-read">
         <span class="vh">{readersText(a)}</span>
         <!-- 記号と頭文字は目で見る分だけ(読み上げは上の文)。頭文字は列見出しの無い狭い幅だけで出す -->

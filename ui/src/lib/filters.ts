@@ -17,7 +17,7 @@ export interface Filters {
 
 export function matchesQuery(a: Asset, q: string): boolean {
   if (!q) return true;
-  const hay = [a.name, a.description, describe(a), sourceLabel(a.source), a.source.label].join('\n').toLowerCase();
+  const hay = [a.name, a.description, describe(a), sourceLabel(a), a.source.label].join('\n').toLowerCase();
   return q
     .toLowerCase()
     .split(/\s+/)

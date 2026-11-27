@@ -73,7 +73,15 @@
           <tr class="msgs" class:problem={problem(s)}>
             <td colspan="4">
               <ul>
-                {#if s.limited}<li class="info">{t('msrc.limited', { pages: s.limited.pages, shown: fmtCount(s.limited.shown) })}</li>{/if}
+                {#if s.limited}
+                  <!-- 失敗ではないので錆色にはしない。検索の範囲を誤解しないよう、墨の太字で出す -->
+                  <li class="lim">
+                    <Icon name="info" size={13} /><span
+                      ><b>{t('msrc.limitedHead', { pages: s.limited.pages, shown: fmtCount(s.limited.shown) })}</b>
+                      {t('msrc.limitedBody')}</span
+                    >
+                  </li>
+                {/if}
                 {#each s.messages ?? [] as m, i (i)}
                   <li class:bad={problem(s)}>{#if problem(s)}<Icon name="alert" size={13} />{/if}<span>{tx(m)}</span></li>
                 {/each}
@@ -220,6 +228,12 @@
   }
   .msgs li.bad {
     color: var(--warn);
+  }
+  .msgs li.lim {
+    color: var(--ink);
+  }
+  .lim b {
+    font-weight: 800;
   }
   .msgs :global(svg) {
     flex: none;

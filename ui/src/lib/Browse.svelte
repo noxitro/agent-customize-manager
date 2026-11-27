@@ -56,6 +56,8 @@
   });
 
   const sources = $derived(sourcesOf(kind));
+  /** 先頭のページで打ち切った掲載元(MCP Registry)。件数と該当なしに範囲の注意を出す */
+  const limited = $derived(sources.find((s) => s.limited)?.limited);
   const kindItems = $derived(market.data.items.filter((i) => i.kind === kind));
   /** 掲載元が複数ならその単位、1 つならその中の掲載先(marketplace / リポジトリ)で絞る */
   const origins = $derived.by(() => {
@@ -155,6 +157,7 @@
         shown={rows.length}
         total={kindItems.length}
         {narrow}
+        {limited}
       />
     {/if}
 
@@ -179,6 +182,7 @@
       {:else if rows.length === 0}
         <div class="state-msg">
           <h2>{t('list.noMatch')}</h2>
+          {#if query.trim() && limited}<p>{t('mlist.limitedNoMatch', { pages: limited.pages })}</p>{/if}
           {#if otherKinds.length}
             <p>{t('list.noMatchOther')}</p>
             <div class="jump">

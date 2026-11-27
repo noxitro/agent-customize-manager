@@ -90,8 +90,9 @@
       onkeydown={(e) => move(e, i)}
       onfocus={() => m.id !== selectedId && onselect(m.id)}
     >
-      <span role="gridcell" class="c-name" translate="no" title={displayName(m) !== m.name ? m.name : undefined}
-        >{displayName(m)}{#if m.deprecated}<span class="dep">{t('mitem.deprecated')}</span>{/if}</span
+      <!-- 名前は広い幅で 1 行、狭い幅で 2 行で省く(全文は title と詳細の見出し)。「非推奨」の札は省かず、訳せるように名前の外に置く -->
+      <span role="gridcell" class="c-name" title={m.name}
+        ><span class="nm" translate="no">{displayName(m)}</span>{#if m.deprecated}<span class="dep">{t('mitem.deprecated')}</span>{/if}</span
       >
       <span role="gridcell" class="c-desc" class:empty={!m.description}>{m.description || t('mlist.noDesc')}</span>
       <span role="gridcell" class="c-cat" translate="no" title={m.catalog}>{m.catalog}</span>
@@ -170,13 +171,24 @@
   }
   .c-name {
     font-weight: 800;
-    overflow-wrap: anywhere;
+    display: flex;
+    align-items: baseline;
+    min-width: 0;
+  }
+  .nm {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .dep {
+    flex: none;
     font-weight: 700;
     font-size: var(--fs-1);
     margin-left: 6px;
     border-bottom: 2px dashed currentColor;
+    /* 名前と並べると札は箱になるので、下線の 2px で行が高くならないようにする(行の高さを 1 種類にそろえる) */
+    margin-bottom: -2px;
     color: var(--ink-2);
   }
   .c-desc,
@@ -260,6 +272,14 @@
     .c-name {
       grid-area: name;
       font-size: var(--fs-3);
+    }
+    .nm {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      -webkit-box-orient: vertical;
     }
     .c-inst {
       grid-area: inst;

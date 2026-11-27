@@ -615,6 +615,11 @@
     overflow: auto;
     padding-top: 12px;
   }
+  /* 焦点を持った要素が、下端に貼り付いた操作の欄(約 81px)の下に隠れないようにする */
+  .detail,
+  .sheet {
+    scroll-padding-bottom: 110px;
+  }
   .detail :global(.label) {
     min-height: 100%;
   }

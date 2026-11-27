@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import Url from './Url.svelte';
   import { AuthError, fetchMarketDetail } from './api';
   import { fmtCount, fmtDateLong, fmtDateTime, t } from './i18n.svelte';
   import { displayName, setDescription } from './market.svelte';
@@ -140,16 +141,17 @@
     {#if item.mcp && (item.mcp.remotes?.length || item.mcp.packages?.length)}
       <dt>{t('mdetail.connect')}</dt>
       <dd>
-        <dl class="sub">
+        <!-- 縦に積む(項目名が上、中身が下)。URL と識別子は外側の欄の幅をすべて使い、ホスト名の途中で折らない -->
+        <dl class="sub stack">
           {#each item.mcp.remotes ?? [] as r, i (i)}
             <dt>{t('mdetail.remote')}</dt>
-            <dd><span class="tag">{r.transport}</span>{#if r.url}<span class="path" translate="no">{r.url}</span>{/if}</dd>
+            <dd><span class="tag">{r.transport}</span>{#if r.url}<Url url={r.url} block />{/if}</dd>
           {/each}
           {#each item.mcp.packages ?? [] as p, i (i)}
             <dt>{t('mdetail.package')}</dt>
             <dd>
-              <span class="tag">{p.registry}</span><span class="path" translate="no">{p.identifier}{p.version ? `@${p.version}` : ''}</span>
-              {#if p.transport}<span class="quiet-inline">{p.transport}</span>{/if}
+              <span class="tag">{p.registry}</span>{#if p.transport}<span class="quiet-inline">{p.transport}</span>{/if}
+              <span class="path ident" translate="no">{p.identifier}{p.version ? `@${p.version}` : ''}</span>
             </dd>
           {/each}
         </dl>
@@ -170,7 +172,7 @@
               <a href={l.url} target="_blank" rel="noopener noreferrer">
                 <span class="lk">{t(`mlink.${l.kind}`)}</span><Icon name="external" size={12} /><span class="vh">{t('mlink.external')}</span>
               </a>
-              <span class="path url" translate="no">{l.url}</span>
+              <span class="url-line"><Url url={l.url} block /></span>
             </li>
           {/each}
         </ul>
@@ -348,6 +350,15 @@
   .sub dd {
     min-width: 0;
   }
+  .sub.stack {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 2px;
+  }
+  .sub.stack dt:not(:first-child) {
+    border-top: 1px solid var(--hair);
+    margin-top: 4px;
+    padding-top: 4px;
+  }
   .tag {
     display: inline-block;
     font-size: var(--fs-1);
@@ -359,7 +370,9 @@
   .quiet-inline {
     color: var(--ink-2);
     font-size: var(--fs-1);
-    margin-left: 6px;
+  }
+  .ident {
+    display: block;
   }
   .links li + li {
     margin-top: 4px;
@@ -376,7 +389,7 @@
   .links a:hover {
     text-decoration-thickness: 2px;
   }
-  .url {
+  .url-line {
     display: block;
     color: var(--ink-2);
   }
@@ -406,6 +419,7 @@
     font-weight: 400;
     color: var(--ink-2);
   }
+  /* 中身は詳細の 1 本のスクロールで読む(pre の中ではスクロールしない) */
   pre {
     margin: 0;
     background: var(--pre);
@@ -414,8 +428,6 @@
     font: var(--fs-1) / 1.6 var(--mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    max-height: 420px;
-    overflow: auto;
   }
   .actions {
     margin-top: 14px;
