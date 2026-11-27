@@ -16,6 +16,14 @@ function partly(x: Asset, off: HarnessId[]): Asset {
   return { ...x, readers: x.readers.map((r) => (off.includes(r.harness) ? { ...r, enabled: false } : r)) };
 }
 
+/**
+ * 状態が分からない(Copilot の settings.json の enabledPlugins に記録が無く、状態は acm の読まない
+ * config.json にある)。サーバーはどれか 1 つが有効なら有効にまとめるので、読んでいるハーネスも資産も null にする
+ */
+function unknownState(x: Asset): Asset {
+  return { ...x, enabled: null, readers: x.readers.map((r) => ({ ...r, enabled: null })) };
+}
+
 function a(
   kind: Kind,
   name: string,
@@ -129,7 +137,7 @@ export const fixture: AssetsResponse = {
     a('plugin', 'frontend-design', 'UI 制作の skill とコマンドの詰め合わせ', ['claude'], 'user', plugin('claude-plugins-official'), 'on', '2026-10-03'),
     a('plugin', 'independent-review', '独立したレビュー手順を追加', ['copilot'], 'user', plugin('awesome-copilot'), 'available', '2026-11-08'),
     a('plugin', 'security-guidance', '編集時にセキュリティ上の注意を出す', ['claude'], 'user', plugin('claude-plugins-official'), 'on', '2026-09-21'),
-    { ...a('plugin', 'docs-helper', 'ドキュメントの雛形と校正', ['copilot'], 'user', plugin('awesome-copilot'), 'on', '2026-08-30'), enabled: null },
+    unknownState(a('plugin', 'docs-helper', 'ドキュメントの雛形と校正', ['copilot'], 'user', plugin('awesome-copilot'), 'on', '2026-08-30')),
     a('plugin', 'llm-wiki', 'ナレッジ wiki の参照と取り込み', ['codex'], 'user', plugin('local-marketplace'), 'on', '2026-10-17'),
   ],
 };

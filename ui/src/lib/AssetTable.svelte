@@ -13,7 +13,7 @@
     switchState,
   } from './labels';
   import { tx } from './text';
-  import { HARNESS_LETTER, HARNESS_NAME, HARNESS_ORDER, type Asset, type Harness, type HarnessId } from './types';
+  import { HARNESS_LETTER, HARNESS_NAME, HARNESS_ORDER, type Asset, type Harness, type HarnessId, type Reader } from './types';
 
   let {
     rows,
@@ -50,8 +50,30 @@
     return detected(h) ? 'none' : 'missing';
   }
 
+  /** 記号の下の線: 読んでいるハーネスはその状態(null は分からない)。読まない・未検出は線なし */
+  function readerState(a: Asset, h: HarnessId): 'on' | 'off' | 'unknown' {
+    const r = a.readers.find((x) => x.harness === h);
+    if (!r) return 'on';
+    return r.enabled === false ? 'off' : r.enabled == null ? 'unknown' : 'on';
+  }
+
+  /** 経路とそのハーネスでの状態(例: リンク経由(無効)) */
+  function viaText(r: Reader) {
+    const via = t(`via.${r.via}`);
+    if (r.enabled === false) return t('readers.off', { via });
+    if (r.enabled == null) return t('readers.unknown', { via });
+    return via;
+  }
+
+  /** マウスを重ねたときの説明(記号 1 つ分) */
+  function markTitle(a: Asset, h: HarnessId) {
+    const r = a.readers.find((x) => x.harness === h);
+    if (r) return `${HARNESS_NAME[h]}: ${viaText(r)}`;
+    return detected(h) ? t('harness.notRead', { name: HARNESS_NAME[h] }) : t('harness.missing', { name: HARNESS_NAME[h] });
+  }
+
   function readersText(a: Asset) {
-    const parts = a.readers.map((r) => `${HARNESS_NAME[r.harness]}: ${t(`via.${r.via}`)}`);
+    const parts = a.readers.map((r) => `${HARNESS_NAME[r.harness]}: ${viaText(r)}`);
     return parts.length ? parts.join(t('sep.list')) : t('via.none');
   }
 
@@ -96,7 +118,7 @@
     <span role="columnheader" class="c-scope">{t('col.scope')}</span>
     <span role="columnheader" class="c-date">{t('col.updated')}</span>
     <span role="columnheader" class="c-state">{t('col.state')}</span>
-    <span role="columnheader" class="c-sw">{t('col.enabled')}</span>
+    <span role="columnheader" class="c-sw" title={t('list.switchNote2')}>{t('col.enabled')}</span>
   </div>
   {#each rows as a, i (a.id)}
     {@const off = isDisabled(a)}
@@ -123,9 +145,17 @@
       <span role="gridcell" class="c-src" title={sourceLabel(a.source)}>{sourceLabel(a.source)}</span>
       <span role="gridcell" class="c-read">
         <span class="vh">{readersText(a)}</span>
-        {#each HARNESS_ORDER as h (h)}
-          <Mark via={readerVia(a, h)} />
-        {/each}
+        <!-- 記号と頭文字は目で見る分だけ(読み上げは上の文)。頭文字は列見出しの無い狭い幅だけで出す -->
+        <span class="marks" aria-hidden="true">
+          {#each HARNESS_ORDER as h (h)}
+            <span class="mk" title={markTitle(a, h)}
+              ><i class="ml" class:missing={!detected(h)}>{HARNESS_LETTER[h]}</i><Mark
+                via={readerVia(a, h)}
+                state={readerState(a, h)}
+              /></span
+            >
+          {/each}
+        </span>
       </span>
       <span role="gridcell" class="c-scope">{t(`scope.${a.scope}`)}</span>
       <span role="gridcell" class="c-date num" title={fmtDateLong(a.updatedAt)}>{fmtDate(a.updatedAt)}</span>
@@ -135,7 +165,7 @@
         {#if unk}<span class="st dotted">{t('state.unknown')}</span>{/if}
         {#if upd}<span class="st flag">{t('state.update')}</span>{/if}
         {#if a.update === 'unknown' && !off && !part}<span class="st quiet">{t('state.unknownSource')}</span>{/if}
-        {#if !off && !unk && !upd && !part && a.update !== 'unknown'}<span class="st quiet">{t('state.enabled')}</span>{/if}
+        {#if !off && !unk && !upd && !part && a.update !== 'unknown'}<span class="st quiet en">{t('state.enabled')}</span>{/if}
       </span>
       <span class="c-meta num" aria-hidden="true">{t(`scope.${a.scope}`)}{t('sep.dot')}{fmtDate(a.updatedAt)}</span>
       <span role="gridcell" class="c-sw">
@@ -187,8 +217,8 @@
     background: var(--label);
     border-top: var(--bar) solid var(--rule);
     border-bottom: var(--mid) solid var(--rule);
-    padding-top: 6px;
-    padding-bottom: 5px;
+    padding-top: 4px;
+    padding-bottom: 4px;
     font-size: var(--fs-1);
     font-weight: 800;
     align-items: end;
@@ -216,12 +246,31 @@
     white-space: nowrap;
   }
   .c-read {
+    align-self: center;
+  }
+  .head .c-read,
+  .marks {
     display: flex;
     gap: 8px;
-    align-self: center;
   }
   .head .c-read {
     align-self: end;
+  }
+  /*
+   * 記号の箱は線の分だけ下に長い(12×16)。記号そのものを行の文字の中心にそろえ、線は下へ垂らす
+   * (位置をずらすだけで、行の高さは変えない)
+   */
+  .marks {
+    position: relative;
+    top: 2px;
+  }
+  .mk {
+    display: inline-flex;
+    align-items: flex-start;
+  }
+  /* 頭文字は、列見出しの無い狭い幅だけで出す */
+  .ml {
+    display: none;
   }
   abbr {
     width: 12px;
@@ -260,6 +309,11 @@
   .st.dotted {
     border-bottom: 2px dotted currentColor;
   }
+  /* 下線の 2px で行が高くならないようにする(行の高さを 1 種類にそろえる) */
+  .st.dashed,
+  .st.dotted {
+    margin-bottom: -2px;
+  }
   .st.quiet {
     font-weight: 400;
     color: var(--ink-2);
@@ -270,6 +324,17 @@
   }
   .c-meta {
     display: none;
+  }
+  /* 広い幅では「有効」はスイッチが示すので、状態の欄には片付ける対象だけを出す(読み上げには残す) */
+  @media (min-width: 1024px) {
+    .st.en {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   }
 
   /* 出所は詳細の「更新元」にもあるので、先にたたむ */
@@ -321,6 +386,19 @@
     }
     .c-read {
       grid-area: read;
+    }
+    /* 頭文字と記号を組にする(C● P○ O· X· S/) */
+    .marks {
+      gap: 10px;
+    }
+    .ml {
+      display: inline;
+      margin-right: 3px;
+      font: 700 var(--fs-1) / 1 var(--font);
+      color: var(--ink-2);
+    }
+    .ml.missing {
+      color: var(--ink-3);
     }
     .c-scope,
     .c-date,

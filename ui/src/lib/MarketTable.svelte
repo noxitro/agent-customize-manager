@@ -136,7 +136,7 @@
   .row:not(.head) {
     /* 画面外の行は描画を省く(数百行でも軽く) */
     content-visibility: auto;
-    contain-intrinsic-size: auto 32px;
+    contain-intrinsic-size: auto 31px;
   }
   .row:not(.head):hover {
     background: var(--hover);
@@ -159,8 +159,8 @@
     background: var(--label);
     border-top: var(--bar) solid var(--rule);
     border-bottom: var(--mid) solid var(--rule);
-    padding-top: 6px;
-    padding-bottom: 5px;
+    padding-top: 4px;
+    padding-bottom: 4px;
     font-size: var(--fs-1);
     font-weight: 800;
     align-items: end;

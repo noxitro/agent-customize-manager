@@ -107,7 +107,7 @@
     grid-template-columns: auto auto minmax(220px, 520px) 1fr;
     align-items: center;
     gap: 20px;
-    padding: 10px 24px;
+    padding: 8px 24px;
     color: var(--pack-ink);
   }
   .brand {

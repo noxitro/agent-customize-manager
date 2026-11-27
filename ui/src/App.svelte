@@ -28,6 +28,7 @@
   import { tx } from './lib/text';
   import {
     HARNESS_NAME,
+    HARNESS_ORDER,
     KINDS,
     MARKET_KINDS,
     type Asset,
@@ -126,6 +127,14 @@
   /** 広い幅では、選んでいなければ先頭の行のラベルを出す */
   const current = $derived(rows.find((a) => a.id === selectedId) ?? (narrow ? undefined : rows[0]));
   const harnessErrors = $derived(data.harnesses.filter((h) => h.errors?.length));
+  /** 読めなかった設定の通知の 1 行(ハーネスの名前を決まった順に。どのハーネスにも属さないものは最後に acm) */
+  const errorsLine = $derived.by(() => {
+    const names = HARNESS_ORDER.filter((id) => harnessErrors.some((h) => h.id === id)).map((id) => HARNESS_NAME[id]);
+    if (data.errors?.length) names.push('acm');
+    return t('harness.errorsLine', { names: names.join(t('sep.list')) });
+  });
+  /** 通知の箇条を開いている(読み直しても保つ) */
+  let errorsOpen = $state(false);
   const filtered = $derived(searching || scope !== 'all' || harnessSel.length > 0 || stateSel !== 'all');
   const found = $derived(data.harnesses.filter((h) => h.detected));
 
@@ -398,17 +407,26 @@
         >
           <section class="list" inert={overlayOpen} aria-busy={load === 'loading' || refreshing}>
             {#if data.errors?.length || harnessErrors.length}
-              <div class="notice" role="status">
-                <Icon name="alert" size={15} />
-                <div>
-                  <p class="notice-title">{t('harness.errorsTitle')}</p>
-                  <ul>
-                    {#each data.errors ?? [] as err, i (i)}<li>{tx(err)}</li>{/each}
-                    {#each harnessErrors as h (h.id)}
-                      {#each h.errors ?? [] as err, i (i)}<li><b>{HARNESS_NAME[h.id]}</b>: {tx(err)}</li>{/each}
-                    {/each}
-                  </ul>
+              <!-- 1 行にたたむ(どのタブにも出るので、高さを取らない)。「詳細」で箇条を開く -->
+              <div class="notice">
+                <div class="notice-line">
+                  <Icon name="alert" size={15} />
+                  <!-- 読み上げは 1 行目だけ(開いたときに箇条を読み上げ直さない) -->
+                  <p class="notice-title" role="status" title={errorsLine}>{errorsLine}</p>
+                  <button
+                    type="button"
+                    class="notice-more"
+                    aria-expanded={errorsOpen}
+                    aria-controls="harness-errors"
+                    onclick={() => (errorsOpen = !errorsOpen)}>{t('harness.errorsMore')}<Icon name="chevron" size={13} /></button
+                  >
                 </div>
+                <ul id="harness-errors" hidden={!errorsOpen}>
+                  {#each data.errors ?? [] as err, i (i)}<li>{tx(err)}</li>{/each}
+                  {#each harnessErrors as h (h.id)}
+                    {#each h.errors ?? [] as err, i (i)}<li><b>{HARNESS_NAME[h.id]}</b>: {tx(err)}</li>{/each}
+                  {/each}
+                </ul>
               </div>
             {/if}
 
@@ -491,7 +509,9 @@
                 {#each ['direct', 'link', 'shared', 'plugin', 'none', 'missing'] as const as v (v)}
                   <span class="lg"><Mark via={v} size={11} />{v === 'missing' ? t('harness.notDetected') : t(`via.${v}`)}</span>
                 {/each}
-                <span class="lg sw-note">{t('list.switchNote2')}</span>
+                <!-- 記号の下の線(一覧の行と同じ線の言葉) -->
+                <span class="lg"><Mark via="direct" state="off" size={11} />{t('legend.off')}</span>
+                <span class="lg"><Mark via="direct" state="unknown" size={11} />{t('legend.unknown')}</span>
               </p>
             {/if}
           </section>
@@ -579,7 +599,7 @@
   }
   .list {
     background: var(--label);
-    padding: 0 20px 10px;
+    padding: 0 20px 8px;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -602,31 +622,63 @@
   .work.solo {
     grid-template-columns: minmax(0, 1fr);
   }
+  /* 錆色の全周 1px の枠(左だけに太い線は引かない) */
   .notice {
-    display: flex;
-    gap: 10px;
-    margin-top: 12px;
-    padding: 8px 12px;
+    margin-top: 8px;
+    padding: 2px 4px 2px 10px;
     background: var(--warn-bg);
     color: var(--warn);
     border: 1px solid currentColor;
   }
-  .notice :global(svg) {
+  .notice-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 22px;
+  }
+  .notice-line :global(svg) {
     flex: none;
-    margin-top: 3px;
   }
   .notice-title {
+    flex: 1;
+    min-width: 0;
     font-weight: 800;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .notice-more {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    border: 0;
+    background: none;
+    color: inherit;
+    font-weight: 700;
+    padding: 1px 6px;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .notice-more:hover {
+    background: var(--label);
+  }
+  .notice-more[aria-expanded='true'] :global(svg) {
+    transform: rotate(180deg);
   }
   .notice ul {
+    margin: 2px 0 3px 23px;
     color: var(--ink);
     font-size: var(--fs-1);
+  }
+  .notice ul[hidden] {
+    display: none;
   }
   .legend {
     display: flex;
     flex-wrap: wrap;
     gap: 4px 14px;
-    padding-top: 8px;
+    padding-top: 6px;
     border-top: var(--mid) solid var(--rule);
     font-size: var(--fs-1);
     color: var(--ink-2);
@@ -639,9 +691,6 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-  }
-  .sw-note {
-    margin-left: auto;
   }
   .skeleton {
     border-top: var(--bar) solid var(--rule);
@@ -783,11 +832,7 @@
       padding: 0;
     }
     .list {
-      padding: 0 16px 10px;
-    }
-    /* 狭い幅の一覧にはスイッチが無い(詳細で切り替える) */
-    .sw-note {
-      display: none;
+      padding: 0 16px 8px;
     }
   }
 </style>

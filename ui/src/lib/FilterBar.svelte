@@ -119,8 +119,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px 24px;
-    padding: 12px 0 10px;
+    gap: 6px 24px;
+    padding: 8px 0 6px;
   }
   .groups {
     display: flex;

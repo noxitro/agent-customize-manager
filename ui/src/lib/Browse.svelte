@@ -238,7 +238,7 @@
   }
   .list {
     background: var(--label);
-    padding: 0 20px 10px;
+    padding: 0 20px 8px;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -277,7 +277,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px 14px;
-    padding-top: 8px;
+    padding-top: 6px;
     border-top: var(--mid) solid var(--rule);
     font-size: var(--fs-1);
     color: var(--ink-2);
@@ -379,7 +379,7 @@
       padding: 0;
     }
     .list {
-      padding: 0 16px 10px;
+      padding: 0 16px 8px;
     }
     .later {
       margin-left: 0;
