@@ -267,7 +267,7 @@ fn every_plan_error_has_english() {
         .iter()
         .map(|e| e.problem().message().en().to_string())
         .collect();
-    assert_eq!(en[0], "acm cannot find this asset. Reload the list.");
+    assert_eq!(en[0], "This asset was not found. Reload the list.");
     assert_eq!(en[1], "Already enabled.");
     assert!(
         en[2].starts_with("acm cannot switch Strata yet"),

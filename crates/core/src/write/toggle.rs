@@ -95,7 +95,7 @@ impl Describe for PlanError {
         match self {
             PlanError::NotFound => Problem {
                 lines: vec![
-                    text!("この資産は見つかりません。", "acm cannot find this asset."),
+                    text!("この資産は見つかりません。", "This asset was not found."),
                     text!("一覧を読み直してください。", "Reload the list."),
                 ],
                 ..Problem::default()
@@ -507,10 +507,12 @@ impl<'a> Builder<'a> {
     fn edit_err(&self, path: &Path, e: EditError) -> PlanError {
         let p = self.shown(path);
         let (fact, why) = match e {
+            // A text that no longer parses while it is edited, JSON or
+            // JSONC alike (`load` names the format of a file as it was read).
             EditError::Parse => {
                 return PlanError::Write(WriteError::Parse(
                     p,
-                    text!("形式が正しくありません", "not valid JSON"),
+                    text!("形式が正しくありません", "it is not in a valid format"),
                 ));
             }
             EditError::Duplicate(at) => (
@@ -640,7 +642,18 @@ impl<'a> Builder<'a> {
                     ),
                 )));
             }
-            let w = JsonWork::parse(&text).map_err(|e| self.edit_err(path, e))?;
+            // Named the way the scan names it (`common::invalid_json`).
+            let w = JsonWork::parse(&text).map_err(|e| match e {
+                EditError::Parse => PlanError::Write(WriteError::Parse(
+                    self.shown(path),
+                    if jsonc_file {
+                        text!("JSONC の形式が正しくありません", "it is not valid JSONC")
+                    } else {
+                        text!("JSON の形式が正しくありません", "it is not valid JSON")
+                    },
+                )),
+                e => self.edit_err(path, e),
+            })?;
             let strict = !jsonc_file
                 || serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).is_ok();
             Body::Json { w, strict }
@@ -2003,6 +2016,48 @@ mod tests {
         let top = refused_lines(b.edit_err(&file, EditError::NotObject(path_label(&[]))));
         assert!(top[0].ja().contains("(最上位)"), "{top:?}");
         assert!(top[0].en().starts_with("(top level) in "), "{top:?}");
+    }
+
+    /// A JSONC file that does not parse (OpenCode's `opencode.jsonc`) is
+    /// named by its format, as the scan names it; a text that stops parsing
+    /// while it is edited is not given one (it may be JSON or JSONC).
+    #[test]
+    fn a_broken_file_is_named_by_its_format() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        let file = paths.opencode_configs()[1].clone();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{ \"mcp\": ").unwrap();
+        let mut b = Builder::new(&paths);
+        let shown = b.shown(&file);
+        assert_eq!(shown, "~/.config/opencode/opencode.jsonc");
+
+        let e = b.load(&file, false, false).unwrap_err();
+        assert_eq!(e.code(), "parse");
+        let m = e.problem().message();
+        assert_eq!(
+            m.ja(),
+            "~/.config/opencode/opencode.jsonc を読めませんでした(JSONC の形式が正しくありません)。"
+        );
+        assert_eq!(
+            m.en(),
+            "Could not read ~/.config/opencode/opencode.jsonc (it is not valid JSONC)."
+        );
+        assert_eq!(
+            m,
+            crate::text::common::invalid_json(&shown, "JSONC").as_sentence(),
+            "the scan's sentence"
+        );
+
+        let m = b.edit_err(&file, EditError::Parse).problem().message();
+        assert_eq!(
+            m.ja(),
+            "~/.config/opencode/opencode.jsonc を読めませんでした(形式が正しくありません)。"
+        );
+        assert_eq!(
+            m.en(),
+            "Could not read ~/.config/opencode/opencode.jsonc (it is not in a valid format)."
+        );
     }
 
     /// The same for a TOML file of an unexpected shape, every shape.

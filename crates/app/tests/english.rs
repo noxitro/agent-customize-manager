@@ -624,6 +624,8 @@ async fn writes_backups_and_refusals_read_in_english() {
         .await;
     assert_eq!(res.status, 404);
     e.check("no such backup", &json(&res), &[]);
+    // The glossary's “was not found” (the same sentence as the engine's).
+    assert_eq!(json(&res)["message"]["en"], "This backup was not found.");
 
     // The marketplace without the network.
     let market = json(&c.get("/api/market").await);
@@ -639,6 +641,10 @@ async fn writes_backups_and_refusals_read_in_english() {
     let res = c.get("/api/market/items/nope").await;
     assert_eq!(res.status, 404);
     e.check("no such item", &json(&res), &[]);
+    assert_eq!(
+        json(&res)["message"]["en"],
+        "This listing was not found. Reload the list."
+    );
 
     // The guard, bad requests and an unknown API.
     let res = send(c.port, Request::new("GET", "/api/assets", c.port)).await;
@@ -661,6 +667,10 @@ async fn writes_backups_and_refusals_read_in_english() {
         .await;
     assert_eq!(res.status, 404);
     e.check("no such asset", &json(&res), &[]);
+    assert_eq!(
+        json(&res)["message"]["en"],
+        "This asset was not found. Reload the list."
+    );
     let res = c.get("/api/nope").await;
     assert_eq!(res.status, 404);
     e.check("unknown API", &json(&res), &[]);
