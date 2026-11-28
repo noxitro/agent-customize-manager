@@ -1,4 +1,6 @@
-//! Outbound HTTP for the marketplace (the only network access acm makes).
+//! Outbound HTTP of acm itself: the marketplace, and the update checks and
+//! plans of the lock-file skills (P5, [`crate::update::lock`]). The
+//! programs acm starts (git, the official CLIs) have their own network.
 //!
 //! Rules enforced here, whatever the adapters ask for:
 //! - only `https` to the hosts in [`ALLOWED_HOSTS`] (default port, no user
@@ -139,13 +141,56 @@ pub enum FetchError {
     TooLarge,
     Timeout,
     NotFound,
-    /// 403 or 429: GitHub's limit for requests without a token.
-    RateLimited(u16),
+    /// GitHub's limit for requests without a token: a 429, or a 403 that
+    /// says so (`x-ratelimit-remaining: 0`, or a `retry-after`). Any other
+    /// 403 is a [`FetchError::Status`].
+    RateLimited {
+        status: u16,
+        /// `x-ratelimit-remaining`
+        remaining: Option<u32>,
+        /// `x-ratelimit-reset`: when the limit is reset (Unix seconds).
+        reset: Option<u64>,
+        /// `retry-after`, in seconds.
+        retry_after: Option<u64>,
+    },
     Status(u16),
     Network,
 }
 
+/// How long to wait after a rate limit that says neither when it is reset
+/// nor when to try again (GitHub: "at least one minute").
+pub const RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
+
 impl FetchError {
+    /// A rate limit with no more than its status (the limit used up).
+    pub fn rate_limited(status: u16) -> Self {
+        FetchError::RateLimited {
+            status,
+            remaining: Some(0),
+            reset: None,
+            retry_after: None,
+        }
+    }
+
+    /// For a [`FetchError::RateLimited`]: when GitHub may be asked again,
+    /// from `now`. Its reset time first, then its `retry-after`, else
+    /// [`RATE_LIMIT_WAIT`]. `None` for the other errors.
+    pub fn retry_at(&self, now: std::time::SystemTime) -> Option<std::time::SystemTime> {
+        let FetchError::RateLimited {
+            reset, retry_after, ..
+        } = self
+        else {
+            return None;
+        };
+        let at = match (reset, retry_after) {
+            (Some(r), _) => std::time::UNIX_EPOCH + Duration::from_secs(*r),
+            (None, Some(s)) => now + Duration::from_secs(*s),
+            (None, None) => now + RATE_LIMIT_WAIT,
+        };
+        // A reset already past (a clock that differs) still waits a little.
+        Some(if at > now { at } else { now + RATE_LIMIT_WAIT })
+    }
+
     /// The reason in both languages (no end, like the other reasons).
     pub fn text(&self) -> Text {
         match self {
@@ -168,7 +213,7 @@ impl FetchError {
                 "It was not found (HTTP 404)"
             ),
             // The screen's button is not named (its name may change).
-            FetchError::RateLimited(code) => text!(
+            FetchError::RateLimited { status: code, .. } => text!(
                 "回数の上限に達した可能性があります(HTTP {code})。しばらくしてから取得し直してください",
                 "The request limit may have been reached (HTTP {code}). Fetch it again after a while",
                 code = code,
@@ -275,7 +320,7 @@ impl HttpFetcher {
         match status {
             200 => {}
             404 => return Err(FetchError::NotFound),
-            403 | 429 => return Err(FetchError::RateLimited(status)),
+            403 | 429 => return Err(limit_or_status(status, res.headers())),
             // A redirect that was not followed (e.g. to a non-http scheme).
             300..=399 => return Err(FetchError::Redirect),
             s => return Err(FetchError::Status(s)),
@@ -306,6 +351,32 @@ impl HttpFetcher {
             etag,
             last_modified,
         })
+    }
+}
+
+/// A 403 or a 429 read with GitHub's headers: a rate limit when it is a
+/// 429, when no request is left (`x-ratelimit-remaining: 0`) or when it
+/// says when to try again (`retry-after`, in seconds); any other 403 (a
+/// repository that was blocked, ...) is only its status.
+fn limit_or_status(status: u16, headers: &reqwest::header::HeaderMap) -> FetchError {
+    let num = |name: &str| -> Option<u64> {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+    };
+    let remaining = num("x-ratelimit-remaining").map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+    let reset = num("x-ratelimit-reset");
+    let retry_after = num("retry-after");
+    if status == 429 || remaining == Some(0) || retry_after.is_some() {
+        FetchError::RateLimited {
+            status,
+            remaining,
+            reset,
+            retry_after,
+        }
+    } else {
+        FetchError::Status(status)
     }
 }
 
@@ -353,6 +424,41 @@ mod tests {
         assert!(!allowed(&p, "http://127.0.0.1:80/"));
         assert!(!allowed(&p, "file:///C:/x"));
         assert!(!allowed(&p, "javascript:alert(1)"));
+    }
+
+    /// The wait after a rate limit: its reset, else its `retry-after`, else
+    /// one minute (never a time already past).
+    #[test]
+    fn a_rate_limit_says_when_to_ask_again() {
+        use std::time::UNIX_EPOCH;
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let at = |reset, retry_after| {
+            FetchError::RateLimited {
+                status: 403,
+                remaining: Some(0),
+                reset,
+                retry_after,
+            }
+            .retry_at(now)
+            .unwrap()
+        };
+        assert_eq!(
+            at(Some(2_000), Some(5)),
+            UNIX_EPOCH + Duration::from_secs(2_000)
+        );
+        assert_eq!(at(None, Some(30)), now + Duration::from_secs(30));
+        assert_eq!(at(None, None), now + RATE_LIMIT_WAIT);
+        assert_eq!(at(Some(10), None), now + RATE_LIMIT_WAIT);
+        assert_eq!(FetchError::Status(403).retry_at(now), None);
+        assert_eq!(
+            FetchError::rate_limited(429),
+            FetchError::RateLimited {
+                status: 429,
+                remaining: Some(0),
+                reset: None,
+                retry_after: None
+            }
+        );
     }
 
     #[test]

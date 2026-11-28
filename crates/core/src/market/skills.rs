@@ -27,8 +27,10 @@ const SRC: SourceId = SourceId::SkillRepos;
 /// Upper bound of listings per repository.
 const MAX_SKILLS_PER_REPO: usize = 500;
 
+/// The file list of the default branch. The update checks of the
+/// lock-file skills ask the same URL (and so share its cache and ETag).
 fn tree_url(repo: &str) -> String {
-    format!("https://api.github.com/repos/{repo}/git/trees/HEAD?recursive=1")
+    crate::update::lock::tree_url(&crate::update::GithubBase::production(), repo, "HEAD")
 }
 
 /// `https://raw.githubusercontent.com/<repo>/HEAD/<path>`, each path segment
@@ -190,6 +192,15 @@ mod tests {
         assert_eq!(p, vec!["one/SKILL.md"]);
         assert!(skill_paths("{}").is_err());
         assert!(skill_paths("<html>").is_err());
+    }
+
+    /// The listing and the update checks ask GitHub the same URL.
+    #[test]
+    fn the_tree_url_is_the_one_the_updates_ask() {
+        assert_eq!(
+            tree_url("anthropics/skills"),
+            "https://api.github.com/repos/anthropics/skills/git/trees/HEAD?recursive=1"
+        );
     }
 
     #[test]

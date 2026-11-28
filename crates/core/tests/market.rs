@@ -557,7 +557,7 @@ fn a_failing_source_does_not_hide_the_others() {
     let m = Mock::default();
     script(&m);
     m.set(REG_P1, Err(FetchError::Timeout));
-    m.set(TREE_VERCEL, Err(FetchError::RateLimited(403)));
+    m.set(TREE_VERCEL, Err(FetchError::rate_limited(403)));
     let r = load(&h, &m, t(0), false);
     let reg = src(&r, SourceId::McpRegistry);
     assert_eq!(reg.state, SourceState::Error);

@@ -155,6 +155,7 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
             fetched_at: e.fetched_at,
             got: Got::Cache,
             note: None,
+            error: None,
         };
         (w, c)
     } else {
@@ -176,6 +177,7 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                     fetched_at: entry.fetched_at,
                     got: Got::Network,
                     note,
+                    error: None,
                 };
                 (w, c)
             }
@@ -187,6 +189,7 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                         fetched_at: e.fetched_at,
                         got: Got::Stale,
                         note: Some(why),
+                        error: None,
                     };
                     (w, c)
                 }
@@ -212,6 +215,7 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                         fetched_at: unix(ctx.now),
                         got: Got::Network,
                         note: None,
+                        error: None,
                     };
                     (partial, c)
                 }

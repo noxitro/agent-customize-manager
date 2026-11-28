@@ -222,7 +222,7 @@ fn variant_index(e: &FetchError) -> usize {
         FetchError::TooLarge => 2,
         FetchError::Timeout => 3,
         FetchError::NotFound => 4,
-        FetchError::RateLimited(_) => 5,
+        FetchError::RateLimited { .. } => 5,
         FetchError::Status(_) => 6,
         FetchError::Network => 7,
     }
@@ -237,8 +237,8 @@ fn samples() -> Vec<FetchError> {
         FetchError::TooLarge,
         FetchError::Timeout,
         FetchError::NotFound,
-        FetchError::RateLimited(403),
-        FetchError::RateLimited(429),
+        FetchError::rate_limited(403),
+        FetchError::rate_limited(429),
         FetchError::Status(500),
         FetchError::Network,
     ]
@@ -260,7 +260,7 @@ fn every_fetch_error_has_english() {
         assert_eq!(e.localize(Lang::Ja), t.ja());
         assert_eq!(e.localize(Lang::En), t.en());
     }
-    let t = FetchError::RateLimited(429).text();
+    let t = FetchError::rate_limited(429).text();
     assert_eq!(
         t.ja(),
         "回数の上限に達した可能性があります(HTTP 429)。しばらくしてから取得し直してください"
@@ -360,7 +360,7 @@ fn broken_marketplaces_are_said_in_english() {
     // The registry and the skill repositories.
     m.on(REG_P1, ok(r#"{"items": [], "next": null}"#));
     m.on(TREE_ANTHROPIC, ok("{}"));
-    m.on(TREE_VERCEL, Err(FetchError::RateLimited(403)));
+    m.on(TREE_VERCEL, Err(FetchError::rate_limited(403)));
 
     let all = messages(&load(&h, &m, t(0)));
     check(
