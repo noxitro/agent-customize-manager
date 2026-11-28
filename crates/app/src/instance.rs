@@ -15,16 +15,84 @@
 //! an owner that is shutting down (listener closed, lock still held) releases
 //! the lock soon, and the newcomer then serves instead of failing.
 
+use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use acm_core::paths::Paths;
+use acm_core::text;
+use acm_core::text::Text;
 use serde::{Deserialize, Serialize};
 
-use crate::rawhttp;
+use crate::rawhttp::{self, HttpError};
 use crate::server::{LAUNCH_CODE_PATH, RELAUNCH_HEADER};
+
+/// Why a second launch got no launch code from the running acm.
+#[derive(Debug, thiserror::Error)]
+pub enum RelaunchError {
+    /// Another process holds the lock, but `server.json` never appeared.
+    NoInfo,
+    /// The running acm answered with this HTTP status.
+    Refused(u16),
+    /// The answer was not a launch code.
+    BadCode,
+    /// The request failed.
+    Http(HttpError),
+    /// The lock or `server.json` could not be used, or the answer was not
+    /// JSON.
+    Io(io::Error),
+}
+
+impl RelaunchError {
+    /// The headline (what the OS said is in [`RelaunchError::detail`]).
+    pub fn text(&self) -> Text {
+        match self {
+            RelaunchError::NoInfo => text!(
+                "起動中の acm に接続できませんでした: 起動中の acm の情報がありません",
+                "Could not reach the running acm: it has left no details to connect to",
+            ),
+            RelaunchError::Refused(status) => text!(
+                "起動中の acm に接続できませんでした: 起動中の acm が要求を拒否しました(HTTP {status})",
+                "Could not reach the running acm: it refused the request (HTTP {status})",
+                status = status,
+            ),
+            RelaunchError::BadCode => text!(
+                "起動中の acm に接続できませんでした: 起動中の acm から不正な起動コードを受け取りました",
+                "Could not reach the running acm: it sent an invalid launch code",
+            ),
+            RelaunchError::Http(HttpError::Proto(p)) => text!(
+                "起動中の acm に接続できませんでした: {why}",
+                "Could not reach the running acm: {why}",
+                why = p.text(),
+            ),
+            RelaunchError::Http(HttpError::Io(_)) | RelaunchError::Io(_) => text!(
+                "起動中の acm に接続できませんでした",
+                "Could not reach the running acm",
+            ),
+        }
+    }
+
+    /// What the OS said, in the OS's language (not translated).
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            RelaunchError::Http(HttpError::Io(e)) | RelaunchError::Io(e) => Some(e.to_string()),
+            _ => None,
+        }
+    }
+}
+
+/// Japanese (the logs and the tests).
+impl fmt::Display for RelaunchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text().ja())?;
+        match self.detail() {
+            Some(d) => write!(f, ": {d}"),
+            None => Ok(()),
+        }
+    }
+}
 
 /// Contents of `~/.acm/server.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,22 +174,24 @@ fn read_info_file(path: &Path) -> io::Result<Option<ServerInfo>> {
 }
 
 /// Asks the instance described by `info` for a fresh launch code.
-pub async fn request_launch_code(info: &ServerInfo, timeout: Duration) -> io::Result<String> {
+pub async fn request_launch_code(
+    info: &ServerInfo,
+    timeout: Duration,
+) -> Result<String, RelaunchError> {
     let req = rawhttp::Request::new("POST", LAUNCH_CODE_PATH, info.port)
         .header(RELAUNCH_HEADER, info.relaunch_secret.clone());
-    let res = rawhttp::send(info.port, &req, timeout).await?;
+    let res = rawhttp::send(info.port, &req, timeout)
+        .await
+        .map_err(RelaunchError::Http)?;
     if res.status != 200 {
-        return Err(io::Error::other(format!(
-            "起動中の acm が要求を拒否しました(HTTP {})",
-            res.status
-        )));
+        return Err(RelaunchError::Refused(res.status));
     }
     #[derive(Deserialize)]
     struct CodeBody {
         code: String,
     }
     let body: CodeBody = serde_json::from_slice(&res.body)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        .map_err(|e| RelaunchError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?;
     Ok(body.code)
 }
 
@@ -149,11 +219,11 @@ pub enum Launch {
 /// While waiting it retries both: the owner may still be starting (lock taken,
 /// `server.json` not yet written) or shutting down (listener closed, lock not
 /// yet released). Gives up after `wait`.
-pub async fn acquire_or_ask(paths: &Paths, wait: Duration) -> io::Result<Launch> {
+pub async fn acquire_or_ask(paths: &Paths, wait: Duration) -> Result<Launch, RelaunchError> {
     let deadline = Instant::now() + wait;
-    let mut last_err = io::Error::other("起動中の acm の情報がありません");
+    let mut last_err = RelaunchError::NoInfo;
     loop {
-        if let Some(lock) = try_acquire(paths)? {
+        if let Some(lock) = try_acquire(paths).map_err(RelaunchError::Io)? {
             return Ok(Launch::Serve(Box::new(lock)));
         }
         match read_info(paths) {
@@ -164,16 +234,11 @@ pub async fn acquire_or_ask(paths: &Paths, wait: Duration) -> io::Result<Launch>
                         code,
                     });
                 }
-                Ok(_) => {
-                    last_err = io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "起動中の acm から不正な起動コードを受け取りました",
-                    )
-                }
+                Ok(_) => last_err = RelaunchError::BadCode,
                 Err(e) => last_err = e,
             },
             Ok(None) => {}
-            Err(e) => last_err = e,
+            Err(e) => last_err = RelaunchError::Io(e),
         }
         if Instant::now() >= deadline {
             return Err(last_err);
@@ -183,8 +248,66 @@ pub async fn acquire_or_ask(paths: &Paths, wait: Duration) -> io::Result<Launch>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Every variant, with no wildcard: a new variant must be added here.
+    fn index(e: &RelaunchError) -> usize {
+        match e {
+            RelaunchError::NoInfo => 0,
+            RelaunchError::Refused(_) => 1,
+            RelaunchError::BadCode => 2,
+            RelaunchError::Http(_) => 3,
+            RelaunchError::Io(_) => 4,
+        }
+    }
+    const VARIANTS: usize = 5;
+
+    /// A sample of each variant (and of each way a request fails).
+    pub(crate) fn samples() -> Vec<RelaunchError> {
+        let mut v = vec![
+            RelaunchError::NoInfo,
+            RelaunchError::Refused(401),
+            RelaunchError::BadCode,
+            RelaunchError::Http(HttpError::Io(io::Error::other("refused"))),
+            RelaunchError::Io(io::Error::other("denied")),
+        ];
+        v.extend(
+            crate::rawhttp::tests::samples()
+                .into_iter()
+                .map(|p| RelaunchError::Http(HttpError::Proto(p))),
+        );
+        v
+    }
+
+    #[test]
+    fn every_relaunch_error_has_english() {
+        let samples = samples();
+        let mut seen: Vec<usize> = samples.iter().map(index).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen, (0..VARIANTS).collect::<Vec<_>>());
+        for e in &samples {
+            crate::tests::assert_english(&e.text(), &format!("{e:?}"));
+        }
+    }
+
+    #[test]
+    fn relaunch_errors_read_as_before_in_japanese() {
+        assert_eq!(
+            RelaunchError::Refused(401).to_string(),
+            "起動中の acm に接続できませんでした: 起動中の acm が要求を拒否しました(HTTP 401)"
+        );
+        assert_eq!(
+            RelaunchError::Http(HttpError::Proto(rawhttp::ProtoError::NoResponse)).to_string(),
+            "起動中の acm に接続できませんでした: 応答がありません"
+        );
+        let e = RelaunchError::Io(io::Error::other("denied"));
+        assert_eq!(e.to_string(), "起動中の acm に接続できませんでした: denied");
+        assert_eq!(e.detail().as_deref(), Some("denied"));
+        assert_eq!(e.text().en(), "Could not reach the running acm");
+        assert_eq!(RelaunchError::BadCode.detail(), None);
+    }
 
     #[test]
     fn lock_is_exclusive_and_released_on_drop() {
@@ -293,7 +416,7 @@ mod tests {
         let paths = Paths::from_home(tmp.path());
         let _owner = try_acquire(&paths).unwrap().unwrap();
         let r = acquire_or_ask(&paths, Duration::from_millis(300)).await;
-        assert!(r.is_err());
+        assert!(matches!(r, Err(RelaunchError::NoInfo)), "{r:?}");
     }
 
     #[test]
