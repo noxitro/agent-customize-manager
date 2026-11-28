@@ -96,6 +96,36 @@ fn read(p: &Path) -> Vec<u8> {
     std::fs::read(p).unwrap()
 }
 
+/// The error body says `what` in both languages, sentence by sentence.
+fn says(res: &Response, what: &str) {
+    let v = json(res);
+    for l in ["ja", "en"] {
+        let m = v["message"][l].as_str().unwrap_or_default();
+        assert!(m.contains(what), "message.{l} lacks {what}: {v}");
+    }
+    let lines = v["lines"].as_array().expect("lines");
+    assert!(!lines.is_empty(), "{v}");
+    assert!(
+        lines
+            .iter()
+            .all(|t| t["ja"].is_string() && t["en"].is_string()),
+        "{v}"
+    );
+}
+
+/// The error body names the backup folder apart (the screen opens it).
+fn names_the_backup(res: &Response) {
+    let v = json(res);
+    let dir = v["backupDir"].as_str().unwrap_or_default();
+    assert!(dir.starts_with("~/.acm/backups/"), "{v}");
+    for l in ["ja", "en"] {
+        assert!(
+            v["backup"][l].as_str().unwrap_or_default().contains(dir),
+            "backup.{l}: {v}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn plan_apply_backup_restore_over_http() {
     let fx = fixture::build();
@@ -247,6 +277,7 @@ async fn stale_and_refused_plans_report_why() {
     let res = c.apply(&plan).await;
     assert_eq!(res.status, 409, "{}", res.text());
     assert_eq!(json(&res)["error"], "stale");
+    says(&res, "~/.claude.json");
     assert_eq!(read(&file), changed.as_bytes());
 
     let id = c.id_of("skill", "dsh-skill").await;
@@ -261,6 +292,7 @@ async fn stale_and_refused_plans_report_why() {
             .unwrap()
             .contains("Strata")
     );
+    says(&res, "Strata");
 
     std::fs::write(fx.paths.copilot_settings(), "{oops").unwrap();
     let id = c.id_of("skill", "cop-only").await;
@@ -315,6 +347,10 @@ async fn a_failed_check_is_rolled_back_over_http() {
         "{}",
         res.text()
     );
+    says(&res, "~/.acm/backups/");
+    names_the_backup(&res);
+    let left = json(&res)["left"].clone();
+    assert_eq!(left, j!(["~/.copilot/settings.json"]), "{}", res.text());
     assert_eq!(read(&fx.paths.copilot_settings()), b"{}");
 }
 
@@ -463,4 +499,7 @@ async fn plugin_switches_run_the_cli() {
             .unwrap()
             .contains("~/.acm/backups/")
     );
+    says(&res, "~/.acm/backups/");
+    names_the_backup(&res);
+    assert!(json(&res)["state"]["en"].is_string(), "{}", res.text());
 }

@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use acm_app::rawhttp::{self, Request, Response};
@@ -13,11 +14,17 @@ use tokio::net::TcpListener;
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 pub const RELAUNCH_SECRET: &str = "test-relaunch-secret-0123456789abcdef";
 
+/// The home of [`start`]: a directory that does not exist, shared by every
+/// test that uses it. Nothing may write there (a test that saves
+/// something, such as the preferences, uses a home of its own).
+pub fn absent_home() -> PathBuf {
+    std::env::temp_dir().join("acm-test-home-that-does-not-exist")
+}
+
 /// Starts an in-process server on a random 127.0.0.1 port. Its home is a
 /// directory that does not exist (the scan only reads, so it stays absent).
 pub async fn start(idle: Duration) -> RunningServer {
-    let home = std::env::temp_dir().join("acm-test-home-that-does-not-exist");
-    start_with_home(idle, Paths::from_home(home)).await
+    start_with_home(idle, Paths::from_home(absent_home())).await
 }
 
 /// Starts an in-process server that scans `paths`. The marketplace may not
