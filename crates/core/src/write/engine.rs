@@ -34,7 +34,7 @@ use crate::model::HarnessId;
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs, normalize};
 use crate::scan::util::{Display, iso8601};
-use crate::text::{BackupAt, Describe, Problem, Text};
+use crate::text::{self, BackupAt, Describe, Problem, Sep, Text};
 use crate::write::subject::Subject;
 
 /// Largest file acm rewrites or backs up.
@@ -575,28 +575,31 @@ pub fn check_path(
         return Err(WriteError::Denied(shown(paths, path)));
     }
     if !path.is_absolute() {
-        return Err(WriteError::Unsupported(Text::from(format!(
-            "{} は絶対パスではありません",
-            shown(paths, path)
-        ))));
+        return Err(WriteError::Unsupported(crate::text!(
+            "{p} は絶対パスではありません",
+            "{p} is not an absolute path",
+            p = shown(paths, path),
+        )));
     }
     for a in path.ancestors().skip(1) {
         if a.parent().is_none() {
             break;
         }
         if is_link(a) {
-            return Err(WriteError::Link(Text::from(format!(
-                "{} はリンクの先にあるため書き込みません(リンク: {})",
-                shown(paths, path),
-                shown(paths, a)
-            ))));
+            return Err(WriteError::Link(crate::text!(
+                "{p} はリンクの先にあるため書き込みません(リンク: {link})",
+                "acm does not write {p} because it is behind a link (the link: {link})",
+                p = shown(paths, path),
+                link = shown(paths, a),
+            )));
         }
     }
     if !link_ok && is_link(path) {
-        return Err(WriteError::Link(Text::from(format!(
-            "{} はリンクのため書き込みません(リンク先を書き換えることになるため)",
-            shown(paths, path)
-        ))));
+        return Err(WriteError::Link(crate::text!(
+            "{p} はリンクのため書き込みません(リンク先を書き換えることになるため)",
+            "acm does not write {p} because it is a link (writing it would change what it points to)",
+            p = shown(paths, path),
+        )));
     }
     Ok(())
 }
@@ -628,19 +631,21 @@ pub fn snap_of(paths: &Paths, fs: &SafeFs, path: &Path) -> Result<Snap, WriteErr
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Snap::Absent),
         Err(_) => {
-            return Err(WriteError::Io(Text::from(format!(
-                "{} を確かめられませんでした",
-                shown(paths, path)
-            ))));
+            return Err(WriteError::Io(crate::text!(
+                "{p} を確かめられませんでした",
+                "Could not check {p}",
+                p = shown(paths, path),
+            )));
         }
     };
     let ft = meta.file_type();
     if ft.is_symlink() {
         let target = std::fs::read_link(path).map_err(|_| {
-            WriteError::Io(Text::from(format!(
-                "{} のリンク先を読めませんでした",
-                shown(paths, path)
-            )))
+            WriteError::Io(crate::text!(
+                "{p} のリンク先を読めませんでした",
+                "Could not read the target of the link {p}",
+                p = shown(paths, path),
+            ))
         })?;
         return Ok(Snap::Link {
             target,
@@ -648,24 +653,26 @@ pub fn snap_of(paths: &Paths, fs: &SafeFs, path: &Path) -> Result<Snap, WriteErr
         });
     }
     if ft.is_dir() {
-        return Err(WriteError::Unsupported(Text::from(format!(
-            "{} はフォルダーです",
-            shown(paths, path)
-        ))));
+        return Err(WriteError::Unsupported(is_folder(&shown(paths, path))));
     }
     match fs.read_all(path, MAX_FILE_BYTES) {
         Ok(b) => Ok(Snap::File(b)),
         Err(ReadError::NotFound) => Ok(Snap::Absent),
         Err(ReadError::Denied) => Err(WriteError::Denied(shown(paths, path))),
-        Err(ReadError::TooLarge) => Err(WriteError::Unsupported(Text::from(format!(
-            "{} が大きすぎます",
-            shown(paths, path)
-        )))),
-        Err(ReadError::Io(_)) => Err(WriteError::Io(Text::from(format!(
-            "{} を読めませんでした",
-            shown(paths, path)
+        Err(ReadError::TooLarge) => Err(WriteError::Unsupported(crate::text!(
+            "{p} が大きすぎます",
+            "{p} is too large",
+            p = shown(paths, path),
+        ))),
+        Err(ReadError::Io(_)) => Err(WriteError::Io(text::common::read_failed(&shown(
+            paths, path,
         )))),
     }
+}
+
+/// `p` (`~` form) is a folder where a file or a link was expected.
+fn is_folder(p: &str) -> Text {
+    crate::text!("{p} はフォルダーです", "{p} is a folder", p = p)
 }
 
 /// Stops when `path` is no longer in the state the plan was made from.
@@ -678,30 +685,66 @@ fn ensure_unchanged(paths: &Paths, fs: &SafeFs, c: &Change) -> Result<(), WriteE
     }
 }
 
-fn io(paths: &Paths, p: &Path, what: &str) -> WriteError {
-    WriteError::Io(Text::from(format!(
-        "{} を{what}できませんでした",
-        shown(paths, p)
-    )))
+/// What [`io`] could not do to a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IoOp {
+    Write,
+    Create,
+    Delete,
+    CreateLink,
+    Replace,
+    Record,
+    Backup,
+}
+
+/// An I/O failure on `p`, one complete sentence per operation.
+fn io(paths: &Paths, p: &Path, op: IoOp) -> WriteError {
+    let p = shown(paths, p);
+    WriteError::Io(match op {
+        IoOp::Write => crate::text!(
+            "{p} を書き込みできませんでした",
+            "Could not write {p}",
+            p = p
+        ),
+        IoOp::Create => crate::text!("{p} を作成できませんでした", "Could not create {p}", p = p),
+        IoOp::Delete => crate::text!("{p} を削除できませんでした", "Could not delete {p}", p = p),
+        IoOp::CreateLink => crate::text!(
+            "{p} をリンクとして作成できませんでした",
+            "Could not create {p} as a link",
+            p = p,
+        ),
+        IoOp::Replace => crate::text!(
+            "{p} を置き換えできませんでした",
+            "Could not replace {p}",
+            p = p
+        ),
+        IoOp::Record => crate::text!("{p} を記録できませんでした", "Could not record {p}", p = p),
+        IoOp::Backup => crate::text!(
+            "{p} をバックアップできませんでした",
+            "Could not back up {p}",
+            p = p,
+        ),
+    })
 }
 
 /// Creates the folder of `path` when it lies under `~/.acm`; elsewhere the
 /// folder must already exist.
 fn ensure_parent(paths: &Paths, path: &Path) -> Result<(), WriteError> {
     let Some(parent) = path.parent() else {
-        return Err(io(paths, path, "書き込み"));
+        return Err(io(paths, path, IoOp::Write));
     };
     if parent.is_dir() {
         return Ok(());
     }
     let under_state = normalize(parent).starts_with(&normalize(&paths.state_dir()));
     if !under_state {
-        return Err(WriteError::Unsupported(Text::from(format!(
-            "{} のフォルダーがありません",
-            shown(paths, path)
-        ))));
+        return Err(WriteError::Unsupported(crate::text!(
+            "{p} のフォルダーがありません",
+            "The folder of {p} does not exist",
+            p = shown(paths, path),
+        )));
     }
-    std::fs::create_dir_all(parent).map_err(|_| io(paths, parent, "作成"))
+    std::fs::create_dir_all(parent).map_err(|_| io(paths, parent, IoOp::Create))
 }
 
 /// Removes whatever is at `path`: a file, or a link (the link only).
@@ -717,14 +760,11 @@ fn remove_existing(paths: &Paths, path: &Path) -> Result<(), WriteError> {
             LinkKind::Dir | LinkKind::Junction => std::fs::remove_dir(path),
         }
     } else if ft.is_dir() {
-        return Err(WriteError::Unsupported(Text::from(format!(
-            "{} はフォルダーです",
-            shown(paths, path)
-        ))));
+        return Err(WriteError::Unsupported(is_folder(&shown(paths, path))));
     } else {
         std::fs::remove_file(path)
     };
-    r.map_err(|_| io(paths, path, "削除"))
+    r.map_err(|_| io(paths, path, IoOp::Delete))
 }
 
 fn create_link(
@@ -744,7 +784,7 @@ fn create_link(
         let _ = kind;
         std::os::unix::fs::symlink(target, path)
     };
-    r.map_err(|_| io(paths, path, "リンクとして作成"))
+    r.map_err(|_| io(paths, path, IoOp::CreateLink))
 }
 
 /// `true` when this process can create file symbolic links (Windows needs
@@ -841,7 +881,7 @@ fn put(
             })();
             if written.is_err() {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(untouched(io(paths, path, "書き込み")));
+                return Err(untouched(io(paths, path, IoOp::Write)));
             }
             // The last look before the swap.
             if let Some(from) = from
@@ -874,14 +914,14 @@ fn put(
             if failed() {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(PutError {
-                    err: io(paths, path, "置き換え"),
+                    err: io(paths, path, IoOp::Replace),
                     touched,
                 });
             }
             std::fs::rename(&tmp, path).map_err(|_| {
                 let _ = std::fs::remove_file(&tmp);
                 PutError {
-                    err: io(paths, path, "置き換え"),
+                    err: io(paths, path, IoOp::Replace),
                     touched,
                 }
             })
@@ -901,7 +941,7 @@ fn put(
                 touched: Touched::Removed,
             };
             if failed() {
-                return Err(removed(io(paths, path, "リンクとして作成")));
+                return Err(removed(io(paths, path, IoOp::CreateLink)));
             }
             create_link(paths, path, target, *kind).map_err(removed)
         }
@@ -961,19 +1001,26 @@ pub struct Manifest {
     pub commands: Vec<String>,
 }
 
+/// Writes `manifest.json` whole or not at all ([`crate::fsutil::write_atomic`]):
+/// a manifest cut short would drop its backup from the list.
 fn write_manifest(paths: &Paths, dir: &Path, m: &Manifest) -> Result<(), WriteError> {
-    let text = serde_json::to_vec_pretty(m).map_err(|_| io(paths, dir, "記録"))?;
-    std::fs::write(dir.join("manifest.json"), text).map_err(|_| io(paths, dir, "記録"))
+    let text = serde_json::to_vec_pretty(m).map_err(|_| io(paths, dir, IoOp::Record))?;
+    crate::fsutil::write_atomic(&dir.join("manifest.json"), &text)
+        .map_err(|_| io(paths, dir, IoOp::Record))
 }
 
+/// Copies the old state of every path of `plan` to its backup folder and
+/// writes the manifest: the subject, and the title in Japanese for older
+/// versions of acm.
 fn backup(paths: &Paths, plan: &Plan) -> Result<(PathBuf, Manifest), WriteError> {
     let dir = paths.backups_dir().join(&plan.backup_id);
     if dir.exists() {
-        return Err(WriteError::Backup(
-            "バックアップの置き場所がすでにあります。計画を作り直してください".into(),
-        ));
+        return Err(WriteError::Backup(crate::text!(
+            "バックアップの置き場所がすでにあります。計画を作り直してください",
+            "The backup folder of this plan already exists. Check again"
+        )));
     }
-    std::fs::create_dir_all(&dir).map_err(|_| io(paths, &dir, "作成"))?;
+    std::fs::create_dir_all(&dir).map_err(|_| io(paths, &dir, IoOp::Create))?;
     let mut entries = Vec::new();
     for (i, c) in plan.changes.iter().enumerate() {
         let mut e = BackupEntry {
@@ -991,14 +1038,15 @@ fn backup(paths: &Paths, plan: &Plan) -> Result<(PathBuf, Manifest), WriteError>
             Snap::File(bytes) => {
                 let name = format!("{i}.bin");
                 let blob = dir.join(&name);
-                std::fs::write(&blob, bytes).map_err(|_| io(paths, &blob, "バックアップ"))?;
+                std::fs::write(&blob, bytes).map_err(|_| io(paths, &blob, IoOp::Backup))?;
                 // Read the copy back: a backup that is not there is no backup.
-                let back = std::fs::read(&blob).map_err(|_| io(paths, &blob, "バックアップ"))?;
+                let back = std::fs::read(&blob).map_err(|_| io(paths, &blob, IoOp::Backup))?;
                 if &back != bytes {
-                    return Err(WriteError::Backup(Text::from(format!(
-                        "{} のバックアップが元と一致しません",
-                        shown(paths, &c.path)
-                    ))));
+                    return Err(WriteError::Backup(crate::text!(
+                        "{p} のバックアップが元と一致しません",
+                        "The backup of {p} does not match the original",
+                        p = shown(paths, &c.path),
+                    )));
                 }
                 e.before = "file".into();
                 e.blob = Some(name);
@@ -1044,11 +1092,11 @@ pub fn list_backups(paths: &Paths) -> Vec<Manifest> {
     out
 }
 
-/// The title of a backup as the screen shows it.
+/// The title of a backup as the screen shows it, in both languages: made
+/// from its subject, else from its stored title when that has a shape acm
+/// wrote, else the stored title as it is ([`crate::write::subject::title_for`]).
 pub fn backup_title(m: &Manifest) -> Text {
-    // For now the stored (Japanese) title; it is to be made from
-    // `m.subject` (`subject::title_for`) with the other sentences here.
-    Text::from(m.title.clone())
+    crate::write::subject::title_for(m.subject.as_ref(), &m.title)
 }
 
 /// One backup by id.
@@ -1060,24 +1108,35 @@ pub fn read_backup(paths: &Paths, id: &str) -> Option<Manifest> {
     serde_json::from_slice(&text).ok()
 }
 
+/// A manifest entry that does not make sense.
+fn broken_record() -> WriteError {
+    WriteError::Backup(crate::text!(
+        "バックアップの記録が壊れています",
+        "The record of the backup is broken"
+    ))
+}
+
 fn backup_state(paths: &Paths, id: &str, e: &BackupEntry) -> Result<Snap, WriteError> {
     match e.before.as_str() {
         "absent" => Ok(Snap::Absent),
         "file" => {
             let name = e.blob.as_deref().unwrap_or_default();
             if !name.ends_with(".bin") || name.contains(['/', '\\', ':']) || name.contains("..") {
-                return Err(WriteError::Backup(
-                    "バックアップの記録が壊れています".into(),
-                ));
+                return Err(broken_record());
             }
             let blob = paths.backups_dir().join(id).join(name);
-            let bytes = std::fs::read(&blob)
-                .map_err(|_| WriteError::Backup("バックアップのファイルが見つかりません".into()))?;
+            let bytes = std::fs::read(&blob).map_err(|_| {
+                WriteError::Backup(crate::text!(
+                    "バックアップのファイルが見つかりません",
+                    "A file of the backup was not found"
+                ))
+            })?;
             let snap = Snap::File(bytes);
             if snap.digest() != e.before_digest {
-                return Err(WriteError::Backup(
-                    "バックアップのファイルが記録と一致しません".into(),
-                ));
+                return Err(WriteError::Backup(crate::text!(
+                    "バックアップのファイルが記録と一致しません",
+                    "A file of the backup does not match its record"
+                )));
             }
             Ok(snap)
         }
@@ -1086,13 +1145,9 @@ fn backup_state(paths: &Paths, id: &str, e: &BackupEntry) -> Result<Snap, WriteE
                 target: t.clone(),
                 kind: k,
             }),
-            _ => Err(WriteError::Backup(
-                "バックアップの記録が壊れています".into(),
-            )),
+            _ => Err(broken_record()),
         },
-        _ => Err(WriteError::Backup(
-            "バックアップの記録が壊れています".into(),
-        )),
+        _ => Err(broken_record()),
     }
 }
 
@@ -1114,8 +1169,12 @@ pub fn format_of(path: &Path) -> Format {
 /// Plan that puts every path of backup `id` back to its state before that
 /// write. Paths that changed since acm wrote them carry a warning.
 pub fn plan_restore(paths: &Paths, id: &str) -> Result<Plan, WriteError> {
-    let m = read_backup(paths, id)
-        .ok_or_else(|| WriteError::Backup("このバックアップは見つかりません".into()))?;
+    let m = read_backup(paths, id).ok_or_else(|| {
+        WriteError::Backup(crate::text!(
+            "このバックアップは見つかりません",
+            "This backup was not found"
+        ))
+    })?;
     let fs = SafeFs::new(paths);
     let mut changes = Vec::new();
     for e in &m.entries {
@@ -1126,8 +1185,12 @@ pub fn plan_restore(paths: &Paths, id: &str) -> Result<Plan, WriteError> {
         if now.same(&target) {
             continue;
         }
-        let warning = (now.digest() != e.after_digest)
-            .then(|| "acm が書いた後にも変わっています。戻すと、その後の変更も消えます".into());
+        let warning = (now.digest() != e.after_digest).then(|| {
+            crate::text!(
+                "acm が書いた後にも変わっています。戻すと、その後の変更も消えます",
+                "It has changed since acm wrote it. Restoring it also undoes those later changes"
+            )
+        });
         changes.push(Change {
             path: e.path.clone(),
             before: now,
@@ -1139,30 +1202,55 @@ pub fn plan_restore(paths: &Paths, id: &str) -> Result<Plan, WriteError> {
         });
     }
     if changes.is_empty() {
-        return Err(WriteError::Unsupported(
-            "このバックアップの時点と同じ状態のため、戻すものがありません".into(),
-        ));
+        return Err(WriteError::Unsupported(crate::text!(
+            "このバックアップの時点と同じ状態のため、戻すものがありません",
+            "Everything is as it was at this backup, so there is nothing to restore"
+        )));
     }
     let effects = restore_effects(paths, &changes);
     let mut notes: Vec<Text> = Vec::new();
     if !m.commands.is_empty() {
         let mut programs = m.commands.clone();
         programs.dedup();
-        notes.push(Text::from(format!(
-            "この記録は公式の CLI({})で切り替えたときのものです。戻すときは CLI を使わず、設定ファイルを直接書き戻します。CLI が自分で持っている記録と食い違うことがあります",
-            programs.join("・")
-        )));
+        notes.push(restored_without_cli(&programs));
     }
+    // The title counts the restores (`×2`) instead of nesting them: the
+    // subject of what is put back, else one read from its old title.
+    let src = m
+        .subject
+        .clone()
+        .or_else(|| Subject::from_legacy_title(&m.title));
+    let subject = Subject::restore_of(id, src.as_ref(), &m.title);
     Ok(Plan::new(
         PlanKind::Restore,
-        Text::from(format!("バックアップから戻す: {}", m.title)),
+        subject.title(),
         m.asset_id.clone(),
         None,
         changes,
         effects,
         Vec::new(),
         notes,
-    ))
+    )
+    .with_subject(subject))
+}
+
+/// The note of a restore of a switch made by the official CLIs `programs`.
+fn restored_without_cli(programs: &[String]) -> Text {
+    let many = programs.len() > 1;
+    let programs = text::list(programs, Sep::Dot);
+    if many {
+        crate::text!(
+            "この記録は公式の CLI({programs})で切り替えたときのものです。戻すときは CLI を使わず、設定ファイルを直接書き戻します。CLI が自分で持っている記録と食い違うことがあります",
+            "This backup is from a switch made by the official CLIs ({programs}). The restore does not use them: it writes the settings files back directly, so the CLIs’ own records may disagree",
+            programs = programs,
+        )
+    } else {
+        crate::text!(
+            "この記録は公式の CLI({programs})で切り替えたときのものです。戻すときは CLI を使わず、設定ファイルを直接書き戻します。CLI が自分で持っている記録と食い違うことがあります",
+            "This backup is from a switch made by the official CLI ({programs}). The restore does not use it: it writes the settings files back directly, so the CLI’s own records may disagree",
+            programs = programs,
+        )
+    }
 }
 
 /// What a restore switches: the scan of now against the scan with the
@@ -1461,9 +1549,10 @@ pub fn check_mixed(changes: &[Change], commands: &[CliCommand]) -> Result<(), Wr
     if changes.iter().all(predicted) {
         Ok(())
     } else {
-        Err(WriteError::Unsupported(
-            "CLI の実行とファイルの書き換えが 1 つの計画に混ざっているため、適用しません".into(),
-        ))
+        Err(WriteError::Unsupported(crate::text!(
+            "CLI の実行とファイルの書き換えが 1 つの計画に混ざっているため、適用しません",
+            "acm does not apply this plan because it mixes running a CLI with rewriting files"
+        )))
     }
 }
 
@@ -1571,6 +1660,7 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
         };
         let summary = output_summary(paths, &format!("{}\n{}", out.stdout, out.stderr));
         log::info!("{} を実行しました(終了コード {:?})", cmd.program, out.code);
+        let (prog, file, key) = (&cmd.program, shown(paths, &cmd.file), cmd.key.join("."));
         // The settings file: the key at the requested state, nothing else
         // changed.
         let now = snap_of(paths, &fs, &cmd.file);
@@ -1581,11 +1671,12 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             return Err(fail(
                 &mut manifest,
                 "cli_failed",
-                Text::from(format!(
-                    "{} の実行後に {} を読めませんでした",
-                    cmd.program,
-                    shown(paths, &cmd.file)
-                )),
+                crate::text!(
+                    "{prog} の実行後に {file} を読めませんでした",
+                    "Could not read {file} after running {prog}",
+                    prog = prog,
+                    file = file,
+                ),
                 summary,
             ));
         };
@@ -1594,33 +1685,43 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             at = at.get(k).unwrap_or(&serde_json::Value::Null);
         }
         if at.as_bool() != Some(cmd.enabled) {
-            let code_note = match out.code {
-                Some(0) => String::new(),
-                Some(c) => format!("(終了コード {c})"),
-                None => "(終了コードなし)".into(),
+            let reason = match out.code {
+                Some(0) => crate::text!(
+                    "{prog} を実行しましたが、{file} の {key} が求めた状態になっていません",
+                    "Ran {prog}, but {key} in {file} is not in the requested state",
+                    prog = prog,
+                    file = file,
+                    key = key,
+                ),
+                Some(code) => crate::text!(
+                    "{prog} を実行しましたが(終了コード {code})、{file} の {key} が求めた状態になっていません",
+                    "Ran {prog} (exit code {code}), but {key} in {file} is not in the requested state",
+                    prog = prog,
+                    code = code,
+                    file = file,
+                    key = key,
+                ),
+                None => crate::text!(
+                    "{prog} を実行しましたが(終了コードなし)、{file} の {key} が求めた状態になっていません",
+                    "Ran {prog} (no exit code), but {key} in {file} is not in the requested state",
+                    prog = prog,
+                    file = file,
+                    key = key,
+                ),
             };
-            return Err(fail(
-                &mut manifest,
-                "cli_failed",
-                Text::from(format!(
-                    "{} を実行しましたが{code_note}、{} の {} が求めた状態になっていません",
-                    cmd.program,
-                    shown(paths, &cmd.file),
-                    cmd.key.join(".")
-                )),
-                summary,
-            ));
+            return Err(fail(&mut manifest, "cli_failed", reason, summary));
         }
         if without(old, &cmd.key) != without(new, &cmd.key) {
             return Err(fail(
                 &mut manifest,
                 "cli_unexpected",
-                Text::from(format!(
-                    "{} の実行で、{} の {} 以外の設定も変わりました",
-                    cmd.program,
-                    shown(paths, &cmd.file),
-                    cmd.key.join(".")
-                )),
+                crate::text!(
+                    "{prog} の実行で、{file} の {key} 以外の設定も変わりました",
+                    "Running {prog} also changed settings in {file} other than {key}",
+                    prog = prog,
+                    file = file,
+                    key = key,
+                ),
                 summary,
             ));
         }
@@ -1636,10 +1737,11 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             return Err(fail(
                 &mut manifest,
                 "cli_failed",
-                Text::from(format!(
-                    "{} を実行しましたが、一覧での状態が求めた状態になっていません",
-                    cmd.program
-                )),
+                crate::text!(
+                    "{prog} を実行しましたが、一覧での状態が求めた状態になっていません",
+                    "Ran {prog}, but the list does not show the requested state",
+                    prog = prog,
+                ),
                 summary,
             ));
         }
@@ -1668,7 +1770,10 @@ mod tests {
     fn cli(output: Option<&str>) -> WriteError {
         WriteError::Cli {
             code: "cli_failed",
-            reason: "claude を実行しましたが、一覧での状態が求めた状態になっていません".into(),
+            reason: crate::text!(
+                "claude を実行しましたが、一覧での状態が求めた状態になっていません",
+                "Ran claude, but the list does not show the requested state"
+            ),
             output: output.map(str::to_string),
             dir: DIR.into(),
         }
@@ -1676,9 +1781,37 @@ mod tests {
 
     fn rollback() -> WriteError {
         WriteError::RollbackFailed {
-            cause: vec!["書いた後の確認で ~/a が計画と違いました。".into()],
+            cause: WriteError::Verify("~/a".into()).problem().lines,
             left: vec!["~/a".into(), "~/b".into()],
             dir: DIR.into(),
+        }
+    }
+
+    /// Each operation's sentence is the Japanese the fragments made before
+    /// (`{p} を{what}できませんでした`), byte for byte.
+    #[test]
+    fn io_sentences_keep_their_japanese() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        let p = tmp.path().join(".claude").join("settings.json");
+        for (op, what, en) in [
+            (IoOp::Write, "書き込み", "Could not write"),
+            (IoOp::Create, "作成", "Could not create"),
+            (IoOp::Delete, "削除", "Could not delete"),
+            (IoOp::CreateLink, "リンクとして作成", "Could not create"),
+            (IoOp::Replace, "置き換え", "Could not replace"),
+            (IoOp::Record, "記録", "Could not record"),
+            (IoOp::Backup, "バックアップ", "Could not back up"),
+        ] {
+            let WriteError::Io(t) = io(&paths, &p, op) else {
+                panic!("{op:?}");
+            };
+            assert_eq!(
+                t.ja(),
+                format!("~/.claude/settings.json を{what}できませんでした")
+            );
+            assert!(t.en().starts_with(en), "{op:?}: {}", t.en());
+            assert!(t.en().contains("~/.claude/settings.json"), "{}", t.en());
         }
     }
 
@@ -1693,9 +1826,10 @@ mod tests {
                     .into(),
             ),
             (
-                WriteError::Link(
-                    "~/a はリンクのため書き込みません(リンク先を書き換えることになるため)".into(),
-                ),
+                WriteError::Link(crate::text!(
+                    "~/a はリンクのため書き込みません(リンク先を書き換えることになるため)",
+                    "acm does not write ~/a because it is a link"
+                )),
                 "~/a はリンクのため書き込みません(リンク先を書き換えることになるため)。".into(),
             ),
             (
@@ -1707,15 +1841,21 @@ mod tests {
                 "CLI(claude)の起動先が計画の後に変わりました。計画を作り直してください。".into(),
             ),
             (
-                WriteError::Parse("~/a".into(), "形式が正しくありません".into()),
+                WriteError::Parse(
+                    "~/a".into(),
+                    crate::text!("形式が正しくありません", "it is not valid"),
+                ),
                 "~/a を読めませんでした(形式が正しくありません)。".into(),
             ),
             (
-                WriteError::Unsupported("~/a はフォルダーです".into()),
+                WriteError::Unsupported(is_folder("~/a")),
                 "~/a はフォルダーです。".into(),
             ),
             (
-                WriteError::Io("~/a を書き込みできませんでした".into()),
+                WriteError::Io(crate::text!(
+                    "~/a を書き込みできませんでした",
+                    "Could not write ~/a"
+                )),
                 "~/a を書き込みできませんでした。".into(),
             ),
             (
@@ -1723,9 +1863,10 @@ mod tests {
                 "書いた後の確認で ~/a が計画と違いました。元に戻しました。".into(),
             ),
             (
-                WriteError::Backup(
-                    "バックアップの置き場所がすでにあります。計画を作り直してください".into(),
-                ),
+                WriteError::Backup(crate::text!(
+                    "バックアップの置き場所がすでにあります。計画を作り直してください",
+                    "The backup folder of this plan already exists. Check again"
+                )),
                 "バックアップの置き場所がすでにあります。計画を作り直してください。".into(),
             ),
             (
@@ -1743,7 +1884,10 @@ mod tests {
             (
                 WriteError::CliStart {
                     code: "cli_not_found",
-                    reason: "CLI が見つかりません: claude".into(),
+                    reason: crate::text!(
+                        "CLI が見つかりません: claude",
+                        "The CLI was not found: claude"
+                    ),
                 },
                 "CLI が見つかりません: claude。何も実行していません。".into(),
             ),
