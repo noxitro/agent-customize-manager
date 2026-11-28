@@ -5,15 +5,16 @@
 //! summaries and the titles). The Japanese of the same sentences is checked
 //! by the other tests.
 //!
-//! An MCP server the scan itself found blocked is left out: its reason is
-//! the scan's sentence, not one of switching.
+//! An MCP server the scan itself found blocked is walked too: switching
+//! refuses it with the scan's sentence (`scan/claude.rs`), which has its
+//! English as well.
 
 mod cli_stub;
 mod fixture;
 
 use std::collections::BTreeSet;
 
-use acm_core::model::{Asset, AssetsResponse, HarnessId, Kind, Origin};
+use acm_core::model::{AssetsResponse, HarnessId, Kind};
 use acm_core::paths::Paths;
 use acm_core::scan;
 use acm_core::text::{Describe, Problem, Text, has_japanese};
@@ -99,7 +100,7 @@ impl Report {
 
     /// Why acm cannot switch a reader (the listing).
     fn readers(&mut self, r: &AssetsResponse) {
-        for a in r.assets.iter().filter(|a| !blocked_by_scan(a)) {
+        for a in &r.assets {
             for rd in &a.readers {
                 if let Some(why) = &rd.reason {
                     self.reasons += 1;
@@ -117,19 +118,6 @@ impl Report {
             self.bad.join("\n")
         );
     }
-}
-
-/// An MCP server the scan found blocked: its reason is the scan's sentence
-/// (`scan/claude.rs`, checked with the scan's English), and switching
-/// refuses it with that sentence alone.
-fn blocked_by_scan(a: &Asset) -> bool {
-    matches!(
-        a.origin,
-        Origin::Mcp {
-            blocked: Some(_),
-            ..
-        }
-    )
 }
 
 fn plan(
@@ -156,7 +144,7 @@ fn walk(paths: &Paths, report: &mut Report) -> Vec<Plan> {
     let r = scan::scan(paths);
     report.readers(&r);
     let mut plans = Vec::new();
-    for a in r.assets.iter().filter(|a| !blocked_by_scan(a)) {
+    for a in &r.assets {
         let mut only: Vec<Option<HarnessId>> = a.readers.iter().map(|x| Some(x.harness)).collect();
         only.push(None);
         for h in only {

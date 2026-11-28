@@ -610,12 +610,6 @@ pub(crate) mod tests {
         assert_eq!(seen, (0..START_VARIANTS).collect::<Vec<_>>());
         for e in &samples {
             let what = format!("{e:?}");
-            // The sentence of a missing home is `PathsError`'s own; its
-            // English is checked with that type's samples.
-            if matches!(e, StartError::NoHome(_)) {
-                assert!(!e.text().ja().is_empty(), "{what}");
-                continue;
-            }
             assert_english(&e.text(), &what);
             assert_english(&e.message(), &what);
         }

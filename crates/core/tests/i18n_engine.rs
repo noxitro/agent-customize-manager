@@ -896,6 +896,38 @@ fn a_changed_launch_reads_in_english() {
     assert_eq!(pr.state.as_ref().map(Text::en), Some("Check again."));
 }
 
+/// The CLI can no longer start after the plan (its shim is not one acm can
+/// read, or it is gone): nothing was run, and the reason (`cli.rs`'s
+/// sentence) reads in English along the real path.
+#[test]
+fn a_cli_that_cannot_start_reads_in_english() {
+    let e = cli_env();
+    let p = plugin_plan(&e.paths, "demo", false);
+    let shim = e.stub.join("claude.cmd");
+
+    fs::write(&shim, "@echo off\r\necho hello\r\n").unwrap();
+    let err = engine::apply(&e.paths, &p, &quick()).unwrap_err();
+    assert_eq!(err.code(), "cli_unsupported", "{err}");
+    let pr = err.problem();
+    problem_in_english(&pr, "unsupported");
+    let line = english_lines(&pr)[0];
+    assert!(line.starts_with("acm cannot tell how to start ~"), "{line}");
+    assert_eq!(pr.state.as_ref().map(Text::en), Some("Nothing was run."));
+
+    // Only the stand-ins' folder, so no other `claude` can be found.
+    fs::remove_file(&shim).unwrap();
+    let only_stub = e
+        .paths
+        .clone()
+        .with_cli_path(e.stub.clone().into_os_string());
+    let err = engine::apply(&only_stub, &p, &quick()).unwrap_err();
+    assert_eq!(err.code(), "cli_not_found", "{err}");
+    let pr = err.problem();
+    problem_in_english(&pr, "not found");
+    assert_eq!(english_lines(&pr), ["The CLI was not found: claude."]);
+    assert_eq!(pr.state.as_ref().map(Text::en), Some("Nothing was run."));
+}
+
 /// A plan that mixes a command with file edits, and the note of a restore
 /// of a CLI switch.
 #[test]

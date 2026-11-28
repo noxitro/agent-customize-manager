@@ -108,11 +108,6 @@ mod tests {
         assert!(b.starts_with("Could not open the browser."), "{b}");
         assert!(!has_japanese(&b), "{b}");
         for e in start_samples() {
-            // A missing home's sentence is `PathsError`'s own (see
-            // `every_start_error_has_english`).
-            if matches!(e, StartError::NoHome(_)) {
-                continue;
-            }
             let detail = e.detail();
             let s = start_failed_text(&e.text(), detail.as_deref(), Lang::En);
             assert!(s.starts_with("acm could not start.\n\n"), "{s}");
