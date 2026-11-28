@@ -71,9 +71,100 @@ pub fn build() -> Fixture {
         &h(".agents/skills/shared-only/SKILL.md"),
         &skill_md("shared-only", "Only in the shared folder"),
     );
+    // Skills the skills tool installed in other ways (P5): at the top of
+    // their repository, from a local folder, under another name, as a
+    // copy, with a `.env.example`, and an entry without `sourceType`.
+    for (name, desc) in [
+        ("root-skill", "At the top of its repository"),
+        ("local-skill", "Installed from a local folder"),
+        ("aliased-skill", "Installed under another name"),
+        ("copied-skill", "Installed as a copy"),
+        ("env-skill", "Ships an example environment file"),
+        ("untyped-skill", "Its lock entry has no sourceType"),
+    ] {
+        write(
+            &h(&format!(".agents/skills/{name}/SKILL.md")),
+            &skill_md(name, desc),
+        );
+    }
+    write(
+        &h(".agents/skills/env-skill/.env.example"),
+        "TOKEN=EXAMPLE-SECRET\n",
+    );
+    // The lock file as the skills tool writes it: two spaces, no newline at
+    // the end, keys acm does not know (kept as they are when it writes).
     write(
         &h(".agents/.skill-lock.json"),
-        r#"{"version":3,"skills":{"linked-skill":{"source":"owner/repo","sourceType":"github","sourceUrl":"https://github.com/owner/repo.git","skillFolderHash":"abc","installedAt":"2026-02-01T00:00:00.000Z","updatedAt":"2026-02-03T04:05:06.000Z"}}}"#,
+        r#"{
+  "version": 3,
+  "skills": {
+    "linked-skill": {
+      "source": "owner/repo",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/owner/repo.git",
+      "ref": "main",
+      "skillPath": "skills/linked-skill/SKILL.md",
+      "skillFolderHash": "0123456789abcdef0123456789abcdef01234567",
+      "commit": "89abcdef0123456789abcdef0123456789abcdef",
+      "installedAt": "2026-02-01T00:00:00.000Z",
+      "updatedAt": "2026-02-03T04:05:06.000Z",
+      "futureKey": {"kept": true}
+    },
+    "root-skill": {
+      "source": "owner/root",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/owner/root.git",
+      "skillPath": "SKILL.md",
+      "skillFolderHash": "1111111111111111111111111111111111111111",
+      "installedAt": "2026-02-01T00:00:00.000Z",
+      "updatedAt": "2026-02-01T00:00:00.000Z"
+    },
+    "local-skill": {
+      "source": "./skills/local-skill",
+      "sourceType": "local",
+      "installedAt": "2026-02-01T00:00:00.000Z",
+      "updatedAt": "2026-02-01T00:00:00.000Z"
+    },
+    "aliased-skill": {
+      "source": "owner/repo",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/owner/repo.git",
+      "skillName": "original-name",
+      "skillPath": "skills/original-name/SKILL.md",
+      "skillFolderHash": "2222222222222222222222222222222222222222",
+      "installedAt": "2026-02-01T00:00:00.000Z",
+      "updatedAt": "2026-02-01T00:00:00.000Z"
+    },
+    "copied-skill": {
+      "source": "owner/repo",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/owner/repo.git",
+      "skillPath": "skills/copied-skill/SKILL.md",
+      "skillFolderHash": "3333333333333333333333333333333333333333",
+      "installMode": "copy",
+      "installedAt": "2026-02-01T00:00:00.000Z",
+      "updatedAt": "2026-02-01T00:00:00.000Z"
+    },
+    "env-skill": {
+      "source": "owner/repo",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/owner/repo.git",
+      "skillPath": "skills/env-skill/SKILL.md",
+      "skillFolderHash": "4444444444444444444444444444444444444444",
+      "installedAt": "2026-02-01T00:00:00.000Z",
+      "updatedAt": "2026-02-01T00:00:00.000Z"
+    },
+    "untyped-skill": {
+      "source": "owner/untyped",
+      "skillPath": "skills/untyped-skill/SKILL.md",
+      "skillFolderHash": "5555555555555555555555555555555555555555",
+      "installedAt": "2026-02-01T00:00:00.000Z",
+      "updatedAt": "2026-02-01T00:00:00.000Z"
+    }
+  },
+  "dismissed": {"findSkillsPrompt": true},
+  "lastSelectedAgents": ["claude-code"]
+}"#,
     );
 
     // ---- Claude Code ----
@@ -133,9 +224,15 @@ pub fn build() -> Fixture {
     );
     let install2 = h(".claude/plugins/cache/market/nodesc/2.0.0");
     fs::create_dir_all(&install2).unwrap();
+    // The local copy of the marketplace: the demo plugin is at 1.1.0 there
+    // (its manifest says so; the entry has a version too).
     write(
         &h(".claude/plugins/marketplaces/market/.claude-plugin/marketplace.json"),
-        r#"{"name":"market","plugins":[{"name":"nodesc","description":"Described by the marketplace","source":"./plugins/nodesc"}]}"#,
+        r#"{"name":"market","plugins":[{"name":"nodesc","description":"Described by the marketplace","source":"./plugins/nodesc"},{"name":"demo","description":"Demo plugin in the marketplace","source":"./plugins/demo","version":"1.1.0"}]}"#,
+    );
+    write(
+        &h(".claude/plugins/marketplaces/market/plugins/demo/.claude-plugin/plugin.json"),
+        r#"{"name":"demo","description":"Demo plugin from its manifest","version":"1.1.0"}"#,
     );
     let installed = serde_json::json!({
         "version": 2,
@@ -144,6 +241,7 @@ pub fn build() -> Fixture {
                 "scope": "user",
                 "installPath": install,
                 "version": "1.0.0",
+                "gitCommitSha": "fedcba9876543210fedcba9876543210fedcba98",
                 "installedAt": "2026-01-02T03:04:05.000Z",
                 "lastUpdated": "2026-01-02T03:04:05.000Z"
             }],

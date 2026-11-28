@@ -1,6 +1,61 @@
 {
   "assets": [
     {
+      "id": "3de3450fb33e98f9",
+      "kind": "skill",
+      "name": "aliased-skill",
+      "description": "Installed under another name",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "github",
+        "label": "owner/repo"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-02-01T00:00:00.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": true,
+        "canApply": false,
+        "reason": "acm cannot update it because it was installed under another name",
+        "current": "2222222",
+        "network": "acm asks GitHub (api.github.com) once",
+        "manual": "npx skills update -g",
+        "origin": "owner/repo",
+        "pathInRepo": "skills/original-name"
+      },
+      "path": "~/.agents/skills/aliased-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
       "id": "3e28441c8ac58ab4",
       "kind": "skill",
       "name": "bad-yaml",
@@ -102,6 +157,61 @@
       "contentFile": "SKILL.md"
     },
     {
+      "id": "2331bdb6e5d368d7",
+      "kind": "skill",
+      "name": "copied-skill",
+      "description": "Installed as a copy",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "github",
+        "label": "owner/repo"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-02-01T00:00:00.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": true,
+        "canApply": false,
+        "reason": "acm cannot update it because it was installed as a copy (installMode is copy)",
+        "current": "3333333",
+        "network": "acm asks GitHub (api.github.com) once",
+        "manual": "npx skills update -g",
+        "origin": "owner/repo",
+        "pathInRepo": "skills/copied-skill"
+      },
+      "path": "~/.agents/skills/copied-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
       "id": "40bd433b5e7b6ec4",
       "kind": "skill",
       "name": "cx-plugin-skill",
@@ -123,6 +233,13 @@
       "enabled": true,
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
+      "updateInfo": {
+        "method": "viaPlugin",
+        "canCheck": false,
+        "canApply": false,
+        "reason": "Codex’s official CLI has no command to update a single plugin",
+        "parent": "18a3887adbdca3e5"
+      },
       "path": "~/.codex/plugins/cache/cx-market/cx-plugin/1.0.0/skills/cx-plugin-skill",
       "contentFile": "SKILL.md"
     },
@@ -200,6 +317,59 @@
       "contentFile": "SKILL.md"
     },
     {
+      "id": "c7386e5e37643a11",
+      "kind": "skill",
+      "name": "env-skill",
+      "description": "Ships an example environment file",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "github",
+        "label": "owner/repo"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-02-01T00:00:00.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": true,
+        "canApply": true,
+        "current": "4444444",
+        "network": "acm asks GitHub (api.github.com) once",
+        "origin": "owner/repo",
+        "pathInRepo": "skills/env-skill"
+      },
+      "path": "~/.agents/skills/env-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
       "id": "a90e5781b63e9764",
       "kind": "skill",
       "name": "linked-skill",
@@ -245,7 +415,67 @@
       "enabled": true,
       "update": "unchecked",
       "updatedAt": "2026-02-03T04:05:06.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": true,
+        "canApply": true,
+        "current": "0123456",
+        "network": "acm asks GitHub (api.github.com) once",
+        "origin": "owner/repo",
+        "pathInRepo": "skills/linked-skill",
+        "gitRef": "main"
+      },
       "path": "~/.agents/skills/linked-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "01263e0ef3c782b8",
+      "kind": "skill",
+      "name": "local-skill",
+      "description": "Installed from a local folder",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-02-01T00:00:00.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": false,
+        "canApply": false,
+        "reason": "acm does not check it because the skills tool did not install it from GitHub"
+      },
+      "path": "~/.agents/skills/local-skill",
       "sharedRealPath": true,
       "contentFile": "SKILL.md"
     },
@@ -396,6 +626,16 @@
       "enabled": true,
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
+      "updateInfo": {
+        "method": "viaPlugin",
+        "canCheck": true,
+        "canApply": false,
+        "reason": "acm does not support updates of this kind yet",
+        "current": "1.0.0",
+        "network": "acm compares it with the local copy of the marketplace (no network)",
+        "parent": "b31c23c75115cc85",
+        "origin": "demo@market"
+      },
       "path": "~/.claude/plugins/cache/market/demo/1.0.0/skills/plugin-skill",
       "contentFile": "SKILL.md"
     },
@@ -433,6 +673,59 @@
       "update": "unknown",
       "updatedAt": "2026-01-01T00:00:00Z",
       "path": "~/.claude/skills/real-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "57ce9ce97bd89c08",
+      "kind": "skill",
+      "name": "root-skill",
+      "description": "At the top of its repository",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "github",
+        "label": "owner/root"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-02-01T00:00:00.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": false,
+        "canApply": false,
+        "reason": "acm does not check a skill at the top of its repository yet",
+        "current": "1111111",
+        "manual": "npx skills update -g",
+        "origin": "owner/root"
+      },
+      "path": "~/.agents/skills/root-skill",
       "sharedRealPath": true,
       "contentFile": "SKILL.md"
     },
@@ -552,6 +845,59 @@
       "update": "unknown",
       "updatedAt": "2026-01-01T00:00:00Z",
       "path": "~/.claude/skills/synced/0123-abcd/synced-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "4ac503e857f92254",
+      "kind": "skill",
+      "name": "untyped-skill",
+      "description": "Its lock entry has no sourceType",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-02-01T00:00:00.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": false,
+        "canApply": false,
+        "reason": "acm does not check it because the skills tool did not install it from GitHub",
+        "current": "5555555",
+        "origin": "owner/untyped",
+        "pathInRepo": "skills/untyped-skill"
+      },
+      "path": "~/.agents/skills/untyped-skill",
+      "sharedRealPath": true,
       "contentFile": "SKILL.md"
     },
     {
@@ -1420,6 +1766,16 @@
       "enabled": false,
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
+      "updateInfo": {
+        "method": "copilotPlugin",
+        "canCheck": true,
+        "canApply": false,
+        "reason": "acm does not support updates of this kind yet",
+        "current": "0.1.0",
+        "network": "acm compares it with the local copy of the marketplace (no network)",
+        "manual": "copilot plugin update cplug@cmarket",
+        "origin": "cplug@cmarket"
+      },
       "path": "~/.copilot/installed-plugins/cmarket/cplug"
     },
     {
@@ -1444,6 +1800,11 @@
       "enabled": null,
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
+      "updateInfo": {
+        "canCheck": false,
+        "canApply": false,
+        "reason": "Codex’s official CLI has no command to update a single plugin"
+      },
       "path": "~/.codex/plugins/cache/cx-remote/cx-orphan/0.1.0",
       "warnings": [
         "~/.codex/config.toml has no record of it, so acm cannot tell whether it is enabled"
@@ -1470,6 +1831,11 @@
       "enabled": true,
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
+      "updateInfo": {
+        "canCheck": false,
+        "canApply": false,
+        "reason": "Codex’s official CLI has no command to update a single plugin"
+      },
       "path": "~/.codex/plugins/cache/cx-market/cx-plugin/1.0.0"
     },
     {
@@ -1493,6 +1859,11 @@
       "enabled": false,
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
+      "updateInfo": {
+        "canCheck": false,
+        "canApply": false,
+        "reason": "Codex’s official CLI has no command to update a single plugin"
+      },
       "path": "~/.codex/plugins/cache/cx-market/cx-plugin-off/2.0.0"
     },
     {
@@ -1517,6 +1888,16 @@
       "enabled": true,
       "update": "unchecked",
       "updatedAt": "2026-01-02T03:04:05.000Z",
+      "updateInfo": {
+        "method": "claudePlugin",
+        "canCheck": true,
+        "canApply": false,
+        "reason": "acm does not support updates of this kind yet",
+        "current": "1.0.0",
+        "network": "acm compares it with the local copy of the marketplace (no network)",
+        "manual": "claude plugin update demo@market --scope user",
+        "origin": "demo@market"
+      },
       "path": "~/.claude/plugins/cache/market/demo/1.0.0"
     },
     {
@@ -1565,6 +1946,16 @@
       "enabled": null,
       "update": "unchecked",
       "updatedAt": "2026-01-06T00:00:00.000Z",
+      "updateInfo": {
+        "method": "claudePlugin",
+        "canCheck": true,
+        "canApply": false,
+        "reason": "acm does not support updates of this kind yet",
+        "current": "2.0.0",
+        "network": "acm compares it with the local copy of the marketplace (no network)",
+        "manual": "claude plugin update nodesc@market --scope user",
+        "origin": "nodesc@market"
+      },
       "path": "~/.claude/plugins/cache/market/nodesc/2.0.0"
     },
     {
@@ -1645,5 +2036,10 @@
       "name": "Strata",
       "detected": true
     }
-  ]
+  ],
+  "updates": {
+    "githubQueries": 2,
+    "gitRepos": 0,
+    "failed": []
+  }
 }

@@ -18,6 +18,7 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 mod copilot;
 pub mod frontmatter;
+pub mod gitdir;
 pub mod jsonc;
 pub mod mcp;
 pub(crate) mod opencode;
@@ -32,12 +33,14 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::model::{
-    Asset, AssetsResponse, Harness, HarnessId, Kind, McpForm, Origin, Reader, Scope, Source, Via,
+    Asset, AssetsResponse, GitFacts, Harness, HarnessId, Kind, LockFacts, McpForm, Origin, Reader,
+    Scope, Source, UpdateFacts, Via,
 };
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs, normalize, real_path};
 use crate::text;
 use crate::text::{Text, common};
+use crate::update::names;
 use util::Display;
 
 /// `key` of the file `p` is not shaped as expected (an object, a list, ...).
@@ -129,16 +132,23 @@ struct Location {
     readers: Vec<(Reader, Option<bool>)>,
     source: Option<Source>,
     lock_updated_at: Option<String>,
+    /// The lock file's entry of a skill right in `~/.agents/skills` (P5).
+    lock: Option<LockFacts>,
+    /// The harness reaches it through a link (the entry or a folder above
+    /// it): its real folder may be in a git working tree (P5).
+    linked: bool,
     /// Notes found while collecting (e.g. SKILL.md links out of its folder).
     notes: Vec<Text>,
     scope: Scope,
 }
 
-/// Source info from `~/.agents/.skill-lock.json`.
+/// Source info from the skills tool's lock file ([`Paths::skill_lock`]).
 #[derive(Debug, Clone)]
 struct LockEntry {
     source: Source,
     updated_at: Option<String>,
+    /// The entry as written (`folder` is filled in where it is found).
+    facts: LockFacts,
 }
 
 /// Scan state.
@@ -160,7 +170,13 @@ struct Ctx<'a> {
     copilot_disabled_skills: HashSet<String>,
     /// `~/.copilot/settings.json#enabledPlugins`
     copilot_enabled_plugins: HashMap<String, bool>,
+    /// The lock file's entries by their key in lower case.
     lock: HashMap<String, LockEntry>,
+    /// Keys (lower case) that more than one entry has once lower-cased:
+    /// acm cannot tell which one a folder is.
+    lock_clash: HashSet<String>,
+    /// The upward search for `.git` of linked skills (P5).
+    git: gitdir::Search,
     /// Skill permissions and agent switches of the OpenCode config.
     opencode: opencode::State,
     /// `[[skills.config]]` of `config.toml`.
@@ -212,6 +228,16 @@ pub fn scan_overlaid(paths: &Paths, overlay: &Overlay) -> AssetsResponse {
     ctx.finish()
 }
 
+/// [`scan`], with every `<folder>/.git` that the search for git working
+/// trees looked at (tests: the search never reaches the real profile).
+#[doc(hidden)]
+pub fn scan_recording_git_probes(paths: &Paths) -> (AssetsResponse, Vec<PathBuf>) {
+    let mut ctx = Ctx::new(paths);
+    ctx.git.probes = Some(Vec::new());
+    ctx.run();
+    ctx.finish_recorded()
+}
+
 impl<'a> Ctx<'a> {
     fn new(paths: &'a Paths) -> Self {
         let detected = HarnessId::ALL.map(|h| {
@@ -244,6 +270,8 @@ impl<'a> Ctx<'a> {
             copilot_disabled_skills: HashSet::new(),
             copilot_enabled_plugins: HashMap::new(),
             lock: HashMap::new(),
+            lock_clash: HashSet::new(),
+            git: gitdir::Search::new(paths),
             opencode: Default::default(),
             codex: Default::default(),
             strata_skill_prefs: HashMap::new(),
@@ -465,9 +493,13 @@ impl<'a> Ctx<'a> {
         parsed
     }
 
+    /// The skills tool's lock file: the source of each shared skill it
+    /// installed, and the entry as written (P5). The source column says
+    /// `owner/repo` only for an entry whose `sourceType` is `github`.
     fn load_lock(&mut self) {
         #[derive(serde::Deserialize)]
         struct Lock {
+            version: Option<Value>,
             skills: Option<BTreeMap<String, Value>>,
         }
         let path = self.paths.skill_lock();
@@ -485,25 +517,66 @@ impl<'a> Ctx<'a> {
             }
             return;
         };
-        for (name, entry) in lock.skills.unwrap_or_default() {
+        let version = lock.version.as_ref().and_then(Value::as_u64);
+        for (key, entry) in lock.skills.unwrap_or_default() {
             let s = |k: &str| entry.get(k).and_then(Value::as_str).map(str::to_string);
             let label = s("source")
                 .filter(|v| is_owner_repo(v))
                 .or_else(|| s("sourceUrl").and_then(|u| github_owner_repo(&u)));
-            let is_github = s("sourceType").is_none_or(|t| t.eq_ignore_ascii_case("github"))
-                || s("sourceUrl").is_some_and(|u| github_owner_repo(&u).is_some());
+            let is_github = s("sourceType").is_some_and(|t| t.eq_ignore_ascii_case("github"));
             let source = match label {
                 Some(l) if is_github => Source::github(l),
                 _ => Source::manual(),
             };
+            let facts = LockFacts {
+                file: path.clone(),
+                key: key.clone(),
+                version,
+                source: s("source"),
+                source_type: s("sourceType"),
+                source_url: s("sourceUrl"),
+                git_ref: s("ref"),
+                commit: s("commit"),
+                skill_path: s("skillPath"),
+                skill_name: s("skillName"),
+                skill_folder_hash: s("skillFolderHash"),
+                install_mode: s("installMode"),
+                plugin_name: s("pluginName"),
+                updated_at: s("updatedAt"),
+                folder: PathBuf::new(),
+            };
+            let low = key.to_lowercase();
+            if self.lock.contains_key(&low) {
+                self.lock_clash.insert(low.clone());
+            }
             self.lock.insert(
-                name.to_lowercase(),
+                low,
                 LockEntry {
                     source,
                     updated_at: s("updatedAt"),
+                    facts,
                 },
             );
         }
+    }
+
+    /// The lock file's entry of the folder `file_name` right in
+    /// `~/.agents/skills` (`path`), unless two keys name it once
+    /// lower-cased (a note says so then).
+    fn lock_entry(&self, file_name: &str, path: &Path, notes: &mut Vec<Text>) -> Option<LockEntry> {
+        let low = file_name.to_lowercase();
+        if self.lock_clash.contains(&low) {
+            let p = self.display.path(&self.paths.skill_lock());
+            notes.push(text!(
+                "ロックファイル({p})に、大文字と小文字だけが違う名前の記録が複数あるため、どの記録の skill か分かりません",
+                "The lock file ({p}) has several entries whose names differ only in case, so acm cannot tell which one is this skill",
+                p = p,
+            ));
+            return None;
+        }
+        let mut entry = self.lock.get(&low).cloned()?;
+        entry.facts.folder = path.to_path_buf();
+        Some(entry)
     }
 
     // ---- directories -----------------------------------------------------------
@@ -571,6 +644,9 @@ impl<'a> Ctx<'a> {
             .filter(|(n, _)| !n.starts_with('.'))
             .collect();
         entries.sort();
+        // The lock file names the skills right in `~/.agents/skills` only:
+        // `~/.agents/skills/x/y` is not the entry `y` (P1-8).
+        let lock_here = extra.use_lock && names::same(dir, &self.paths.shared_skills());
         for (file_name, path) in entries {
             let is_link = std::fs::symlink_metadata(&path)
                 .map(|m| m.file_type().is_symlink())
@@ -672,8 +748,8 @@ impl<'a> Ctx<'a> {
                     (stem.to_string(), real.clone())
                 }
             };
-            let lock = if extra.use_lock {
-                self.lock.get(&file_name.to_lowercase()).cloned()
+            let lock = if lock_here {
+                self.lock_entry(&file_name, &path, &mut notes)
             } else {
                 None
             };
@@ -711,7 +787,9 @@ impl<'a> Ctx<'a> {
                     .source
                     .clone()
                     .or_else(|| lock.as_ref().map(|l| l.source.clone())),
-                lock_updated_at: lock.and_then(|l| l.updated_at),
+                lock_updated_at: lock.as_ref().and_then(|l| l.updated_at.clone()),
+                lock: lock.map(|l| l.facts),
+                linked,
                 notes: std::mem::take(&mut notes),
                 scope: extra.scope.unwrap_or(Scope::User),
             });
@@ -897,9 +975,11 @@ impl<'a> Ctx<'a> {
                 None
             };
 
+            let upd = self.update_facts(kind, &locs);
             let source_loc = locs.iter().find(|l| l.source.is_some());
             let source = source_loc
                 .and_then(|l| l.source.clone())
+                .or_else(|| upd.git.as_ref().map(|g| self.git_source(g)))
                 .unwrap_or_else(Source::manual);
             let updated_at = locs
                 .iter()
@@ -935,14 +1015,82 @@ impl<'a> Ctx<'a> {
                     seen,
                     fm_disabled,
                 },
-                upd: Default::default(),
+                upd,
                 readers,
             });
         }
     }
 
-    fn finish(mut self) -> AssetsResponse {
+    /// What the update checks need about a merged skill, agent or command
+    /// (P5): the lock file's entry, the git working tree of a linked
+    /// skill's real folder, the plugin that ships it.
+    fn update_facts(&mut self, kind: Kind, locs: &[Location]) -> UpdateFacts {
+        let plugin_loc = locs
+            .iter()
+            .find(|l| l.readers.iter().any(|(r, _)| r.via == Via::Plugin));
+        if let Some(loc) = plugin_loc {
+            return UpdateFacts {
+                parent_plugin: self.plugin_of(loc),
+                ..UpdateFacts::default()
+            };
+        }
+        let lock = locs.iter().find_map(|l| l.lock.clone());
+        let git = if kind == Kind::Skill && locs.iter().any(|l| l.linked) {
+            self.git
+                .find(&locs[0].real)
+                .map(|found| gitdir::facts(&self.fs, &found))
+        } else {
+            None
+        };
+        UpdateFacts {
+            lock,
+            git,
+            plugin: None,
+            parent_plugin: None,
+        }
+    }
+
+    /// The asset id of the plugin whose folder holds `loc` (the deepest one
+    /// of the same harness).
+    fn plugin_of(&self, loc: &Location) -> Option<String> {
+        let harness = loc
+            .readers
+            .iter()
+            .find(|(r, _)| r.via == Via::Plugin)?
+            .0
+            .harness;
+        self.assets
+            .iter()
+            .filter(|a| a.kind == Kind::Plugin && a.readers.iter().any(|r| r.harness == harness))
+            .filter_map(|a| match &a.origin {
+                Origin::Plugin { config, .. } if names::contains(config, &loc.seen) => {
+                    Some((names::parts(config).len(), a.id.clone()))
+                }
+                _ => None,
+            })
+            .max_by_key(|(depth, _)| *depth)
+            .map(|(_, id)| id)
+    }
+
+    /// The source column of a skill in a git working tree:
+    /// `git: <host>/<path>` (P5).
+    fn git_source(&self, g: &GitFacts) -> Source {
+        let place = if g.git_dir.is_dir() {
+            gitdir::remote_place(&self.fs, &g.git_dir, g.branch.as_deref())
+        } else {
+            None
+        };
+        Source::github(gitdir::label(place.as_ref(), &g.toplevel, &self.display))
+    }
+
+    fn finish(self) -> AssetsResponse {
+        self.finish_recorded().0
+    }
+
+    /// The response, and the `.git` probes when they were recorded.
+    fn finish_recorded(mut self) -> (AssetsResponse, Vec<PathBuf>) {
         self.merge_locations();
+        let probes = self.git.probes.take().unwrap_or_default();
         // After every other asset, to notice one that is back in its place.
         self.scan_ledger();
         let mut assets = std::mem::take(&mut self.assets);
@@ -987,7 +1135,10 @@ impl<'a> Ctx<'a> {
             },
         };
         crate::write::toggle::annotate(&mut resp);
-        resp
+        // P5: how each asset is updated, and the stored checks (no network).
+        let store = crate::update::state::Store::load(self.paths);
+        crate::update::annotate(&mut resp, self.paths, &store);
+        (resp, probes)
     }
 
     // ---- shared helpers for MCP / plugins ------------------------------------------
@@ -1247,6 +1398,18 @@ impl<'a> Ctx<'a> {
             return (Some((desc, name, c.clone())), warnings);
         }
         (None, warnings)
+    }
+
+    /// `version` of a plugin manifest that [`Ctx::manifest_description`]
+    /// read (P5: the installed version). `None` when it has none.
+    fn manifest_version(&self, file: &Path) -> Option<String> {
+        let bytes = self.fs.read_all(file, MAX_CONFIG_BYTES).ok()?;
+        let v = serde_json::from_slice::<Value>(&bytes).ok()?;
+        v.get("version")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
     }
 }
 
