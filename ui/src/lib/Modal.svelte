@@ -13,32 +13,73 @@
   } = $props();
 
   let box: HTMLDivElement | undefined = $state();
+  /** 箱の中で最後に焦点のあった要素(焦点が箱の外へ出たら、ここへ戻す) */
+  let lastInside: HTMLElement | null = null;
 
   const FOCUSABLE = 'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
+  const focusables = (b: HTMLElement) =>
+    [...b.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+
+  /**
+   * 開いている間は文書全体で受ける。焦点が body に落ちていても(背景のクリックなど)、
+   * Esc で閉じられ、Tab で箱の中へ戻れる。Esc を受けるのはここ 1 か所だけ
+   */
   function keydown(e: KeyboardEvent) {
+    const b = box;
+    if (!b) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
       onescape();
       return;
     }
-    if (e.key !== 'Tab' || !box) return;
+    if (e.key !== 'Tab') return;
     // 焦点はこの箱の中を回る
-    const items = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
-    if (!items.length) return;
-    const first = items[0];
-    const last = items[items.length - 1];
+    const items = focusables(b);
+    if (!items.length) {
+      e.preventDefault();
+      b.focus();
+      return;
+    }
     const active = document.activeElement;
-    if (e.shiftKey && (active === first || active === box || !box.contains(active))) {
+    // その向きにもう項目が無ければ、反対の端へ回す。見出し(tabindex=-1)のような項目でない要素からも、
+    // 文書の順で前後を見る。箱の外(body など)からは端へ入る
+    const ahead = (dir: number) =>
+      active !== null && b.contains(active) && items.some((el) => active.compareDocumentPosition(el) & dir);
+    if (e.shiftKey && !ahead(Node.DOCUMENT_POSITION_PRECEDING)) {
       e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && (active === last || !box.contains(active))) {
+      items[items.length - 1].focus();
+    } else if (!e.shiftKey && !ahead(Node.DOCUMENT_POSITION_FOLLOWING)) {
       e.preventDefault();
-      first.focus();
+      items[0].focus();
     }
   }
+
+  function focusin(e: FocusEvent) {
+    if (e.target instanceof HTMLElement) lastInside = e.target;
+  }
+
+  /** 焦点が箱の外(背景のクリックで body など)へ出たら、箱の中へ戻す */
+  function focusout(e: FocusEvent) {
+    if (box && e.relatedTarget instanceof Node && box.contains(e.relatedTarget)) return;
+    // 焦点の移り先が決まってから見る(閉じて箱が消えたとき、窓ごと焦点を失ったときは戻さない)
+    setTimeout(() => {
+      const b = box;
+      if (!b?.isConnected || !document.hasFocus()) return;
+      const a = document.activeElement;
+      if (a && b.contains(a)) return;
+      // 戻す先: 最後に焦点のあった要素 → 先頭の項目 → 箱(消えた・押せなくなった要素は飛ばす)
+      for (const el of [lastInside, focusables(b)[0], b]) {
+        if (!el?.isConnected || !b.contains(el)) continue;
+        el.focus();
+        if (document.activeElement === el) return;
+      }
+    });
+  }
 </script>
+
+<svelte:document onkeydown={keydown} />
 
 <div class="scrim">
   <div
@@ -48,7 +89,8 @@
     aria-labelledby={labelledby}
     tabindex="-1"
     bind:this={box}
-    onkeydown={keydown}
+    onfocusin={focusin}
+    onfocusout={focusout}
   >
     {@render children()}
   </div>

@@ -186,13 +186,20 @@ test('キー操作: 数字で種類を開き、R で読み直す。検索欄と�
   // 確認の画面の上では効かない(背面は inert。Esc で閉じて開いた元のスイッチへ戻る)
   await row.getByRole('switch').click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('button', { name: '有効にする', exact: true })).toBeVisible();
+  const apply = dialog.getByRole('button', { name: '有効にする', exact: true });
+  await expect(apply).toBeVisible();
   const before = lists;
   await page.keyboard.press('2');
   await page.keyboard.press('r');
   await page.waitForTimeout(300);
   expect(lists).toBe(before);
   await expect(tab(/Skills/)).toHaveAttribute('aria-selected', 'true');
+  // 見出しから Shift+Tab: 最後の操作(やめる)へ回り、Tab で最初の操作へ戻る(箱の外へ抜けない)
+  await expect(dialog.locator('#cf-title')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(dialog.getByRole('button', { name: 'やめる' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(apply).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   await expect(row.getByRole('switch')).toBeFocused();
@@ -209,6 +216,17 @@ test('キー操作: 数字で種類を開き、R で読み直す。検索欄と�
   await expect(sheet.getByRole('button', { name: '閉じる' })).toBeFocused();
   await page.keyboard.press('2');
   await expect(tab(/Skills/)).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(help).toBeFocused();
+  // 見出しから Shift+Tab: body へ抜けず、最後の操作(閉じる)へ回る
+  await help.click();
+  await expect(sheet.getByRole('heading', { name: '画面の見方' })).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(sheet.getByRole('button', { name: '閉じる' })).toBeFocused();
+  // 背景(箱の外の覆い)を押しても、焦点は箱の中に戻り、Esc で閉じて「見方」へ戻る
+  await page.mouse.click(8, 8);
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'))).toBe(true);
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
   await expect(help).toBeFocused();

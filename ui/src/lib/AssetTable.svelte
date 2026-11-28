@@ -400,6 +400,11 @@
     .ml.missing {
       color: var(--ink-3);
     }
+    /* 選んだ行と hover の地では淡墨が 4.5:1 に届かないので薄墨にする(未検出は横の「/」の記号でも分かる) */
+    .row.sel .ml.missing,
+    .row:not(.head):hover .ml.missing {
+      color: var(--ink-2);
+    }
     .c-scope,
     .c-date,
     .c-sw {

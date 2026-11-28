@@ -40,6 +40,32 @@
   }
 
   const els: HTMLButtonElement[] = $state([]);
+  let strip: HTMLDivElement | undefined = $state();
+
+  /**
+   * 選んだタブを帯の見える位置へ送る。帯だけを横に動かす(scrollIntoView は文書まで動かす)。
+   * 位置は矩形の差で測る(.tabs は position:static なので、offsetLeft の基準が帯にならない)
+   */
+  function reveal() {
+    const el = els[tabs.findIndex((tab) => tab.id === selected)];
+    if (!el || !strip) return;
+    const s = strip.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.left < s.left) strip.scrollLeft += r.left - s.left;
+    else if (r.right > s.right) strip.scrollLeft += r.right - s.right;
+  }
+
+  // 焦点を当てずに選んだとき(保存した設定から戻した・行の上で数字キーを押した)も、選んだタブを見せる
+  $effect(() => reveal());
+
+  // 帯やタブの幅が変わったとき(窓を狭めた・件数や文字が描かれた)も見せ直す
+  $effect(() => {
+    if (!strip) return;
+    const ro = new ResizeObserver(() => reveal());
+    ro.observe(strip);
+    for (const el of els) if (el) ro.observe(el);
+    return () => ro.disconnect();
+  });
 
   function onkeydown(e: KeyboardEvent, i: number) {
     const n = tabs.length;
@@ -56,7 +82,7 @@
 </script>
 
 <div class="row">
-  <div class="tabs" role="tablist" aria-label={label}>
+  <div class="tabs" role="tablist" aria-label={label} bind:this={strip}>
     {#each tabs as tab, i (tab.id)}
       <button
         bind:this={els[i]}

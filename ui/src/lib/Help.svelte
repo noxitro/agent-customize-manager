@@ -22,7 +22,7 @@
     { label: 'state.enabled', body: 'help.stEnabled' },
     { label: 'state.disabled', body: 'help.stDisabled', look: 'dashed' },
     { label: 'state.partly', body: 'help.stPartly', look: 'dashed' },
-    { label: 'state.unknown', body: 'detail.stateUnknown', look: 'dotted' },
+    { label: 'state.unknown', body: 'help.stUnknown', look: 'dotted' },
     { label: 'state.update', body: 'help.stUpdate', look: 'flag' },
     { label: 'state.unknownSource', body: 'detail.unknownSource', look: 'quiet' },
     { label: 'state.stashed', body: 'help.stStashed', look: 'dashed' },

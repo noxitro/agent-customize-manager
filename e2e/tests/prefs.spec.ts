@@ -2,11 +2,12 @@
 // index.html に入れて返すので、最初の描画から保存した言語で出る。
 // - 起動しただけでは PATCH を送らず、prefs.json も作らない
 // - 変えた直後に「終了」しても、送り切ってから止まる
+// - 狭い幅でも、保存した種類タブ(と行の上の数字キーで選んだタブ)は、横にあふれた帯の見える位置に出る
 // どの段階でも CSP の違反(securitypolicyviolation)が無いこと。
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { makeHome, startAcm, stopAcm, type Acm } from './support';
+import { addPlugin, makeHome, startAcm, stopAcm, write, type Acm } from './support';
 
 let home = '';
 let running: Acm[] = [];
@@ -150,4 +151,43 @@ test('変えた直後に「終了」しても、変更は保存される', async
   await stopAcm(page, acm.proc, 'en');
   expect(readPrefs()).toMatchObject({ lang: 'en', kind: 'agent' });
   expect(await cspViolations(page)).toEqual([]);
+});
+
+/** 選ばれた種類タブが、タブの帯(tablist)の矩形の内側にあるか。帯が横にあふれているか(確かめる意味があるか)も返す */
+async function selectedTabShown(page: Page): Promise<{ overflow: boolean; inside: boolean }> {
+  return page.getByRole('tablist').evaluate((strip) => {
+    const tab = strip.querySelector('[role="tab"][aria-selected="true"]');
+    const s = strip.getBoundingClientRect();
+    const r = tab?.getBoundingClientRect();
+    return { overflow: strip.scrollWidth > strip.clientWidth, inside: !!r && r.left >= s.left - 0.5 && r.right <= s.right + 0.5 };
+  });
+}
+
+test('狭い幅(375px): 保存した種類タブと、行の上の数字キーで選んだタブは、帯の見える位置に出る', async ({ page }) => {
+  write(prefsFile(), JSON.stringify({ version: 1, kind: 'plugin' }) + '\n');
+  addPlugin(home, 'E2E plugin');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await watch(page);
+  const acm = await launch();
+  await page.goto(acm.url);
+  const tab = (name: RegExp) => page.getByRole('tab', { name });
+  const demo = page.getByRole('row', { name: /demo/ });
+  await expect(demo).toBeVisible();
+  // 保存した Plugins で描く。帯には全部のタブが入らないが、Plugins は見える位置にある
+  await expect(tab(/Plugins/)).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(() => selectedTabShown(page)).toEqual({ overflow: true, inside: true });
+
+  // 行の上で 1: 焦点は移った先の行へ(タブには当たらない)。帯は Skills が見える位置へ戻る
+  await demo.focus();
+  await page.keyboard.press('1');
+  await expect(tab(/Skills/)).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[role="row"]:focus')).toContainText('e2e-skill');
+  await expect.poll(() => selectedTabShown(page)).toEqual({ overflow: true, inside: true });
+  // 行の上で 5: Plugins へ。帯は右端へ送られる
+  await page.keyboard.press('5');
+  await expect(tab(/Plugins/)).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[role="row"]:focus')).toContainText('demo');
+  await expect.poll(() => selectedTabShown(page)).toEqual({ overflow: true, inside: true });
+  expect(await cspViolations(page)).toEqual([]);
+  await stopAcm(page, acm.proc);
 });
