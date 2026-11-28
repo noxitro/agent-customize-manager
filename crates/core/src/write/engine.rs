@@ -1169,12 +1169,8 @@ pub fn format_of(path: &Path) -> Format {
 /// Plan that puts every path of backup `id` back to its state before that
 /// write. Paths that changed since acm wrote them carry a warning.
 pub fn plan_restore(paths: &Paths, id: &str) -> Result<Plan, WriteError> {
-    let m = read_backup(paths, id).ok_or_else(|| {
-        WriteError::Backup(crate::text!(
-            "このバックアップは見つかりません",
-            "This backup was not found"
-        ))
-    })?;
+    let m = read_backup(paths, id)
+        .ok_or_else(|| WriteError::Backup(text::common::backup_not_found()))?;
     let fs = SafeFs::new(paths);
     let mut changes = Vec::new();
     for e in &m.entries {

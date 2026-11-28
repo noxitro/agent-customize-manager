@@ -98,6 +98,14 @@ pub fn cache_save_failed() -> Text {
     )
 }
 
+/// A backup that is not there (restoring it, or planning to).
+pub fn backup_not_found() -> Text {
+    text!(
+        "このバックアップは見つかりません",
+        "This backup was not found"
+    )
+}
+
 /// A marketplace without its `marketplace.json`; `p` names the marketplace.
 pub fn marketplace_json_missing(p: &str) -> Text {
     text!(
@@ -142,6 +150,7 @@ mod tests {
             marketplace_json_missing("m").ja(),
             "m: marketplace.json が見つかりません"
         );
+        assert_eq!(backup_not_found().ja(), "このバックアップは見つかりません");
     }
 
     #[test]
@@ -158,6 +167,7 @@ mod tests {
             ledger_invalid(),
             ledger_unreadable(),
             cache_save_failed(),
+            backup_not_found(),
             marketplace_json_missing("p"),
         ];
         for t in &all {

@@ -113,6 +113,8 @@ pub struct AppState {
     /// saved, so changes go to the disk one at a time (not `write_lock`:
     /// the idle shutdown waits for that one).
     prefs: tokio::sync::Mutex<PrefsFile>,
+    /// Test seam run before each save of the preferences.
+    before_prefs_save: Option<BeforePrefsSave>,
     relaunch_secret: String,
     auth: Mutex<Auth>,
     last_activity: Mutex<Instant>,
@@ -269,12 +271,18 @@ pub async fn start_with_policy(
     .await
 }
 
-/// Test seams of the write API.
+/// Runs right before `~/.acm/prefs.json` is written ([`Options`]).
+#[doc(hidden)]
+pub type BeforePrefsSave = Arc<dyn Fn() + Send + Sync>;
+
+/// Test seams of the write API and the preferences.
 #[doc(hidden)]
 pub struct Options {
     /// Write hooks (a disk that changes a file behind acm's back, ...).
     pub hooks: Hooks,
     pub plan_ttl: Duration,
+    /// Runs (off the async thread) before each save of the preferences.
+    pub before_prefs_save: Option<BeforePrefsSave>,
 }
 
 impl Default for Options {
@@ -282,6 +290,7 @@ impl Default for Options {
         Self {
             hooks: Hooks::default(),
             plan_ttl: PLAN_TTL,
+            before_prefs_save: None,
         }
     }
 }
@@ -341,6 +350,7 @@ pub async fn start_with_options(
     let state = Arc::new(AppState {
         port,
         prefs: tokio::sync::Mutex::new(saved),
+        before_prefs_save: options.before_prefs_save,
         paths,
         last_scan: Mutex::new(None),
         fetcher,
@@ -742,7 +752,7 @@ fn market_not_found() -> Response {
         "not_found",
         text!(
             "この掲載は見つかりません。一覧を更新してください",
-            "acm cannot find this listing. Reload the list"
+            "This listing was not found. Reload the list"
         ),
     )
 }
@@ -824,7 +834,9 @@ fn is_json(headers: &HeaderMap) -> bool {
 /// a key) and answers with all of them. Anything this version does not
 /// know refuses the whole change (422). The file is written before the
 /// memory changes, so a failed write (500) changes nothing; a change that
-/// changes nothing writes nothing.
+/// changes nothing writes nothing. A change that reaches the file reaches
+/// the memory too, even when the client hangs up before the answer
+/// ([`save_prefs`] runs as a task of its own).
 async fn patch_prefs(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -842,34 +854,65 @@ async fn patch_prefs(
     else {
         return bad_request();
     };
+    // A client that hangs up drops this handler and the handle it awaits,
+    // not the task: the save and the memory stay one step.
+    match tokio::spawn(save_prefs(state.clone(), patch)).await {
+        Ok(Ok(saved)) => Json(saved).into_response(),
+        Ok(Err(SaveFailed::Io)) => {
+            let home = acm_core::scan::util::Display::new(state.paths.home());
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "io",
+                text!(
+                    "画面の設定を {p} に保存できませんでした",
+                    "Could not save the screen’s settings to {p}",
+                    p = home.path(&state.paths.prefs_json()),
+                ),
+            )
+        }
+        Ok(Err(SaveFailed::Stopped)) | Err(_) => internal(),
+    }
+}
+
+/// Why [`save_prefs`] changed nothing.
+enum SaveFailed {
+    /// The file could not be written.
+    Io,
+    /// The save stopped (a panic).
+    Stopped,
+}
+
+/// Applies `patch` under the lock: writes the file, then the memory, and
+/// returns all the saved preferences. The lock is held until both are
+/// done, so changes go to the disk one at a time.
+async fn save_prefs(state: Arc<AppState>, patch: prefs::Patch) -> Result<Prefs, SaveFailed> {
     let mut held = state.prefs.lock().await;
     let mut next = held.clone();
     next.prefs.apply(&patch);
-    if next.prefs != held.prefs {
-        let paths = state.paths.clone();
-        let file = next.clone();
-        match tokio::task::spawn_blocking(move || prefs::save(&paths, &file)).await {
-            Ok(Ok(())) => {
-                log::info!("画面の設定を保存しました");
-                *held = next;
-            }
-            Ok(Err(e)) => {
-                log::error!("画面の設定を保存できませんでした: {e}");
-                let home = acm_core::scan::util::Display::new(state.paths.home());
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "io",
-                    text!(
-                        "画面の設定を {p} に保存できませんでした",
-                        "Could not save the screen’s settings to {p}",
-                        p = home.path(&state.paths.prefs_json()),
-                    ),
-                );
-            }
-            Err(_) => return internal(),
-        }
+    if next.prefs == held.prefs {
+        return Ok(held.prefs);
     }
-    Json(held.prefs).into_response()
+    let paths = state.paths.clone();
+    let file = next.clone();
+    let before = state.before_prefs_save.clone();
+    let saved = tokio::task::spawn_blocking(move || {
+        if let Some(f) = before {
+            f();
+        }
+        prefs::save(&paths, &file)
+    });
+    match saved.await {
+        Ok(Ok(())) => {
+            log::info!("画面の設定を保存しました");
+            *held = next;
+            Ok(held.prefs)
+        }
+        Ok(Err(e)) => {
+            log::error!("画面の設定を保存できませんでした: {e}");
+            Err(SaveFailed::Io)
+        }
+        Err(_) => Err(SaveFailed::Stopped),
+    }
 }
 
 // ---- writes ----------------------------------------------------------------
@@ -1046,10 +1089,7 @@ fn backup_not_found() -> Response {
     json_error(
         StatusCode::NOT_FOUND,
         "not_found",
-        text!(
-            "このバックアップは見つかりません",
-            "acm cannot find this backup"
-        ),
+        text::common::backup_not_found(),
     )
 }
 

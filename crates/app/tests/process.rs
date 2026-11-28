@@ -226,32 +226,46 @@ fn bad_arguments_in_english() {
     assert!(!has_japanese(&stderr), "{stderr}");
 }
 
+/// Both languages are saved in turn: one of them is not the OS's, so the
+/// launch is seen to read the saved one whatever the display language is.
 #[test]
 fn the_saved_language_is_used_and_acm_lang_wins_over_it() {
     let home = tempfile::tempdir().unwrap();
     let paths = Paths::from_home(home.path());
     paths.ensure_state_dir().unwrap();
-    std::fs::write(paths.prefs_json(), br#"{"version":1,"lang":"en"}"#).unwrap();
+    let english = |s: &str| s.contains("Unknown argument: --bogus") && !has_japanese(s);
+    let japanese = |s: &str| s.contains("不明な引数です: --bogus");
 
+    let en: &[u8] = br#"{"version":1,"lang":"en"}"#;
+    std::fs::write(paths.prefs_json(), en).unwrap();
     let saved = bogus(command(home.path(), &["--bogus"]).env_remove(ACM_LANG_ENV));
-    assert!(saved.contains("Unknown argument: --bogus"), "{saved}");
-    assert!(!has_japanese(&saved), "{saved}");
-
+    assert!(english(&saved), "{saved}");
     let forced = bogus(&mut command(home.path(), &["--bogus"]));
-    assert!(forced.contains("不明な引数です: --bogus"), "{forced}");
+    assert!(japanese(&forced), "{forced}");
     // Deciding the language only reads.
-    assert_eq!(
-        std::fs::read(paths.prefs_json()).unwrap(),
-        br#"{"version":1,"lang":"en"}"#
-    );
+    assert_eq!(std::fs::read(paths.prefs_json()).unwrap(), en);
+
+    let ja: &[u8] = br#"{"version":1,"lang":"ja"}"#;
+    std::fs::write(paths.prefs_json(), ja).unwrap();
+    let saved = bogus(command(home.path(), &["--bogus"]).env_remove(ACM_LANG_ENV));
+    assert!(japanese(&saved), "{saved}");
+    let forced = bogus(command(home.path(), &["--bogus"]).env(ACM_LANG_ENV, "en"));
+    assert!(english(&forced), "{forced}");
+    assert_eq!(std::fs::read(paths.prefs_json()).unwrap(), ja);
 }
 
 #[test]
 fn deciding_the_language_creates_nothing() {
-    // `ACM_HOME` points at a folder that is not there: no prefs to read,
-    // `ACM_LANG` decides, and the folder is not made.
+    // `ACM_HOME` points at a folder that is not there. Without `ACM_LANG`
+    // the launch looks for a saved language there (none) and falls back
+    // to the OS's; the language itself is not checked. The folder is not
+    // made either way.
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("missing");
+    let stderr = bogus(command(&home, &["--bogus"]).env_remove(ACM_LANG_ENV));
+    assert!(stderr.contains("--bogus"), "{stderr}");
+    assert!(!home.exists());
+    // With `ACM_LANG`, it decides and nothing is looked for.
     let stderr = bogus(command(&home, &["--bogus"]).env(ACM_LANG_ENV, "en"));
     assert!(stderr.contains("Unknown argument: --bogus"), "{stderr}");
     assert!(!home.exists());

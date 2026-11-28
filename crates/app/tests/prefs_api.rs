@@ -6,14 +6,17 @@
 
 mod common;
 
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::Duration;
 
 use acm_app::rawhttp::{Request, Response};
-use acm_app::server::RunningServer;
+use acm_app::server::{self, RunningServer};
+use acm_core::market::net::Policy;
 use acm_core::paths::Paths;
-use common::{absent_home, json, login, send, start, start_with_home};
+use common::{RELAUNCH_SECRET, absent_home, json, login, send, start, start_with_home};
 use serde_json::{Value, json as j};
+use tokio::net::TcpListener;
 
 const LONG: Duration = Duration::from_secs(600);
 
@@ -263,6 +266,90 @@ async fn changes_sit_behind_the_guard() {
     let res = send(port, Request::new("GET", "/api/prefs", port)).await;
     assert_eq!(res.status, 401);
     assert!(!paths.state_dir().exists());
+}
+
+/// A client that hangs up while its change is being saved (the browser
+/// exiting during a `pagehide` save) does not part the file from the
+/// memory: what `GET` answers is what the file holds, and the next change
+/// builds on it.
+#[tokio::test]
+async fn a_change_from_a_client_that_hangs_up_reaches_the_memory_too() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use tokio::io::AsyncWriteExt;
+
+    let (_tmp, paths) = temp_home();
+    // The first save waits (off the async thread) until the client is gone.
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let first = AtomicBool::new(true);
+    let hook: server::BeforePrefsSave = Arc::new(move || {
+        if first.swap(false, Ordering::SeqCst) {
+            let _ = started_tx.send(());
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
+        }
+    });
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let srv = server::start_with_options(
+        listener,
+        RELAUNCH_SECRET.into(),
+        LONG,
+        paths.clone(),
+        Policy::deny_all(),
+        server::Options {
+            before_prefs_save: Some(hook),
+            ..server::Options::default()
+        },
+    )
+    .await
+    .unwrap();
+    let port = srv.port;
+    let c = Client {
+        port,
+        cookie: login(port, &srv.initial_code).await,
+    };
+
+    let body = serde_json::to_vec(&j!({"sort": "name"})).unwrap();
+    let head = format!(
+        "PATCH /api/prefs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\n\r\n",
+        cookie = c.cookie,
+        len = body.len(),
+    );
+    let mut out = head.into_bytes();
+    out.extend_from_slice(&body);
+    let mut s = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    s.write_all(&out).await.unwrap();
+    tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap()
+        .expect("the save starts");
+    // Half-closes and goes away without reading the answer; the server
+    // drops the request on the end of the input.
+    s.shutdown().await.unwrap();
+    drop(s);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    release_tx.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    assert_eq!(file(&paths)["sort"], "name", "the save ran to its end");
+    assert_eq!(c.prefs().await, j!({"sort": "name"}), "the memory follows");
+    // The next change keeps it on the disk too.
+    let res = c.patch(&j!({"lang": "en"})).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let all = j!({"sort": "name", "lang": "en"});
+    assert_eq!(json(&res), all);
+    let saved = file(&paths);
+    assert_eq!(
+        (&saved["sort"], &saved["lang"]),
+        (&all["sort"], &all["lang"])
+    );
+    assert_eq!(names(&paths.state_dir()), ["prefs.json"]);
 }
 
 /// A file that cannot be written changes nothing, not even the memory.

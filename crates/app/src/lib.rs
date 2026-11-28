@@ -194,9 +194,10 @@ impl StartError {
                 "Could not listen on 127.0.0.1",
             ),
             StartError::Random(e) => e.text(),
-            StartError::Server(_) => {
-                text!("サーバーを動かせませんでした", "Could not run the server")
-            }
+            StartError::Server(e) => match random_of(e) {
+                Some(r) => r.text(),
+                None => text!("サーバーを動かせませんでした", "Could not run the server"),
+            },
             StartError::Info(_) => text!(
                 "~/.acm/server.json を書き込めませんでした",
                 "Could not write ~/.acm/server.json",
@@ -212,6 +213,8 @@ impl StartError {
     pub fn detail(&self) -> Option<String> {
         match self {
             StartError::Args(_) | StartError::NoHome(_) | StartError::Random(_) => None,
+            // Its words are in the headline already ([`StartError::text`]).
+            StartError::Server(e) if random_of(e).is_some() => None,
             StartError::Relaunch(e) => e.detail(),
             StartError::Logging(e)
             | StartError::Bind(e)
@@ -234,6 +237,13 @@ impl StartError {
             None => self.text(),
         }
     }
+}
+
+/// The [`RandomError`] a server start failed with (its first launch code),
+/// told like [`StartError::Random`] rather than as the OS's words (its
+/// `Display` is Japanese).
+fn random_of(e: &io::Error) -> Option<&RandomError> {
+    e.get_ref().and_then(|i| i.downcast_ref::<RandomError>())
 }
 
 /// Japanese (the logs and the tests).
@@ -582,6 +592,8 @@ pub(crate) mod tests {
             StartError::Bind(os()),
             StartError::Random(RandomError("no entropy".into())),
             StartError::Server(os()),
+            // The first launch code (`server::start_with_options`).
+            StartError::Server(io::Error::other(RandomError("no entropy".into()))),
             StartError::Info(os()),
             StartError::Runtime(os()),
         ]);
@@ -628,6 +640,24 @@ pub(crate) mod tests {
             "127.0.0.1 で待ち受けられませんでした\n詳細: address in use"
         );
         assert_eq!(StartError::Args(ArgError::IdleZero).detail(), None);
+    }
+
+    /// The server's first launch code comes back as an I/O error that holds
+    /// a [`RandomError`]: it is told as one, not as the OS's words.
+    #[test]
+    fn a_random_error_from_the_server_start_is_told_as_one() {
+        let r = || RandomError("no entropy".into());
+        let e = StartError::Server(io::Error::other(r()));
+        assert_eq!(e.text(), StartError::Random(r()).text());
+        assert_eq!(e.detail(), None);
+        assert_eq!(
+            e.message().en(),
+            "Could not get random numbers from the OS: no entropy"
+        );
+        // Any other error of the server keeps its words as the detail.
+        let e = StartError::Server(io::Error::other("os says no"));
+        assert_eq!(e.text().en(), "Could not run the server");
+        assert_eq!(e.detail().as_deref(), Some("os says no"));
     }
 
     #[test]

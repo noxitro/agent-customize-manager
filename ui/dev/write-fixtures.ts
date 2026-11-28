@@ -165,7 +165,7 @@ export function makePlan(data: AssetsResponse, req: PlanRequest, mode: string | 
   const a = data.assets.find((x) => x.id === req.assetId);
   if (!a) {
     return fail(404, 'not_found', {
-      lines: [text('この資産は見つかりません。', 'acm cannot find this asset.'), text('一覧を読み直してください。', 'Reload the list.')],
+      lines: [text('この資産は見つかりません。', 'This asset was not found.'), text('一覧を読み直してください。', 'Reload the list.')],
     });
   }
   if (mode === 'planfail') {
@@ -222,7 +222,7 @@ export function makePlan(data: AssetsResponse, req: PlanRequest, mode: string | 
 
 export function restorePlanOf(id: string): { status: number; body: unknown } {
   const b = backups.find((x) => x.id === id);
-  if (!b) return fail(404, 'not_found', { lines: [text('このバックアップは見つかりません。', 'acm cannot find this backup.')] });
+  if (!b) return fail(404, 'not_found', { lines: [text('このバックアップは見つかりません。', 'This backup was not found.')] });
   const title = text(`バックアップから戻す: ${b.title.ja}`, `Restore from backup: ${b.title.en}`);
   const plan = newPlan({
     kind: 'restore',
