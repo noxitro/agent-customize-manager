@@ -15,6 +15,10 @@
     onreload,
     reloading = false,
     keys = false,
+    oncheck,
+    checkState = 'idle',
+    onstop,
+    checkTitle,
   }: {
     /** flag: その種類の「更新あり」の件数(0 や未指定なら札を出さない) */
     tabs: { id: Id; label: string; count: number | null; flag?: number }[];
@@ -36,7 +40,32 @@
      * 1 文字キーの近道を止めている間は false(効かないキーを読み上げさせない)
      */
     keys?: boolean;
+    /**
+     * 全体の更新の確認(渡したときだけ「再読み込み」の左に出す)。押したときだけ確かめる。
+     * 1 文字キーは割り当てない(通信して GitHub の未認証の上限も減らすため。探索の「再取得」と同じ)
+     */
+    oncheck?: () => void;
+    /** checking: 全体を確かめている / stopping: 止めている / busy: 1 件の確認が走っている(押せない) */
+    checkState?: 'idle' | 'checking' | 'stopping' | 'busy';
+    /** 確かめている間の「止める」(読み取りのうちは中断できる) */
+    onstop?: () => void;
+    /** 「更新を確認」の説明(どこへ何回問い合わせるか) */
+    checkTitle?: string;
   } = $props();
+
+  const running = $derived(checkState === 'checking' || checkState === 'stopping');
+  let checkEl: HTMLButtonElement | undefined = $state();
+  /** 「止める」に焦点があった(確認が終わってボタンが消えたら、焦点を「更新を確認」へ戻す) */
+  let stopHadFocus = false;
+  /** ボタンが消えたとき(移り先が無い)は覚えたままにする。利用者がほかへ移したときだけ忘れる */
+  function stopBlur(e: FocusEvent) {
+    if (e.relatedTarget) stopHadFocus = false;
+  }
+  $effect(() => {
+    if (running || !stopHadFocus) return;
+    stopHadFocus = false;
+    if (document.activeElement === document.body || document.activeElement === null) checkEl?.focus();
+  });
 
   function name(tab: { label: string; count: number | null; flag?: number }) {
     if (tab.count == null) return undefined;
@@ -145,10 +174,38 @@
   </div>
   <div class="side">
     {#if summary}<p class="all num">{summary}</p>{/if}
+    {#if oncheck}
+      <!-- 確かめている間は破線の枠で押せない(名前も「確認しています…」に替わる)。狭い幅では記号だけ -->
+      <button
+        bind:this={checkEl}
+        type="button"
+        class="pk"
+        title={running ? t('tab.checking') : checkTitle}
+        aria-disabled={checkState !== 'idle'}
+        aria-busy={running}
+        onclick={() => checkState === 'idle' && oncheck()}
+      >
+        <Icon name="update" size={14} /><span>{running ? t('tab.checking') : t('tab.checkAll')}</span>
+      </button>
+      {#if running && onstop}
+        <button
+          type="button"
+          class="pk"
+          title={t('tab.stopHint')}
+          aria-disabled={checkState === 'stopping'}
+          aria-busy={checkState === 'stopping'}
+          onfocus={() => (stopHadFocus = true)}
+          onblur={stopBlur}
+          onclick={() => checkState === 'checking' && onstop()}
+        >
+          <Icon name="close" size={14} /><span>{checkState === 'stopping' ? t('tab.stopping') : t('tab.stop')}</span>
+        </button>
+      {/if}
+    {/if}
     {#if onreload}
       <button
         type="button"
-        class="reload"
+        class="pk reload"
         title={t('list.reloadHint')}
         aria-keyshortcuts={keys ? 'R' : undefined}
         aria-disabled={reloading}
@@ -217,10 +274,11 @@
   .side {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 8px;
     padding-bottom: 7px;
   }
-  .reload {
+  /* 包装の上のボタン(更新を確認・止める・再読み込み) */
+  .pk {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -231,14 +289,14 @@
     font-weight: 700;
     white-space: nowrap;
   }
-  .reload:hover:not([aria-disabled='true']) {
+  .pk:hover:not([aria-disabled='true']) {
     background: var(--pack-deep);
     border-color: var(--pack-ink);
   }
-  .reload:focus-visible {
+  .pk:focus-visible {
     outline-color: var(--pack-ink);
   }
-  .reload[aria-disabled='true'] {
+  .pk[aria-disabled='true'] {
     cursor: progress;
     border-style: dashed;
     color: var(--pack-ink-2);
@@ -247,9 +305,11 @@
     font-weight: 400;
     font-size: var(--fs-2);
   }
+  /* 件数の要約とボタンの間は広めに空ける(ボタンどうしは 8px) */
   .all {
     color: var(--pack-ink-2);
     white-space: nowrap;
+    margin-right: 6px;
   }
   /* 狭い幅では、件数の要約よりタブを優先する */
   @media (max-width: 1023px) {
@@ -268,11 +328,14 @@
     .side {
       padding-bottom: 5px;
     }
-    .reload {
+    .side {
+      gap: 6px;
+    }
+    .pk {
       padding: 5px 8px;
     }
     /* 狭い幅では記号だけ(名前は title と読み上げに残す) */
-    .reload span {
+    .pk span {
       position: absolute;
       width: 1px;
       height: 1px;

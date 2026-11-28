@@ -7,10 +7,26 @@
   import { keyboard, setShortcuts } from './prefs.svelte';
 
   /**
-   * 「見方」: 画面の言葉(ハーネス・範囲・実体・記号・状態・スイッチ・キー操作)の短い説明。
+   * 「見方」: 画面の言葉(ハーネス・範囲・実体・記号・状態・スイッチ・更新・キー操作)の短い説明。
    * キー操作の段に、1 文字キーの近道(/・数字・R)を止めるスイッチを置く(WCAG 2.1.4 の止める手段)
    */
-  let { onclose }: { onclose: () => void } = $props();
+  let {
+    onclose,
+    queries,
+  }: {
+    onclose: () => void;
+    /** いま全体を確認したときの問い合わせの数(GitHub の回数・git のリポジトリの数)。無ければ出さない */
+    queries?: { github: number; git: number };
+  } = $props();
+
+  /** 更新の段(確かめ方・書かないこと・接続先・戻せる範囲・確かめられない場合) */
+  const updates = [
+    ['help.upd.how', 'help.upd.howBody'],
+    ['help.upd.write', 'help.upd.writeBody'],
+    ['help.upd.net', 'help.upd.netBody'],
+    ['help.upd.undo', 'help.upd.undoBody'],
+    ['help.upd.cannot', 'help.upd.cannotBody'],
+  ] as const satisfies readonly (readonly [Key, Key])[];
 
   let headingEl: HTMLHeadingElement | undefined = $state();
 
@@ -29,6 +45,7 @@
     { label: 'state.partly', body: 'help.stPartly', look: 'dashed' },
     { label: 'state.unknown', body: 'help.stUnknown', look: 'dotted' },
     { label: 'state.update', body: 'help.stUpdate', look: 'flag' },
+    { label: 'state.viaPlugin', body: 'help.stViaPlugin', look: 'quiet' },
     { label: 'state.unknownSource', body: 'detail.unknownSource', look: 'quiet' },
     { label: 'state.stashed', body: 'help.stStashed', look: 'dashed' },
   ];
@@ -94,6 +111,19 @@
 
     <dt>{t('help.switch')}</dt>
     <dd><p>{t('help.switchBody')}</p></dd>
+
+    <dt>{t('help.update')}</dt>
+    <dd>
+      <dl class="sub">
+        {#each updates as [label, body] (label)}
+          <dt>{t(label)}</dt>
+          <dd>
+            {t(body)}
+            {#if label === 'help.upd.net' && queries}<span class="block">{t('help.upd.count', { n: queries.github, g: queries.git })}</span>{/if}
+          </dd>
+        {/each}
+      </dl>
+    </dd>
 
     <dt>{t('help.keys')}</dt>
     <dd>
@@ -183,6 +213,10 @@
   }
   .states {
     margin-top: 1px;
+  }
+  .block {
+    display: block;
+    margin-top: 2px;
   }
   .st {
     font-weight: 800;

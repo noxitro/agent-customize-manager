@@ -1,6 +1,7 @@
 /**
  * 書き込みの失敗の読み方と描き方(api.ts の WriteError と ConfirmDialog.svelte の失敗の枠が使う)。
- * - readProblem: サーバーのエラーの本文(error・message・lines・state・left・backup・backupDir・cliOutput)を読む。
+ * - readProblem: サーバーのエラーの本文(error・message・lines・state・left・paths・retryAt・backup・backupDir・
+ *   cliOutput)を読む。
  * - errorView: 画面に出す行を決める(どのコードを画面の文で言い換えるか、サーバーの state を出すか、
  *   「バックアップを開く」を出すか)。
  * runes も画面の言語も読まない(訳は t と tx を引数で受け取る)ので、node のテスト
@@ -12,13 +13,16 @@ import type { Text } from './text';
 /**
  * 失敗の中身(サーバーのエラーの本文)。
  * lines: 何が起きたか(1 文ずつ。先頭を太字にする)/ state: acm がどうしたか /
- * left: 元に戻していないパス(~ 形式)/ backup: 書き換える前の写しがどこにあるかの文 /
- * backupDir: その場所(~ 形式)/ cliOutput: CLI の出力(訳さない)
+ * left: 元に戻していないパス(~ 形式)/ paths: 該当するファイル(git_dirty の未コミットの変更など。
+ * left とは別の見出しで出す)/ retryAt: この時刻(ISO 8601)まで問い合わせない(rate_limited。画面の地の時刻で書く)/
+ * backup: 書き換える前の写しがどこにあるかの文 / backupDir: その場所(~ 形式)/ cliOutput: CLI の出力(訳さない)
  */
 export interface Problem {
   lines: Text[];
   state?: Text;
   left: string[];
+  paths: string[];
+  retryAt?: string;
   backup?: Text;
   backupDir?: string;
   cliOutput?: string;
@@ -33,6 +37,12 @@ export function isText(v: unknown): v is Text {
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
 const textOf = (v: unknown): Text | undefined => (isText(v) ? v : undefined);
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((p): p is string => typeof p === 'string') : []);
+/** 日時として読めるときだけ(読めない値で「NaN に戻ります」と書かない) */
+const isoOf = (v: unknown): string | undefined => {
+  const s = str(v);
+  return s && !Number.isNaN(Date.parse(s)) ? s : undefined;
+};
 
 /**
  * エラーの本文を読む。行ごとの文(lines)を使い、無いときだけ全文(message)を 1 行にする
@@ -47,7 +57,9 @@ export function readProblem(body: unknown): { code: string; problem: Problem } {
   const problem: Problem = {
     lines: lines.length ? lines : message ? [message] : [],
     state: textOf(data.state),
-    left: Array.isArray(data.left) ? data.left.filter((p): p is string => typeof p === 'string') : [],
+    left: strings(data.left),
+    paths: strings(data.paths),
+    retryAt: isoOf(data.retryAt),
     backup: textOf(data.backup),
     backupDir: str(data.backupDir),
     cliOutput: str(data.cliOutput),
@@ -55,9 +67,12 @@ export function readProblem(body: unknown): { code: string; problem: Problem } {
   return { code: str(data.error) ?? 'internal', problem };
 }
 
-/** 作り直せば通る失敗(ファイルが変わった・期限切れ)。「確かめ直す」を出す */
+/**
+ * 作り直せば通る失敗(ファイルが変わった・期限切れ・計画の後にリモートが動いた)。「確かめ直す」を出す。
+ * サーバーの state(「計画を作り直してください」)はボタンと重なるので出さない
+ */
 export function isRetryable(code: string): boolean {
-  return code === 'stale' || code === 'digest_mismatch' || code === 'plan_not_found';
+  return code === 'stale' || code === 'digest_mismatch' || code === 'plan_not_found' || code === 'remote_moved';
 }
 
 /**
@@ -72,32 +87,59 @@ const KNOWN: Record<string, Key> = {
   network: 'cf.err.network',
 };
 
+/**
+ * 更新(P5)の失敗で、サーバーの行が無いときの見出し(acm のエラーは必ず lines を持つ。形の崩れた本文への備え)。
+ * サーバーの行があれば、そちらを出す。git_* はまとめて 1 つの文にする
+ */
+const FALLBACK: Record<string, Key> = {
+  rate_limited: 'cf.err.rateLimited',
+  fetch_failed: 'cf.err.fetch',
+  too_large: 'cf.err.tooLarge',
+  upstream_changed: 'cf.err.upstream',
+  remote_moved: 'cf.err.remoteMoved',
+  cli_refused_command: 'cf.err.cliRefused',
+  not_updatable: 'cf.err.notUpdatable',
+  not_restorable: 'cf.err.notRestorable',
+};
+
+const fallbackOf = (code: string): Key | undefined =>
+  Object.hasOwn(FALLBACK, code) ? FALLBACK[code] : code.startsWith('git_') ? 'cf.err.git' : undefined;
+
 /** 失敗の枠に出すもの。backupDir があるときだけ「バックアップを開く」を出す */
 export interface ErrorView {
   head: string;
   detail: string[];
+  /** 問い合わせを再開できる時刻の文(rate_limited で retryAt があるとき) */
+  retry: string;
   state: string;
   left: string[];
+  /** 該当するファイルと、その見出し(left とは別の欄) */
+  paths: string[];
+  pathsHead: string;
   backup: string;
   out: string;
   backupDir?: string;
 }
 
 /**
- * 失敗の描き方。サーバーが分けて返した順(何が起きたか → acm がどうしたか → 戻していないパス →
- * 写しの場所 → CLI の出力)に、1 文ずつ別の行と枠で出す(句点では分けない)。先頭の行だけを太字にする。
- * 文を選ぶ順は、知っているコードの言い換え → サーバーの lines → 「理由は分かりませんでした」。
- * t は画面の辞書、tx はサーバーの文を画面の言語で選ぶ関数(i18n.svelte.ts と text.ts のもの)
+ * 失敗の描き方。サーバーが分けて返した順(何が起きたか → 再開できる時刻 → acm がどうしたか →
+ * 該当するファイル → 戻していないパス → 写しの場所 → CLI の出力)に、1 文ずつ別の行と枠で出す
+ * (句点では分けない)。先頭の行だけを太字にする。
+ * 文を選ぶ順は、知っているコードの言い換え → サーバーの lines → コードごとの画面の文 → 「理由は分かりませんでした」。
+ * t は画面の辞書、tx はサーバーの文を画面の言語で選ぶ関数(i18n.svelte.ts と text.ts のもの)、
+ * time は ISO 8601 の時刻を画面の言語の時刻にする関数(i18n.svelte.ts の fmtTime)
  */
 export function errorView(
   code: string,
   p: Problem,
-  t: (key: Key) => string,
+  t: (key: Key, params?: Record<string, string | number>) => string,
   tx: (v: Text | null | undefined) => string,
+  time: (iso: string) => string = (iso) => iso,
 ): ErrorView {
   const lines = p.lines.map(tx).filter(Boolean);
   // プロトタイプの名前(toString など)はコードではない
   const known = Object.hasOwn(KNOWN, code) ? KNOWN[code] : undefined;
+  const fallback = fallbackOf(code);
   let head: string;
   let detail: string[];
   let state = '';
@@ -113,9 +155,23 @@ export function errorView(
     head = t(known);
     detail = [];
   } else {
-    head = lines[0] ?? t('cf.err.unknown');
+    head = lines[0] ?? (fallback ? t(fallback) : t('cf.err.unknown'));
     detail = lines.slice(1);
-    state = tx(p.state);
+    // 作り直せば通る失敗は、state の代わりに「確かめ直す」のボタンが言う
+    if (!isRetryable(code)) state = tx(p.state);
   }
-  return { head, detail, state, left: p.left, backup: tx(p.backup), out: p.cliOutput ?? '', backupDir: p.backupDir };
+  const retry = code === 'rate_limited' && p.retryAt ? t('cf.err.retryAt', { time: time(p.retryAt) }) : '';
+  const pathsHead = p.paths.length ? t(code === 'git_dirty' ? 'cf.err.dirtyPaths' : 'cf.err.paths') : '';
+  return {
+    head,
+    detail,
+    retry,
+    state,
+    left: p.left,
+    paths: p.paths,
+    pathsHead,
+    backup: tx(p.backup),
+    out: p.cliOutput ?? '',
+    backupDir: p.backupDir,
+  };
 }

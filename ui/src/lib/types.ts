@@ -78,6 +78,15 @@ export interface UpdateCheckResponse {
   cancelled?: boolean;
 }
 
+/**
+ * POST /api/updates/cancel の応答(走っている確認に、残りの読み取りをやめさせる)。
+ * running: 止める確認があった。止めた確認の応答は cancelled: true で返る
+ */
+export interface UpdateCancelResponse {
+  ok: boolean;
+  running?: boolean;
+}
+
 /** POST /api/update-plans の要求 */
 export interface UpdatePlanRequest {
   assetId: string;
@@ -96,6 +105,8 @@ export interface UpdatePlanView {
   undo: 'full' | 'git' | 'none';
   /** skill のフォルダーの変わるもの(ロックファイル由来の skill) */
   folder?: {
+    /** 正本のフォルダー(~ 形式)。paths・kept などはここからの相対パス。無ければ見出しだけを出す */
+    root?: string;
     added: number;
     modified: number;
     removed: number;

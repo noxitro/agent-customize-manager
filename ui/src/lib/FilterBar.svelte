@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { t } from './i18n.svelte';
-  import { HARNESS_LETTER, HARNESS_ORDER, HARNESS_NAME, type Harness, type HarnessId } from './types';
+  import { fmtDateLong, fmtDateTime, t } from './i18n.svelte';
+  import { HARNESS_LETTER, HARNESS_ORDER, HARNESS_NAME, type Harness, type HarnessId, type UpdatesSummary } from './types';
   import type { ScopeFilter, SortKey, StateFilter } from './filters';
 
   let {
@@ -14,6 +14,9 @@
     shown,
     kindTotal,
     narrow,
+    showUpdates = false,
+    updates,
+    rate = '',
   }: {
     scope: ScopeFilter;
     harnessSel: HarnessId[];
@@ -24,7 +27,24 @@
     shown: number;
     kindTotal: number;
     narrow: boolean;
+    /** 件数の要約に、更新の確認の鮮度を添える(この種類に確かめられるものがあるときだけ) */
+    showUpdates?: boolean;
+    /** 保存した更新の確認の全体(無ければ「更新は未確認」) */
+    updates?: UpdatesSummary;
+    /** GitHub の残りの回数の文(残りが少ないか尽きたときだけ。失敗の通知に出すときは空) */
+    rate?: string;
   } = $props();
+
+  /**
+   * 更新の確認の鮮度。未確認と前回の確認分は、線を引かない薄墨の文字にする(点線は「状態不明」の意味のため)。
+   * 黄色にもしない(黄色は「更新あり」の札と件数だけ)
+   */
+  const freshness = $derived.by(() => {
+    const at = updates?.checkedAt;
+    if (!at) return t('filter.neverChecked');
+    const date = fmtDateTime(at);
+    return updates?.stale ? t('filter.previousCheck', { date }) : t('filter.checkedAt', { date });
+  });
 
   let open = $state(false);
 
@@ -109,9 +129,17 @@
     </label>
   </div>
 
-  <p class="sum num" aria-live="polite">
-    {shown === kindTotal ? t('list.count', { shown }) : t('list.countOf', { total: kindTotal, shown })}
-  </p>
+  <div class="right">
+    {#if showUpdates}
+      <!-- 件数の読み上げ(aria-live)とは分ける: 確認の結果は App の role=status が知らせる -->
+      <p class="fresh num" title={fmtDateLong(updates?.checkedAt)}>
+        <span>{freshness}</span>{#if rate}<span class="rate">{rate}</span>{/if}
+      </p>
+    {/if}
+    <p class="sum num" aria-live="polite">
+      {shown === kindTotal ? t('list.count', { shown }) : t('list.countOf', { total: kindTotal, shown })}
+    </p>
+  </div>
 </div>
 
 <style>
@@ -237,11 +265,27 @@
     right: 6px;
     pointer-events: none;
   }
-  .sum {
+  .right {
     margin-left: auto;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: baseline;
+    gap: 2px 14px;
+  }
+  .sum,
+  .fresh {
     color: var(--ink-2);
     font-size: var(--fs-1);
     white-space: nowrap;
+  }
+  .fresh {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 10px;
+  }
+  .rate {
+    color: var(--ink);
   }
   .toggle {
     display: inline-flex;

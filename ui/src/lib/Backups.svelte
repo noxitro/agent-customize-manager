@@ -35,6 +35,7 @@
 
   const statusKey = (s: string): Key =>
     s === 'applied' ? 'bk.st.applied' : s === 'rolledBack' ? 'bk.st.rolledBack' : s === 'failed' ? 'bk.st.failed' : 'bk.st.pending';
+  const kindKey = (k: Backup['kind']): Key => (k === 'restore' ? 'bk.kind.restore' : k === 'update' ? 'bk.kind.update' : 'bk.kind.toggle');
 
   onMount(async () => {
     await tick();
@@ -63,7 +64,7 @@
           <li>
             <div class="head">
               <span class="when num">{fmtDateTime(b.createdAt)}</span>
-              <span class="kind">{t(b.kind === 'restore' ? 'bk.kind.restore' : 'bk.kind.toggle')}</span>
+              <span class="kind">{t(kindKey(b.kind))}</span>
               <span class="status" class:dashed={b.status !== 'applied'}>{t(statusKey(b.status))}</span>
             </div>
             <p class="title">{tx(b.title)}</p>
@@ -71,7 +72,13 @@
               {#each b.files as f, i (i)}<li class="path" translate="no">{f}</li>{/each}
             </ul>
             <p class="where"><span>{t('bk.where')}</span> <span class="path" translate="no">{b.dir}</span></p>
-            {#if b.status === 'applied'}
+            {#if b.status === 'applied' && b.restorable === false}
+              <!-- acm では戻せない記録(公式の CLI による更新など): 押せなくし、理由を添える -->
+              <button type="button" class="plain" disabled aria-describedby="bk-why-{b.id}">
+                <Icon name="history" size={14} />{t('bk.restore')}
+              </button>
+              <p class="why" id="bk-why-{b.id}">{tx(b.reason) || t('cf.err.notRestorable')}</p>
+            {:else if b.status === 'applied'}
               <button type="button" class="plain" onclick={() => onrestore(b)}>
                 <Icon name="history" size={14} />{t('bk.restore')}
               </button>
@@ -186,9 +193,21 @@
     padding: 5px 14px;
     font-weight: 700;
   }
-  .plain:hover {
+  .plain:hover:not(:disabled) {
     background: var(--ink);
     color: var(--label);
+  }
+  .plain:disabled {
+    cursor: not-allowed;
+    border-style: dashed;
+    border-color: var(--ink-3);
+    color: var(--ink-3);
+  }
+  .why {
+    margin-top: 4px;
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+    max-width: 65ch;
   }
   .actions {
     padding-top: 6px;

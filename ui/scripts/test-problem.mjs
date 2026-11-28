@@ -4,15 +4,20 @@
 //   取った本文(バックアップの id だけ固定の値にした)
 // - verify_failed・rollback_failed: 書いた後のフックでしか起きないので、crates/core/src/write/engine.rs の
 //   WriteError::problem と crates/app/src/server.rs の problem_response の通りに書いた本文
+// - rate_limited・git_dirty・remote_moved(更新。P5): 仕様の線の上の形(retryAt と paths は Problem に足す欄)の
+//   とおりに書いた本文
 // - 形の崩れた本文(オブジェクトでない・欄の型が違う・プロトタイプの名前のコード)
 // node が .ts の型を取り除いて読むので、ビルドせずにそのまま動く(npm run check から呼ぶ)。
 import assert from 'node:assert/strict';
 import { errorView, isRetryable, readProblem } from '../src/lib/problem.ts';
 
 const DIR = '~/.acm/backups/20261128-023019-e7033e';
+const RETRY = '2026-11-29T05:40:00Z';
 const tx = (lang) => (v) => (v == null ? '' : v[lang] || v.ja || '');
-/** 画面の辞書の代わり(キーをそのまま返す) */
-const t = (key) => `<${key}>`;
+/** 画面の辞書の代わり(キーをそのまま返す。値があれば添える) */
+const t = (key, params) => (params ? `<${key}|${JSON.stringify(params)}>` : `<${key}>`);
+/** 時刻の書き方の代わり(画面の地の時刻にする関数を渡せることを見る) */
+const time = (iso) => `[${iso}]`;
 
 const BODIES = {
   cli_failed: {
@@ -78,13 +83,58 @@ const BODIES = {
     backup: { ja: `書き換える前のファイルは ${DIR} にあります。`, en: `The files from before the change are in ${DIR}.` },
     backupDir: DIR,
   },
+  rate_limited: {
+    error: 'rate_limited',
+    message: {
+      ja: 'GitHub の回数の上限に達したため、しばらく GitHub には問い合わせません。',
+      en: 'GitHub’s rate limit is used up, so acm does not ask GitHub for a while.',
+    },
+    lines: [
+      {
+        ja: 'GitHub の回数の上限に達したため、しばらく GitHub には問い合わせません。',
+        en: 'GitHub’s rate limit is used up, so acm does not ask GitHub for a while.',
+      },
+    ],
+    retryAt: RETRY,
+  },
+  git_dirty: {
+    error: 'git_dirty',
+    message: {
+      ja: '追跡しているファイルに未コミットの変更があるため、更新しません。',
+      en: 'acm does not update it because tracked files have uncommitted changes.',
+    },
+    lines: [
+      {
+        ja: '追跡しているファイルに未コミットの変更があるため、更新しません。',
+        en: 'acm does not update it because tracked files have uncommitted changes.',
+      },
+    ],
+    paths: ['README.md', 'skills/x/SKILL.md'],
+  },
+  remote_moved: {
+    error: 'remote_moved',
+    message: { ja: '確かめた後に、リモートが動きました。計画を作り直してください。', en: 'The remote moved after the check. Check again.' },
+    lines: [{ ja: '確かめた後に、リモートが動きました。', en: 'The remote moved after the check.' }],
+    state: { ja: '計画を作り直してください。', en: 'Check again.' },
+  },
 };
 
 const view = (body, lang = 'en') => {
   const { code, problem } = readProblem(body);
-  return errorView(code, problem, t, tx(lang));
+  return errorView(code, problem, t, tx(lang), time);
 };
-const empty = { lines: [], state: undefined, left: [], backup: undefined, backupDir: undefined, cliOutput: undefined };
+const empty = {
+  lines: [],
+  state: undefined,
+  left: [],
+  paths: [],
+  retryAt: undefined,
+  backup: undefined,
+  backupDir: undefined,
+  cliOutput: undefined,
+};
+/** errorView の欄のうち、更新(P5)で足した欄の既定 */
+const noUpd = { retry: '', paths: [], pathsHead: '' };
 
 const cases = [
   // ---- readProblem: サーバーの本文の各欄 ----
@@ -92,8 +142,18 @@ const cases = [
     const b = BODIES.cli_failed;
     assert.deepEqual(readProblem(b), {
       code: 'cli_failed',
-      problem: { lines: b.lines, state: b.state, left: [], backup: b.backup, backupDir: DIR, cliOutput: b.cliOutput },
+      problem: { lines: b.lines, state: b.state, left: [], paths: [], retryAt: undefined, backup: b.backup, backupDir: DIR, cliOutput: b.cliOutput },
     });
+  }],
+  ['rate_limited: 再開の時刻を読む(日時として読めないものは捨てる)', () => {
+    assert.equal(readProblem(BODIES.rate_limited).problem.retryAt, RETRY);
+    for (const retryAt of ['', 'soon', 3, null, {}]) assert.equal(readProblem({ ...BODIES.rate_limited, retryAt }).problem.retryAt, undefined);
+  }],
+  ['git_dirty: 該当するファイルを、戻していないパスとは別の欄で読む', () => {
+    const { problem } = readProblem(BODIES.git_dirty);
+    assert.deepEqual(problem.paths, ['README.md', 'skills/x/SKILL.md']);
+    assert.deepEqual(problem.left, []);
+    assert.deepEqual(readProblem({ ...BODIES.git_dirty, paths: ['a', 1, null] }).problem.paths, ['a']);
   }],
   ['rollback_failed: 戻していないパスと 2 行', () => {
     const { code, problem } = readProblem(BODIES.rollback_failed);
@@ -134,6 +194,7 @@ const cases = [
   ['cli_failed: サーバーの行・state・写しの文・CLI の出力・「バックアップを開く」', () => {
     const b = BODIES.cli_failed;
     assert.deepEqual(view(b), {
+      ...noUpd,
       head: b.lines[0].en,
       detail: [],
       state: 'acm has not undone anything.',
@@ -152,6 +213,7 @@ const cases = [
   ['rollback_failed: 先頭の行が見出し、残りの行・state・戻していないパス・写し', () => {
     const b = BODIES.rollback_failed;
     assert.deepEqual(view(b), {
+      ...noUpd,
       head: 'The write failed.',
       detail: [b.lines[1].en],
       state: b.state.en,
@@ -189,14 +251,56 @@ const cases = [
     }
   }],
   ['形の崩れた本文: 「理由は分かりませんでした」だけ', () => {
-    for (const b of [null, 'text', {}, { error: 'toString' }, { error: 'constructor' }]) {
-      assert.deepEqual(view(b), { head: '<cf.err.unknown>', detail: [], state: '', left: [], backup: '', out: '', backupDir: undefined });
+    for (const b of [null, 'text', {}, { error: 'toString' }, { error: 'constructor' }, { error: '__proto__' }]) {
+      assert.deepEqual(view(b), { ...noUpd, head: '<cf.err.unknown>', detail: [], state: '', left: [], backup: '', out: '', backupDir: undefined });
+    }
+  }],
+  // ---- errorView: 更新(P5)のコード ----
+  ['rate_limited: サーバーの行が見出しで、再開の時刻を画面の地の時刻で書いた行を足す', () => {
+    const v = view(BODIES.rate_limited);
+    assert.equal(v.head, BODIES.rate_limited.lines[0].en);
+    assert.equal(v.retry, `<cf.err.retryAt|${JSON.stringify({ time: `[${RETRY}]` })}>`);
+    // 時刻が無ければ行を足さない。上限でないコードの retryAt は使わない
+    assert.equal(view({ ...BODIES.rate_limited, retryAt: undefined }).retry, '');
+    assert.equal(view({ error: 'fetch_failed', retryAt: RETRY }).retry, '');
+  }],
+  ['git_dirty: 該当するファイルは「未コミットの変更があるファイル」の見出しで、ほかのコードは「該当するファイル」', () => {
+    const v = view(BODIES.git_dirty);
+    assert.equal(v.head, BODIES.git_dirty.lines[0].en);
+    assert.deepEqual(v.paths, BODIES.git_dirty.paths);
+    assert.equal(v.pathsHead, '<cf.err.dirtyPaths>');
+    assert.deepEqual(v.left, []);
+    assert.equal(view({ error: 'not_updatable', paths: ['~/.agents/skills/x/.env.local'] }).pathsHead, '<cf.err.paths>');
+  }],
+  ['remote_moved: 作り直せば通るので、サーバーの state(作り直してください)は出さない', () => {
+    const v = view(BODIES.remote_moved);
+    assert.equal(v.head, 'The remote moved after the check.');
+    assert.equal(v.state, '');
+    assert.equal(isRetryable('remote_moved'), true);
+  }],
+  ['行の無い更新の失敗は、コードごとの画面の文(git_* はまとめて 1 つ)', () => {
+    for (const [code, key] of [
+      ['rate_limited', 'cf.err.rateLimited'],
+      ['fetch_failed', 'cf.err.fetch'],
+      ['too_large', 'cf.err.tooLarge'],
+      ['upstream_changed', 'cf.err.upstream'],
+      ['remote_moved', 'cf.err.remoteMoved'],
+      ['cli_refused_command', 'cf.err.cliRefused'],
+      ['not_updatable', 'cf.err.notUpdatable'],
+      ['not_restorable', 'cf.err.notRestorable'],
+      ['git_dirty', 'cf.err.git'],
+      ['git_lfs', 'cf.err.git'],
+      ['git_gitlink', 'cf.err.git'],
+      ['git_diverged', 'cf.err.git'],
+    ]) {
+      assert.equal(view({ error: code }).head, `<${key}>`, code);
     }
   }],
   // ---- isRetryable: 「確かめ直す」を出すか ----
-  ['作り直せば通るのは stale・digest_mismatch・plan_not_found だけ', () => {
-    for (const k of ['stale', 'digest_mismatch', 'plan_not_found']) assert.equal(isRetryable(k), true, k);
-    for (const k of ['cli_failed', 'verify_failed', 'rollback_failed', 'network', 'internal', 'toString']) assert.equal(isRetryable(k), false, k);
+  ['作り直せば通るのは stale・digest_mismatch・plan_not_found・remote_moved だけ', () => {
+    for (const k of ['stale', 'digest_mismatch', 'plan_not_found', 'remote_moved']) assert.equal(isRetryable(k), true, k);
+    for (const k of ['cli_failed', 'verify_failed', 'rollback_failed', 'network', 'internal', 'toString', 'rate_limited', 'upstream_changed', 'git_dirty'])
+      assert.equal(isRetryable(k), false, k);
   }],
 ];
 

@@ -3,10 +3,11 @@
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import { AuthError, WriteError, applyPlan } from './api';
-  import { t } from './i18n.svelte';
+  import { fmtTime, t, type Key } from './i18n.svelte';
+  import { updateLabel } from './labels';
   import { errorView, isRetryable, type Problem } from './problem';
   import { tx } from './text';
-  import { HARNESS_NAME, type ApplyResult, type Plan } from './types';
+  import { HARNESS_NAME, type ApplyResult, type Plan, type UpdateMethod } from './types';
 
   let {
     heading,
@@ -23,8 +24,11 @@
     heading: string;
     /** 見出しの下に添える文(どのバックアップへ戻すのか、など) */
     sub?: string;
-    /** どの操作の確認か(主ボタンの名前に使う)。toggle: スイッチ / restore: バックアップから戻す / undo: 適用の直後の「元に戻す」 */
-    action: 'toggle' | 'restore' | 'undo';
+    /**
+     * どの操作の確認か(主ボタンの名前に使う)。toggle: スイッチ / restore: バックアップから戻す /
+     * undo: 適用の直後の「元に戻す」/ update: 資産の更新(P5)
+     */
+    action: 'toggle' | 'restore' | 'undo' | 'update';
     /** 計画を作る(差分を出すだけで、まだ書かない) */
     make: () => Promise<Plan>;
     onclose: () => void;
@@ -50,7 +54,7 @@
 
   function toErr(e: unknown) {
     if (e instanceof WriteError) return { code: e.code, problem: e.problem };
-    return { code: 'internal', problem: { lines: [], left: [] } };
+    return { code: 'internal', problem: { lines: [], left: [], paths: [] } };
   }
 
   async function load() {
@@ -107,7 +111,32 @@
    * 失敗の描き方(problem.ts の errorView。どのコードを画面の文で言い換えるか、サーバーの state を
    * 出すか、「バックアップを開く」を出すか)。t と tx は画面の言語を読むので、言語を替えると描き直る
    */
-  const errView = $derived(err ? errorView(err.code, err.problem, t, tx) : null);
+  const errView = $derived(err ? errorView(err.code, err.problem, t, tx, fmtTime) : null);
+
+  /** 更新の計画の中身(kind が update のとき。更新を戻す計画でもサーバーが付けることがある) */
+  const u = $derived(plan?.update);
+  /** 見出しはサーバーの題名(計画を読むまでは、開いた側が渡した同じ形の題名) */
+  const title = $derived(u && plan ? tx(plan.title) || heading : heading);
+  /** skill のフォルダーのファイルの一覧を開いている(中でスクロールする箱は作らず、その場で伸ばす) */
+  let listOpen = $state(false);
+  const METHOD: Record<UpdateMethod, Key> = {
+    skillLock: 'detail.upd.m.skillLock',
+    git: 'detail.upd.m.git',
+    claudePlugin: 'detail.upd.m.claudePlugin',
+    copilotPlugin: 'detail.upd.m.copilotPlugin',
+    viaPlugin: 'detail.viaPlugin',
+  };
+  /** git と公式の CLI は、acm の許可リストの外へ接続する */
+  const outside = $derived(u != null && u.method !== 'skillLock');
+  /** 戻せる範囲(方法ごとに 1 か所で言う) */
+  const undoNote = $derived(
+    u?.undo === 'git' ? t('cf.upd.undoGit') : u?.undo === 'none' ? t('cf.upd.undoNone') : t('cf.upd.undoFull'),
+  );
+  /** 更新して何かが変わった(すでに最新だった・CLI が飛ばしたときは「元に戻す」を出さない) */
+  const changed = $derived(result?.outcome == null || result.outcome.kind === 'updated');
+  const running = $derived(
+    plan?.commands?.length ? (plan.commands.every((c) => c.program === 'git') ? t('cf.runningGit') : t('cf.runningCli')) : t('cf.applying'),
+  );
 
   const stateText = (v: boolean | null | undefined, after: boolean) =>
     v === true ? t('cf.state.on') : v === false ? t('cf.state.off') : after ? t('cf.state.unknown') : t('cf.state.was');
@@ -120,6 +149,8 @@
   const applyLabel = $derived.by(() => {
     if (action === 'undo') return t('cf.undo');
     if (action === 'restore' || plan?.kind === 'restore') return t('cf.doRestore');
+    // 更新は方法の結論(更新する・git で更新する・CLI で更新する)
+    if (action === 'update' || plan?.kind === 'update') return t(updateLabel(u?.method, 'cf'));
     const on = plan?.enabled === true;
     if (plan?.commands?.length) return t(on ? 'cf.doCliOn' : 'cf.doCliOff');
     return t(on ? 'cf.doOn' : 'cf.doOff');
@@ -149,20 +180,35 @@
   </ul>
 {/snippet}
 
+<!-- 版の前 → 後(等幅。新しい版は太字で、黄色にしない) -->
+{#snippet versionLine(from: string, to: string)}
+  <span class="ver" translate="no">{from}</span><span class="arrow"
+    ><span class="vh">→</span><svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true"
+      ><path d="M1 5h11M8.5 1.5 12 5 8.5 8.5" fill="none" stroke="currentColor" stroke-width="1.5" /></svg
+    ></span
+  ><b class="ver" translate="no">{to}</b>
+{/snippet}
+
 <Modal labelledby="cf-title" onescape={escape}>
   <header>
     <h2 id="cf-title" bind:this={headingEl} tabindex="-1">
-      {phase === 'done' ? t('cf.doneTitle') : phase === 'failed' ? t('cf.failedTitle') : phase === 'planError' ? t('cf.planFailedTitle') : heading}
+      {phase === 'done'
+        ? t('cf.doneTitle')
+        : phase === 'failed'
+          ? t('cf.failedTitle')
+          : phase === 'planError'
+            ? t(action === 'update' ? 'cf.planFailedUpdate' : 'cf.planFailedTitle')
+            : title}
     </h2>
-    {#if phase === 'done' || phase === 'failed' || phase === 'planError'}<p class="sub">{heading}</p>{/if}
+    {#if phase === 'done' || phase === 'failed' || phase === 'planError'}<p class="sub">{title}</p>{/if}
     {#if sub && phase !== 'done'}<p class="sub">{sub}</p>{/if}
   </header>
 
   <div class="status" role="status" aria-live="polite">
     {#if phase === 'loading'}
-      <p class="msg">{t('cf.loading')}</p>
+      <p class="msg">{action === 'update' ? t('cf.loadingUpdate') : t('cf.loading')}</p>
     {:else if phase === 'applying'}
-      <p class="msg">{plan?.commands?.length ? t('cf.runningCli') : t('cf.applying')}</p>
+      <p class="msg">{running}</p>
     {:else if phase === 'done' && result}
       <p class="msg ok">{t('cf.doneBackup', { dir: result.backupDir })}</p>
     {/if}
@@ -173,7 +219,13 @@
       <div>
         <p>{errView.head}</p>
         {#each errView.detail as line, i (i)}<p class="detail">{line}</p>{/each}
+        {#if errView.retry}<p class="detail">{errView.retry}</p>{/if}
         {#if errView.state}<p class="detail">{errView.state}</p>{/if}
+        {#if errView.paths.length}
+          <!-- 該当するファイル(git の未コミットの変更など)。元に戻していないパスとは別の見出しで出す -->
+          <p class="detail">{errView.pathsHead}</p>
+          <ul class="left" translate="no">{#each errView.paths as p, i (i)}<li>{p}</li>{/each}</ul>
+        {/if}
         {#if errView.left.length}
           <p class="detail">{t('cf.err.left')}</p>
           <ul class="left" translate="no">{#each errView.left as p, i (i)}<li>{p}</li>{/each}</ul>
@@ -187,16 +239,65 @@
     </div>
   {/if}
 
-  {#if plan && phase === 'done' && plan.effects.length}
+  {#if plan && phase === 'done' && (plan.effects.length || u || result?.notes?.length)}
     <!-- 適用した後: 何が変わったかだけを残す -->
     <dl class="kv">
-      <dt>{t('cf.changed')}</dt>
-      <dd>{@render effectList(plan.effects)}</dd>
+      {#if plan.effects.length || u}
+        <dt>{t('cf.changed')}</dt>
+        <dd>
+          {#if u}
+            {#if result?.outcome?.kind === 'upToDate'}
+              <!-- すでに最新だったのは失敗ではない(錆色にしない) -->
+              <p>{t('cf.doneUpToDate')}</p>
+            {:else if result?.outcome?.kind === 'skipped'}
+              <p>{t('cf.doneSkipped')}</p>
+            {:else}
+              <p class="vline">{@render versionLine(result?.outcome?.from ?? u.from, result?.outcome?.to ?? u.to)}</p>
+              {#if u.restart}<p class="note">{t('cf.doneRestart')}</p>{/if}
+            {/if}
+          {/if}
+          {#if plan.effects.length}{@render effectList(plan.effects)}{/if}
+        </dd>
+      {/if}
+      {#if result?.notes?.length}
+        <dt>{t('cf.notes')}</dt>
+        <dd><ul class="notes">{#each result.notes as n, i (i)}<li>{tx(n)}</li>{/each}</ul></dd>
+      {/if}
     </dl>
   {/if}
 
   {#if plan && phase !== 'done'}
     <dl class="kv">
+      {#if u}
+        <!-- 更新: 更新元・版の前後・影響するハーネス(切り替えの「有効 → 無効」の代わり) -->
+        <dt>{t('cf.upd.source')}</dt>
+        <dd>
+          <span class="path strong" translate="no">{u.origin}</span>
+          <p class="note">{t(METHOD[u.method])}</p>
+        </dd>
+        <dt>{t('cf.upd.version')}</dt>
+        <dd>
+          <p class="vline">
+            {@render versionLine(u.from, u.to)}
+            {#if u.commits}<span class="note">{u.commits.count === 1 ? t('cf.upd.commitsOne') : t('cf.upd.commits', { n: u.commits.count })}</span>{/if}
+          </p>
+          {#if u.commits?.list.length}
+            <!-- コミットの題は外部の文なので訳さない -->
+            <ol class="commits" translate="no">
+              {#each u.commits.list as c, i (i)}<li><code>{c.sha}</code><span>{c.subject}</span></li>{/each}
+            </ol>
+            {#if u.commits.count > u.commits.list.length}<p class="note">{t('cf.upd.more', { n: u.commits.count - u.commits.list.length })}</p>{/if}
+          {/if}
+        </dd>
+        {#if u.readers.length}
+          <dt>{t('cf.effects')}</dt>
+          <dd>
+            <p class="hn">{u.readers.map((h) => HARNESS_NAME[h]).join(t('sep.list'))}</p>
+            {#if u.restart}<p class="note">{t('cf.doneRestart')}</p>{/if}
+          </dd>
+        {/if}
+      {/if}
+
       {#if plan.effects.length}
         <dt>{t('cf.effects')}</dt>
         <dd>{@render effectList(plan.effects)}</dd>
@@ -220,6 +321,7 @@
                 <code translate="no"><span class="prog">{c.program}</span> {c.args.join(' ')}</code>
                 <!-- 括弧・パス・ラベルを並べて描く(span の間に空白を入れない) -->
                 <p class="resolved">{t('cf.resolved')}<span class="path" translate="no">{c.resolved}</span>{#if c.runner}<span class="runner">{t('cf.runByPre')}<span class="rpath" translate="no">{c.runner}</span>{t('cf.runByPost')}</span>{/if}</p>
+                {#if c.cwd}<p class="resolved">{t('cf.cwd')}<span class="path" translate="no">{c.cwd}</span></p>{/if}
               </li>
             {/each}
           </ol>
@@ -228,8 +330,52 @@
         </dd>
       {/if}
 
-      <dt>{t('cf.files')}</dt>
+      <dt>{u ? t('cf.upd.changes') : t('cf.files')}</dt>
       <dd>
+        {#if u?.folder}
+          {@const f = u.folder}
+          <!-- skill のフォルダー: 追加・変更・削除の数と、開く一覧(中でスクロールする箱は作らない) -->
+          <div class="folder">
+            <p class="fhead">
+              <span class="fname">{t('cf.upd.folder')}</span>
+              {#if f.root}<span class="path" translate="no">{f.root}</span>{/if}
+            </p>
+            <p class="counts num">
+              <span>{t('cf.upd.added', { n: f.added })}</span><span>{t('cf.upd.modified', { n: f.modified })}</span><span
+                >{t('cf.upd.removed', { n: f.removed })}</span
+              >
+              {#if f.paths.length}
+                <button type="button" class="more" aria-expanded={listOpen} aria-controls="cf-folder" onclick={() => (listOpen = !listOpen)}
+                  >{t('cf.upd.list')}<Icon name="chevron" size={13} /></button
+                >
+              {/if}
+            </p>
+            {#if f.paths.length}
+              <ul id="cf-folder" class="fpaths" hidden={!listOpen}>
+                {#each f.paths as p, i (i)}<li><span class="path" translate="no">{p.path}</span><span class="act">{t(`cf.act.${p.action}`)}</span></li>{/each}
+                {#if f.more}<li class="note">{t('cf.upd.more', { n: f.more })}</li>{/if}
+              </ul>
+            {/if}
+            {#if f.overwrittenLocal.length}
+              <!-- 手元で変えたファイルを上書きする(錆色の注意。バックアップから戻せる) -->
+              <div class="warn">
+                <Icon name="alert" size={13} />
+                <div>
+                  <p>{t('cf.upd.overwritten')}</p>
+                  <ul class="plist" translate="no">{#each f.overwrittenLocal as p, i (i)}<li>{p}</li>{/each}</ul>
+                </div>
+              </div>
+            {/if}
+            {#if f.kept.length}
+              <p class="note">{t('cf.upd.kept')}</p>
+              <ul class="plist" translate="no">{#each f.kept as p, i (i)}<li>{p}</li>{/each}</ul>
+            {/if}
+            {#if f.executables.length}
+              <p class="note">{t('cf.upd.executables')}</p>
+              <ul class="plist" translate="no">{#each f.executables as p, i (i)}<li>{p}</li>{/each}</ul>
+            {/if}
+          </div>
+        {/if}
         <ol class="files">
           {#each plan.files as f, i (i)}
             <li class="file">
@@ -258,8 +404,33 @@
             </li>
           {/each}
         </ol>
+        {#if u?.otherFiles}
+          <p class="note">{u.otherFiles === 1 ? t('cf.upd.otherFilesOne') : t('cf.upd.otherFiles', { n: u.otherFiles })}</p>
+        {/if}
         {#if masked}<p class="note">{t('cf.masked')}</p>{/if}
       </dd>
+
+      {#if u?.network.length}
+        <!-- 通信: どこへ・何を・何回(git と CLI は acm の許可リストの外へ接続する) -->
+        <dt>{t('cf.upd.network')}</dt>
+        <dd>
+          <ul class="net">
+            {#each u.network as n, i (i)}
+              <li>
+                <span class="path strong" translate="no">{n.host}</span><span>{tx(n.what)}</span>{#if n.count != null}<span class="note num"
+                    >{n.count === 1 ? t('cf.upd.once') : t('cf.upd.times', { n: n.count })}</span
+                  >{/if}
+              </li>
+            {/each}
+          </ul>
+          {#if outside}<p class="note">{t('cf.upd.outside')}</p>{/if}
+        </dd>
+      {/if}
+
+      {#if u?.cautions.length}
+        <dt>{t('cf.upd.cautions')}</dt>
+        <dd><ul class="notes">{#each u.cautions as c, i (i)}<li>{tx(c)}</li>{/each}</ul></dd>
+      {/if}
 
       {#if plan.notes.length}
         <dt>{t('cf.notes')}</dt>
@@ -270,7 +441,8 @@
       <dd>
         <span class="path" translate="no">{plan.backupDir}</span>
         <!-- CLI の計画は自動では戻さず、戻すときも CLI を使わない。その限界をここ 1 か所で言う -->
-        <p class="note">{plan.commands?.length ? t('cf.backupNoteCli') : t('cf.backupNote')}</p>
+        <!-- 更新は、戻せる範囲(full / git / none)を方法ごとにここ 1 か所で言う -->
+        <p class="note">{u ? undoNote : plan.commands?.length ? t('cf.backupNoteCli') : t('cf.backupNote')}</p>
       </dd>
     </dl>
   {/if}
@@ -278,7 +450,7 @@
   <footer class="actions">
     {#if phase === 'ready' || phase === 'applying'}
       <button type="button" class="primary" bind:this={actionEl} onclick={apply} aria-disabled={phase === 'applying'} aria-busy={phase === 'applying'}>
-        {phase === 'applying' ? (plan?.commands?.length ? t('cf.runningCli') : t('cf.applying')) : applyLabel}
+        {phase === 'applying' ? running : applyLabel}
       </button>
       <button type="button" class="plain" onclick={cancel} aria-disabled={phase === 'applying'} disabled={phase === 'applying'}>{t('cf.cancel')}</button>
     {:else if retryable}
@@ -290,7 +462,8 @@
       {#if phase === 'failed' && onbackups && errView?.backupDir}
         <button type="button" class="plain" onclick={onbackups}><Icon name="history" size={14} />{t('cf.openBackups')}</button>
       {/if}
-      {#if phase === 'done' && result && onundo}
+      <!-- 「元に戻す」は戻せる更新(full・git)で、何かが変わったときだけ -->
+      {#if phase === 'done' && result && onundo && changed && u?.undo !== 'none'}
         {@const id = result.backupId}
         <button type="button" class="plain" onclick={() => onundo(id)}><Icon name="history" size={14} />{t('cf.undo')}</button>
       {/if}
@@ -556,6 +729,116 @@
   }
   td.added {
     background: var(--sel);
+  }
+  /* ---- 更新(P5) ---- */
+  .strong {
+    font-weight: 700;
+  }
+  .vline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 8px;
+  }
+  .ver {
+    font: var(--fs-1) / 1.6 var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+  b.ver {
+    font-weight: 800;
+  }
+  .vline .note {
+    margin-top: 0;
+  }
+  .commits {
+    list-style: none;
+    margin: 4px 0 0;
+    padding: 0;
+    font-size: var(--fs-1);
+  }
+  .commits li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+  .commits code {
+    font-family: var(--mono);
+    color: var(--ink-2);
+  }
+  .folder + .files:not(:empty) {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--hair);
+  }
+  .fname {
+    font-weight: 700;
+  }
+  .counts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 12px;
+    margin-top: 2px;
+  }
+  .more {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    border: 0;
+    background: none;
+    padding: 1px 2px;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .more:hover {
+    text-decoration-thickness: 2px;
+  }
+  .more[aria-expanded='true'] :global(svg) {
+    transform: rotate(180deg);
+  }
+  .fpaths {
+    list-style: none;
+    margin: 4px 0 0;
+    padding: 0;
+  }
+  .fpaths[hidden] {
+    display: none;
+  }
+  .fpaths li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 12px;
+    padding: 1px 0;
+    border-bottom: 1px solid var(--hair);
+  }
+  .fpaths li.note {
+    border-bottom: 0;
+  }
+  .plist {
+    margin: 2px 0 0;
+    padding-left: 1.4em;
+    font: var(--fs-1) / 1.6 var(--mono);
+    overflow-wrap: anywhere;
+  }
+  .warn .plist {
+    color: var(--ink);
+  }
+  .net {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .net li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 8px;
+  }
+  .net .note {
+    margin-top: 0;
   }
   .actions {
     display: flex;
