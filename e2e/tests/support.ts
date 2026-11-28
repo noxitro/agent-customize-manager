@@ -1,15 +1,19 @@
 // e2e の共通の部品: 偽 HOME を作り、その HOME で acm.exe を起動して止める。
 // 実 HOME には触れない(ACM_HOME を一時フォルダーにする)。
 // プラグインの切り替えは、既定では代役の CLI(crates/core/tests/cli_stub/stub.js)で行い、本物の CLI は起動しない
-// (acm.exe の PATH を代役と node のフォルダーだけにする)。本物の claude で確かめるときは
-// ACM_TEST_REAL_CLI=1 を付ける(偽 HOME に向けるが、ネットワークには出うる)。
+// (acm.exe の PATH を「代役のフォルダー; node のフォルダー; Git の cmd フォルダー」だけにする)。本物の claude で
+// 確かめるときは ACM_TEST_REAL_CLI=1 を付ける(偽 HOME に向けるが、ネットワークには出うる)。
+// 更新(P5)の e2e のために、GitHub の代役(GithubStandIn。acm には debug ビルドの ACM_TEST_GITHUB_BASE で
+// 向ける)と、隔離した環境で動かす git(GitSetup)も置く。
 import { expect, type Page } from '@playwright/test';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const exe = process.env.ACM_BIN ?? resolve(here, '../../target/debug/acm.exe');
@@ -143,17 +147,114 @@ function npmShim(entry: string): string {
   ].join('\r\n');
 }
 
+/** PATH と PATHEXT から、cmd.exe と同じ順(フォルダーの順、その中では PATHEXT の順)で name を探す */
+function findOnPath(name: string, path: string, pathext = process.env.PATHEXT ?? ''): string | null {
+  const exts = pathext
+    .split(';')
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => e.startsWith('.') && e.length > 1);
+  for (const d of path.split(';').filter(Boolean)) {
+    for (const e of exts.length ? exts : ['.com', '.exe', '.bat', '.cmd']) {
+      const p = join(d, name + e);
+      if (isFile(p)) return p;
+    }
+  }
+  return null;
+}
+
+function isFile(p: string): boolean {
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+let gitCmd: string | null | undefined;
+
+/**
+ * テストを動かす人の PATH で見つかる git の、Git for Windows の cmd フォルダー(git.exe のある所)。
+ * mingw64\bin や bin で見つかったときも、同じ Git の cmd フォルダーがあればそちらにする。無ければ null
+ * (git の e2e は飛ばす)。
+ */
+export function gitCmdDir(): string | null {
+  if (gitCmd !== undefined) return gitCmd;
+  const found = findOnPath('git', process.env.PATH ?? '');
+  gitCmd = null;
+  if (found && found.toLowerCase().endsWith('.exe')) {
+    let dir = dirname(found);
+    if (basename(dir).toLowerCase() !== 'cmd') {
+      const cmd = [join(dir, '..', 'cmd'), join(dir, '..', '..', 'cmd')].find((d) => isFile(join(d, 'git.exe')));
+      if (cmd) dir = resolve(cmd);
+    }
+    gitCmd = dir;
+  }
+  return gitCmd;
+}
+
+/**
+ * 代役が起動されるたびに、子の環境(PATH)と、その PATH で見つかる claude・copilot・git をすべて
+ * child-env.json に書く部品。代役(stub.js)の先頭で読み込む。acm が子に渡す環境そのものを確かめるため
+ */
+const PROBE = `'use strict';
+const fs = require('fs');
+const path = require('path');
+const exts = (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map((e) => e.toLowerCase());
+const found = {};
+for (const name of ['claude', 'copilot', 'git']) {
+  found[name] = [];
+  for (const d of (process.env.PATH || '').split(';').filter(Boolean)) {
+    for (const e of [...exts, '.ps1', '']) {
+      const p = path.join(d, name + e);
+      try {
+        if (fs.statSync(p).isFile()) found[name].push(p);
+      } catch {}
+    }
+  }
+}
+fs.writeFileSync(path.join(__dirname, 'child-env.json'), JSON.stringify({ path: process.env.PATH || '', found }));
+`;
+
 /**
  * 代役の claude と copilot(crates/core/tests/cli_stub/stub.js)を偽 HOME の中に置き、acm.exe の PATH を
- * 「代役のフォルダー; node のフォルダー」だけにする。本物の CLI は見つからない。
+ * 「代役のフォルダー; node のフォルダー; Git の cmd フォルダー」だけにする。本物の CLI は見つからない
+ * (update.spec.ts が、acm の子の環境で確かめる)。
  */
 function stubPath(home: string): string {
   const bin = join(home, 'stub-bin');
+  // 'use strict' の行の直後で probe.js を読み込む(代役の振る舞いはそのまま)
+  const stub = readFileSync(STUB_JS, 'utf8');
+  const strict = /^'use strict';\r?\n/m;
+  if (!strict.test(stub)) throw new Error("stub.js has no 'use strict' line");
+  const probed = stub.replace(strict, (m) => `${m}require('./probe.js');\n`);
+  write(join(bin, 'node_modules/stub/probe.js'), PROBE);
   for (const name of ['claude', 'copilot']) {
-    write(join(bin, 'node_modules/stub', `${name}.js`), readFileSync(STUB_JS, 'utf8'));
+    write(join(bin, 'node_modules/stub', `${name}.js`), probed);
     write(join(bin, `${name}.cmd`), npmShim(`node_modules\\stub\\${name}.js`));
   }
-  return [bin, dirname(process.execPath)].join(';');
+  const git = gitCmdDir();
+  return [bin, dirname(process.execPath), ...(git ? [git] : [])].join(';');
+}
+
+/** 偽 HOME の代役が起動された記録(1 行が 1 回の起動の引数) */
+export function cliCalls(home: string): string[][] {
+  const log = join(home, 'stub-bin/node_modules/stub/calls.log');
+  if (!existsSync(log)) return [];
+  return readFileSync(log, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as string[]);
+}
+
+/** 代役が最後に書いた、子の環境の記録(PROBE) */
+export function childEnv(home: string): { path: string; found: Record<'claude' | 'copilot' | 'git', string[]> } | null {
+  const p = join(home, 'stub-bin/node_modules/stub/child-env.json');
+  return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
+}
+
+/** 大文字小文字を区別せずに、環境変数を消す(Windows の環境変数の名前は大文字小文字を区別しない) */
+function unset(env: NodeJS.ProcessEnv, name: string) {
+  for (const k of Object.keys(env)) if (k.toUpperCase() === name.toUpperCase()) delete env[k];
 }
 
 export interface Acm {
@@ -161,16 +262,30 @@ export interface Acm {
   url: string;
 }
 
-/** acm.exe を偽 HOME で起動し、起動用の URL を受け取る */
-export async function startAcm(home: string): Promise<Acm> {
+export interface AcmOptions {
+  /** 更新の確認と計画で、GitHub の代わりに問い合わせる代役(http://127.0.0.1:<ポート>) */
+  github?: string;
+}
+
+/** acm.exe に渡す環境(偽 HOME・代役の PATH・GitHub の代役) */
+export function acmEnv(home: string, opts: AcmOptions = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ACM_HOME: home };
   // 起動の失敗の文などを、テストを動かす人の環境に左右されないようにする(画面の言語は prefs.json とブラウザで決まる)
-  delete env.ACM_LANG;
+  unset(env, 'ACM_LANG');
+  // GitHub の代役は、テストが選んだときだけ(テストを動かす人の環境から持ち込まない)
+  unset(env, 'ACM_TEST_GITHUB_BASE');
+  if (opts.github) env.ACM_TEST_GITHUB_BASE = opts.github;
   if (!REAL_CLI) {
     // 大文字小文字の違う Path が残らないように、PATH は 1 つにする
-    for (const k of Object.keys(env)) if (k.toUpperCase() === 'PATH') delete env[k];
+    unset(env, 'PATH');
     env.PATH = stubPath(home);
   }
+  return env;
+}
+
+/** acm.exe を偽 HOME で起動し、起動用の URL を受け取る */
+export async function startAcm(home: string, opts: AcmOptions = {}): Promise<Acm> {
+  const env = acmEnv(home, opts);
   const proc = spawn(exe, ['--no-browser', '--idle-timeout-secs', '600'], {
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -215,4 +330,390 @@ export function onPath(name: string): boolean {
   return (process.env.PATH ?? '')
     .split(';')
     .some((d) => d && ['.exe', '.cmd'].some((ext) => existsSync(join(d, name + ext))));
+}
+
+/** p が dir の下(dir 自身を含む)にあるか。区切りの単位で、大文字小文字を区別せずに比べる */
+export function isUnder(p: string, dir: string): boolean {
+  const rel = relative(resolve(dir).toLowerCase(), resolve(p).toLowerCase());
+  return rel === '' || (!rel.startsWith('..') && !rel.startsWith(sep) && !/^[a-z]:/i.test(rel));
+}
+
+// ---- 更新(P5): GitHub の代役 ----------------------------------------------------------------
+
+/** 代役の 1 つの答え */
+export interface Answer {
+  status: number;
+  headers?: Record<string, string>;
+  body?: Buffer | string;
+  /** 答える前に待つ時間(ミリ秒) */
+  delay?: number;
+  /** If-None-Match でこの値を送ってきたら 304 を返す */
+  etag?: string;
+}
+
+/**
+ * api.github.com と raw.githubusercontent.com の代わりに答える、127.0.0.1 の HTTP の代役。
+ * パス(クエリを含む)が完全に一致するものだけに答え、ほかは 404。問い合わせられたパスをすべて覚える。
+ * offline にすると、つながった直後に切る(acm からは接続の失敗に見える)。
+ * crates/app/tests/common/mod.rs の GithubStandIn と同じ形。
+ */
+export class GithubStandIn {
+  port = 0;
+  offline = false;
+  private routes = new Map<string, Answer>();
+  private asks: string[] = [];
+  private sockets = new Set<Socket>();
+  private constructor(private server: Server) {}
+
+  static async start(): Promise<GithubStandIn> {
+    const server = createServer();
+    const gh = new GithubStandIn(server);
+    server.on('connection', (s) => {
+      if (gh.offline) {
+        s.destroy();
+        return;
+      }
+      gh.sockets.add(s);
+      s.on('close', () => gh.sockets.delete(s));
+    });
+    server.on('request', (req, res) => {
+      const path = req.url ?? '/';
+      gh.asks.push(path);
+      const a = gh.routes.get(path) ?? { status: 404 };
+      const answer = () => {
+        const notModified = a.etag != null && req.headers['if-none-match'] === a.etag;
+        const headers: Record<string, string> = { ...a.headers, Connection: 'close' };
+        if (a.etag) headers.ETag = a.etag;
+        res.writeHead(notModified ? 304 : a.status, headers);
+        res.end(notModified ? undefined : a.body);
+      };
+      if (a.delay) setTimeout(answer, a.delay);
+      else answer();
+    });
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+    const addr = server.address();
+    gh.port = typeof addr === 'object' && addr ? addr.port : 0;
+    return gh;
+  }
+
+  get base(): string {
+    return `http://127.0.0.1:${this.port}`;
+  }
+
+  set(path: string, a: Answer) {
+    this.routes.set(path, a);
+  }
+
+  /** これまでに問い合わせられたパス */
+  seen(): string[] {
+    return [...this.asks];
+  }
+
+  /** part を含むパスへの問い合わせの数 */
+  asked(part: string): number {
+    return this.asks.filter((p) => p.includes(part)).length;
+  }
+
+  /**
+   * repo を slug(owner/repo)の既定の枝として、commit の時点で公開する: 一覧(ETag 付き)、
+   * フォルダーごとの sha での一覧、commit の時点の各ファイル
+   */
+  publish(slug: string, repo: Repo, commit: string) {
+    this.set(treePath(slug, 'HEAD'), { status: 200, body: repo.headJson(commit), etag: `"${commit}"` });
+    for (const [d, sha] of repo.trees()) if (d) this.set(treePath(slug, sha), { status: 200, body: repo.folderJson(d) });
+    for (const [p, body] of repo.files) this.set(`/${slug}/${commit}/${p}`, { status: 200, body });
+  }
+
+  async stop() {
+    for (const s of this.sockets) s.destroy();
+    await new Promise<void>((ok) => this.server.close(() => ok()));
+  }
+}
+
+/** GitHub の、slug の tree(ref か sha)のファイル一覧のパス */
+export function treePath(slug: string, tree: string): string {
+  return `/repos/${slug}/git/trees/${tree}?recursive=1`;
+}
+
+/** 回数の上限に達した答え(戻る時刻は今から minutes 分後) */
+export function rateLimited(minutes = 10): Answer {
+  const reset = Math.floor(Date.now() / 1000) + minutes * 60;
+  return { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset) } };
+}
+
+const sha1 = (...parts: (Buffer | string)[]) => createHash('sha1').update(Buffer.concat(parts.map((p) => Buffer.from(p)))).digest();
+
+/** git の blob の id */
+export function blobId(bytes: Buffer): Buffer {
+  return sha1(`blob ${bytes.length}\0`, bytes);
+}
+
+interface TreeEntry {
+  mode: '100644' | '40000';
+  name: string;
+  id: Buffer;
+}
+
+/** git の tree の id(フォルダーは名前の後ろに / があるものとして並べる) */
+function treeId(entries: TreeEntry[]): Buffer {
+  const key = (e: TreeEntry) => Buffer.from(e.mode === '40000' ? `${e.name}/` : e.name);
+  const sorted = [...entries].sort((a, b) => Buffer.compare(key(a), key(b)));
+  const body = Buffer.concat(sorted.map((e) => Buffer.concat([Buffer.from(`${e.mode} ${e.name}\0`), e.id])));
+  return sha1(`tree ${body.length}\0`, body);
+}
+
+/** メモリの中のリポジトリ(パス → 中身。mode は 100644)。with と without は写しを返す */
+export class Repo {
+  constructor(readonly files: ReadonlyMap<string, Buffer> = new Map()) {}
+
+  with(path: string, body: string | Buffer): Repo {
+    return new Repo(new Map(this.files).set(path, Buffer.from(body)));
+  }
+
+  without(path: string): Repo {
+    const m = new Map(this.files);
+    m.delete(path);
+    return new Repo(m);
+  }
+
+  /** すべてのフォルダー(一番上は '')と、その tree の sha */
+  trees(): Map<string, string> {
+    const parent = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+    const leaf = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+    const dirs = new Set<string>(['']);
+    for (const p of this.files.keys()) for (let i = p.indexOf('/'); i >= 0; i = p.indexOf('/', i + 1)) dirs.add(p.slice(0, i));
+    const depth = (d: string) => (d ? d.split('/').length : 0);
+    const ids = new Map<string, Buffer>();
+    for (const d of [...dirs].sort((a, b) => depth(b) - depth(a))) {
+      const entries: TreeEntry[] = [];
+      for (const [p, body] of this.files) if (parent(p) === d) entries.push({ mode: '100644', name: leaf(p), id: blobId(body) });
+      for (const [sub, id] of ids) if (sub && parent(sub) === d) entries.push({ mode: '40000', name: leaf(sub), id });
+      ids.set(d, treeId(entries));
+    }
+    return new Map([...ids].map(([d, id]) => [d, id.toString('hex')]));
+  }
+
+  /** GitHub が under の下として並べる項目(パスは under からの相対。'' はすべて) */
+  private items(under: string): object[] {
+    const cut = (p: string) => (under === '' ? p : p.startsWith(`${under}/`) ? p.slice(under.length + 1) : null);
+    const out: [string, object][] = [];
+    for (const [d, sha] of this.trees()) {
+      const rel = d ? cut(d) : null;
+      if (rel != null) out.push([rel, { path: rel, mode: '040000', type: 'tree', sha }]);
+    }
+    for (const [p, body] of this.files) {
+      const rel = cut(p);
+      if (rel != null) out.push([rel, { path: rel, mode: '100644', type: 'blob', sha: blobId(body).toString('hex'), size: body.length }]);
+    }
+    out.sort((a, b) => Buffer.compare(Buffer.from(a[0]), Buffer.from(b[0])));
+    return out.map(([, v]) => v);
+  }
+
+  folderSha(folder: string): string {
+    const sha = this.trees().get(folder);
+    if (!sha) throw new Error(`no folder ${folder}`);
+    return sha;
+  }
+
+  /** 既定の枝(commit の時点)の一覧 */
+  headJson(commit: string): string {
+    return JSON.stringify({ sha: commit, url: 'x', tree: this.items(''), truncated: false });
+  }
+
+  /** フォルダーの tree の sha で問い合わせたときの一覧 */
+  folderJson(folder: string): string {
+    return JSON.stringify({ sha: this.folderSha(folder), url: 'x', tree: this.items(folder), truncated: false });
+  }
+}
+
+/** skill name の、版 version の SKILL.md */
+export function skillMd(name: string, version: string): string {
+  return `---\nname: ${name}\ndescription: The ${name} skill\n---\n# ${version}\n`;
+}
+
+/** skills ツールが slug の既定の枝から入れた skill のロックの項目(フォルダーの tree の sha は hash) */
+export function lockEntry(slug: string, folder: string, hash: string): Record<string, unknown> {
+  return {
+    source: slug,
+    sourceType: 'github',
+    sourceUrl: `https://github.com/${slug}.git`,
+    skillPath: `${folder}/SKILL.md`,
+    commit: '1111111111111111111111111111111111111111',
+    skillFolderHash: hash,
+    installedAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+  };
+}
+
+/** 偽 HOME のロックファイル(~/.agents/.skill-lock.json) */
+export const lockFile = (home: string) => join(home, '.agents/.skill-lock.json');
+
+/** skills ツールと同じ書き方(2 字下げ、末尾の改行なし)でロックファイルを書く */
+export function writeLock(home: string, skills: Record<string, Record<string, unknown>>) {
+  write(lockFile(home), JSON.stringify({ version: 3, skills, dismissed: { findSkillsPrompt: true } }, null, 2));
+}
+
+/** repo の folder を ~/.agents/skills/<name> として置く(skills ツールが置いたものと同じ形) */
+export function installSkill(home: string, name: string, repo: Repo, folder: string) {
+  for (const [p, body] of repo.files) {
+    if (p.startsWith(`${folder}/`)) write(join(home, '.agents/skills', name, p.slice(folder.length + 1)), body.toString());
+  }
+}
+
+/** dir の下のすべてのファイル(/ 区切りの相対パス → 中身。フォルダーそのものは含めない) */
+export function treeOf(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else out[relative(dir, p).split(sep).join('/')] = readFileSync(p).toString('hex');
+    }
+  };
+  walk(dir);
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+// ---- 更新(P5): 隔離した環境の git --------------------------------------------------------
+
+/** acm の KEPT_VARS(crates/core/src/cli.rs)と同じ: Windows のプログラムが起動するのに要るものだけ */
+const KEPT_VARS = [
+  'SystemRoot',
+  'SystemDrive',
+  'windir',
+  'ComSpec',
+  'PATHEXT',
+  'TEMP',
+  'TMP',
+  'OS',
+  'NUMBER_OF_PROCESSORS',
+  'PROCESSOR_ARCHITECTURE',
+  'PROCESSOR_IDENTIFIER',
+  'ProgramData',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
+  'ProgramW6432',
+  'CommonProgramFiles',
+  'CommonProgramFiles(x86)',
+  'CommonProgramW6432',
+];
+
+/**
+ * テストの準備で動かす git(bare リポジトリの init・commit・push など)。環境は空にし、KEPT_VARS と、
+ * PATH(Git の cmd フォルダーだけ)、一時の HOME、GIT_CONFIG_NOSYSTEM=1、一時の GIT_CONFIG_GLOBAL だけを渡す。
+ * GIT_CEILING_DIRECTORIES で、偽 HOME と一時の HOME より上の .git を探さない。
+ * 本物の ~/.gitconfig と system の設定(認証ヘルパーなど)は読まない。
+ */
+export class GitSetup {
+  readonly home: string;
+  private constructor(
+    readonly exe: string,
+    private ceiling: string,
+  ) {
+    this.home = mkdtempSync(join(tmpdir(), 'acm-e2e-git-'));
+    write(
+      join(this.home, '.gitconfig'),
+      '[user]\n\tname = acm e2e\n\temail = acm-e2e\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n',
+    );
+  }
+
+  /** git が無ければ null。ceiling(偽 HOME)より上の .git は探さない */
+  static create(ceiling: string): GitSetup | null {
+    const dir = gitCmdDir();
+    return dir ? new GitSetup(join(dir, 'git.exe'), ceiling) : null;
+  }
+
+  /** dir で git を動かし、標準出力を返す(失敗したら例外) */
+  run(dir: string, args: string[]): string {
+    const env: NodeJS.ProcessEnv = {};
+    for (const k of KEPT_VARS) if (process.env[k] != null) env[k] = process.env[k];
+    Object.assign(env, {
+      PATH: dirname(this.exe),
+      HOME: this.home,
+      USERPROFILE: this.home,
+      XDG_CONFIG_HOME: join(this.home, '.config'),
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: join(this.home, '.gitconfig'),
+      // 偽 HOME と、この一時の HOME より上へは .git を探しに行かない(本物のプロフィールの .git を見ない)
+      GIT_CEILING_DIRECTORIES: [this.ceiling, this.home].join(';'),
+      GIT_TERMINAL_PROMPT: '0',
+      LC_ALL: 'C',
+    });
+    const r = spawnSync(this.exe, ['-C', dir, ...args], { env, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr || r.error}`);
+    return r.stdout.trim();
+  }
+
+  /** dir の file を text にしてコミットする */
+  commit(dir: string, file: string, text: string) {
+    write(join(dir, file), text);
+    this.run(dir, ['add', '-A']);
+    this.run(dir, ['commit', '-q', '-m', `change ${file}`]);
+  }
+
+  dispose() {
+    rmSync(this.home, { recursive: true, force: true });
+  }
+}
+
+export interface GitSkill {
+  /** 作業ツリー(~/repos/tools) */
+  work: string;
+  /** その作業ツリーの HEAD */
+  head: string;
+}
+
+/**
+ * git の作業ツリーにある skill name を、Claude Code の ~/.claude/skills/<name> からジャンクションで読ませる。
+ * リモートは偽 HOME の中の bare リポジトリ(file://)。別の写し(git.home の中)から 1 件コミットを足して
+ * push してあるので、作業ツリーは 1 件遅れていて、そのコミットは手元にまだ無い。
+ */
+export function addGitSkill(home: string, git: GitSetup, name = 'gs'): GitSkill {
+  const up = join(home, 'remotes/tools.git');
+  const work = join(home, 'repos/tools');
+  mkdirSync(up, { recursive: true });
+  mkdirSync(work, { recursive: true });
+  git.run(up, ['init', '-q', '--bare', '-b', 'main']);
+  git.run(work, ['init', '-q', '-b', 'main']);
+  git.commit(work, `skills/${name}/SKILL.md`, skillMd(name, 'v1'));
+  const url = pathToFileURL(up).href;
+  git.run(work, ['remote', 'add', 'origin', url]);
+  git.run(work, ['push', '-q', '-u', 'origin', 'main']);
+  git.run(git.home, ['clone', '-q', url, 'other']);
+  git.commit(join(git.home, 'other'), `skills/${name}/SKILL.md`, skillMd(name, 'v2'));
+  git.run(join(git.home, 'other'), ['push', '-q', 'origin', 'main']);
+  mkdirSync(join(home, '.claude/skills'), { recursive: true });
+  symlinkSync(join(work, 'skills', name), join(home, '.claude/skills', name), 'junction');
+  return { work, head: git.run(work, ['rev-parse', 'HEAD']) };
+}
+
+/**
+ * acm が偽 HOME で起動する git の記録を取る。acm は偽 HOME では GIT_CONFIG_GLOBAL=<偽 HOME>/.gitconfig を
+ * 渡すので、そこに trace2 の行き先を書く(trace2 は global の設定から読まれる)。返す関数は、これまでに
+ * acm が起動した git のコマンド(start の行)を返す。
+ */
+export function traceGit(home: string): () => string[] {
+  const log = join(home, 'git-trace.log');
+  write(join(home, '.gitconfig'), `[trace2]\n\tnormalTarget = ${log.split(sep).join('/')}\n`);
+  return () =>
+    existsSync(log)
+      ? readFileSync(log, 'utf8')
+          .split('\n')
+          .filter((l) => / start /.test(l))
+          .map((l) => l.replace(/^.*? start /, ''))
+      : [];
+}
+
+/** dir の下のファイルの一覧(パス・大きさ・更新日時)。確認の前後で .git が変わらないことを比べる */
+export function listing(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else out.push(`${relative(dir, p)} ${statSync(p).size} ${statSync(p).mtimeMs}`);
+    }
+  };
+  walk(dir);
+  return out.sort();
 }

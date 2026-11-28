@@ -4,10 +4,32 @@
 // 英語で出ること。
 // 偽 HOME の文は ASCII だけで書く。例外は、形の分からない古いバックアップの題名(保存された文のまま出る)と、
 // 言語の切り替えの「日本語」(lang="ja" の自称)と、translate="no" の識別子・パスだけ。
+// 更新(P5 の段 1)の画面も通す: 確認・札・詳細・確認の画面・適用・バックアップから戻す・回数の上限・接続の失敗。
+// GitHub は 127.0.0.1 の代役(どのテストの acm.exe も ACM_TEST_GITHUB_BASE でそこへ向ける)。
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { REAL_CLI, addOldBackup, addPlugin, makeHome, startAcm, stopAcm, write, type Acm } from './support';
+import {
+  GitSetup,
+  GithubStandIn,
+  REAL_CLI,
+  Repo,
+  addGitSkill,
+  addOldBackup,
+  addPlugin,
+  installSkill,
+  lockEntry,
+  lockFile,
+  makeHome,
+  rateLimited,
+  skillMd,
+  startAcm,
+  stopAcm,
+  treePath,
+  write,
+  writeLock,
+  type Acm,
+} from './support';
 
 test.use({ locale: 'en-US' });
 
@@ -58,6 +80,8 @@ function restoreButton(list: Locator, title: string): Locator {
 let home = '';
 let acm: Acm | null = null;
 let settings = '';
+let gh: GithubStandIn;
+let git: GitSetup | null = null;
 
 test.beforeEach(async () => {
   home = makeHome({ ascii: true, lang: 'en' });
@@ -73,12 +97,17 @@ test.beforeEach(async () => {
   // 読まないので、Claude Code の流れ(計画・バックアップの題名)には触れない(~/.copilot を作ると Copilot が
   // ~/.claude/skills を共有して読み、題名が変わる)
   write(join(home, '.codex/config.toml'), 'model = [\n');
-  acm = await startAcm(home);
+  gh = await GithubStandIn.start();
+  git = GitSetup.create(home);
+  acm = await startAcm(home, { github: gh.base });
 });
 
 test.afterEach(async () => {
   if (acm && acm.proc.exitCode === null) acm.proc.kill();
   acm = null;
+  await gh.stop();
+  git?.dispose();
+  git = null;
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -240,6 +269,149 @@ test('英語の画面: 代役の CLI が失敗したら、何が起きたか・a
   await noJapanese(page, 'backups after the cli failed');
   await page.keyboard.press('Escape');
   await expect(list).toBeHidden();
+
+  await stopAcm(page, acm!.proc, 'en');
+});
+
+// ---- 更新(P5 の段 1) ------------------------------------------------------------------------
+
+const SLUG = 'o/r';
+const OLD = 'a1'.repeat(20);
+const NEW = 'b2'.repeat(20);
+
+/** skills ツールが o/r から入れた pdf(old の版)。代役は now を既定の枝として公開する */
+function lockSkill(): { old: Repo; now: Repo } {
+  const old = new Repo().with('skills/pdf/SKILL.md', skillMd('pdf', 'v1')).with('skills/pdf/run.py', 'print(1)\n');
+  const now = old.with('skills/pdf/SKILL.md', skillMd('pdf', 'v2')).with('skills/pdf/run.py', 'print(2)\n').with('skills/pdf/extra.md', 'new\n');
+  gh.publish(SLUG, old, OLD);
+  gh.publish(SLUG, now, NEW);
+  installSkill(home, 'pdf', old, 'skills/pdf');
+  writeLock(home, { pdf: lockEntry(SLUG, 'skills/pdf', old.folderSha('skills/pdf')) });
+  return { old, now };
+}
+
+const said = (page: Page) => page.locator('p.vh[role="status"]');
+const checkAll = (page: Page) => page.getByRole('banner').getByRole('button', { name: /^(Check for updates|Checking…)$/ });
+const updRow = (detail: Locator, name: string) => detail.locator('dl.sub.upd > dt', { hasText: name }).locator('+ dd');
+
+test('英語の画面: 更新の確認・札・詳細・確認の画面・適用・バックアップから戻す・回数の上限で日本語が出ない', async ({ page }) => {
+  test.setTimeout(120_000);
+  lockSkill();
+  // 手元で書き換えたファイル(上書きの注意が出る)
+  writeFileSync(join(home, '.agents/skills/pdf/run.py'), 'print(1)  # mine\n');
+  const gs = git ? addGitSkill(home, git) : null;
+  if (!gs) test.info().annotations.push({ type: 'note', description: 'git が見つからないため、git の作業ツリーの部分は飛ばした' });
+  await page.goto(acm!.url);
+  const pdf = page.getByRole('row', { name: /^pdf\b/ });
+  await expect(pdf).toBeVisible();
+  await expect(page.getByText('Updates not checked', { exact: true })).toBeVisible();
+  await noJapanese(page, 'list before a check');
+
+  // 全体の確認: 知らせ・札・確認の日時
+  await checkAll(page).click();
+  await expect(said(page)).toHaveText(gs ? 'Checked: 2 outdated.' : 'Checked: 1 outdated.');
+  await expect(pdf.getByText('Outdated', { exact: true })).toBeVisible();
+  await expect(page.getByText(/^Updates checked: /)).toBeVisible();
+  await noJapanese(page, 'list after a check');
+
+  // 詳細の「Updates」の表(ロックの skill と、git の作業ツリーの skill)
+  const detail = page.getByRole('complementary');
+  await pdf.click();
+  await expect(detail.getByText('A newer version is available', { exact: true })).toBeVisible();
+  await expect(updRow(detail, 'Method')).toContainText('Lock file of the skills tool (GitHub)');
+  await expect(detail.getByRole('button', { name: 'Update', exact: true })).toBeVisible();
+  await noJapanese(page, 'detail of a lock skill');
+  if (gs) {
+    await page.getByRole('row', { name: /^gs\b/ }).click();
+    await expect(updRow(detail, 'Method')).toContainText('git working tree');
+    await expect(updRow(detail, 'Reason')).toHaveText('acm does not support updates of this kind yet');
+    await noJapanese(page, 'detail of a git skill');
+    await pdf.click();
+  }
+
+  // 確認の画面(手元で変えたファイルの上書きの注意)→ 適用
+  await detail.getByRole('button', { name: 'Update', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: 'Update “pdf”' })).toBeVisible();
+  const apply = dialog.getByRole('button', { name: 'Update', exact: true });
+  await expect(apply).toBeVisible();
+  await expect(dialog.locator('.folder .warn li')).toHaveText(['run.py']);
+  await noJapanese(page, 'update plan');
+  await apply.click();
+  await expect(dialog.getByRole('heading', { name: 'Applied' })).toBeVisible();
+  await noJapanese(page, 'updated');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  expect(readFileSync(join(home, '.agents/skills/pdf/run.py'), 'utf8')).toBe('print(2)\n');
+
+  // バックアップの一覧(種類は Update)→ この変更の前に戻す
+  await page.getByRole('button', { name: 'Backups' }).click();
+  const list = page.getByRole('dialog', { name: 'Backups' });
+  const entry = list.locator('ol.list > li').filter({ has: page.getByText('Update “pdf”', { exact: true }) });
+  await expect(entry.locator('.kind')).toHaveText('Update');
+  await noJapanese(page, 'backups with an update');
+  await entry.getByRole('button', { name: 'Restore to before this change' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Restore from backup' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Restore', exact: true })).toBeVisible();
+  await noJapanese(page, 'restore plan of an update');
+  await dialog.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Applied' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  expect(readFileSync(join(home, '.agents/skills/pdf/run.py'), 'utf8')).toBe('print(1)  # mine\n');
+
+  // 回数の上限: 初めて問い合わせる取得元が上限で答えた(o/r は 5 分のあいだ使い回すので問い合わせない)
+  const zed = new Repo().with('skills/zed/SKILL.md', skillMd('zed', 'v1'));
+  installSkill(home, 'zed', zed, 'skills/zed');
+  const lock = JSON.parse(readFileSync(lockFile(home), 'utf8'));
+  writeLock(home, { ...lock.skills, zed: lockEntry('z/limited', 'skills/zed', zed.folderSha('skills/zed')) });
+  gh.set(treePath('z/limited', 'HEAD'), rateLimited(30));
+  await checkAll(page).click();
+  const notice = page.locator('.notice').filter({ hasText: 'Could not check for updates' });
+  await expect(notice.locator('.notice-title')).toHaveText('Could not check for updates: zed');
+  await expect(notice.locator('.notice-rate')).toHaveText(/^GitHub requests left: 0 \(resets at .*\d{2}:\d{2}\)$/);
+  await page.getByRole('row', { name: /^zed\b/ }).click();
+  await expect(updRow(detail, 'Checked').locator('.failed')).toHaveText('Could not check');
+  await expect(updRow(detail, 'Checked').locator('.why')).toHaveText('GitHub’s rate limit is used up');
+  await noJapanese(page, 'rate limited check');
+  expect(gh.asked(treePath(SLUG, 'HEAD'))).toBe(1);
+
+  await stopAcm(page, acm!.proc, 'en');
+});
+
+test('英語の画面: 接続できないときと、計画を作るときの回数の上限で日本語が出ない', async ({ page }) => {
+  const { old } = lockSkill();
+  gh.offline = true;
+  await page.goto(acm!.url);
+  const pdf = page.getByRole('row', { name: /^pdf\b/ });
+  await checkAll(page).click();
+  await expect(said(page)).toHaveText('Checked. No newer versions were found. 1 could not be checked.');
+  await expect(page.locator('.notice-title').filter({ hasText: 'Could not check for updates' })).toHaveText('Could not check for updates: pdf');
+  const detail = page.getByRole('complementary');
+  await pdf.click();
+  await expect(updRow(detail, 'Checked').locator('.why')).toHaveText('Could not connect to GitHub');
+  await noJapanese(page, 'check without the network');
+
+  // つながるようになってから確かめ、計画を作るときにつながらない
+  gh.offline = false;
+  await detail.getByRole('button', { name: 'Check for updates' }).click();
+  await expect(said(page)).toHaveText('“pdf” has a newer version.');
+  gh.offline = true;
+  await detail.getByRole('button', { name: 'Update', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: 'This update cannot be made' })).toBeVisible();
+  const alert = dialog.getByRole('alert');
+  await expect(alert.locator('p').first()).toHaveText(/^acm could not get the file list from GitHub \(.+\)\.$/);
+  await noJapanese(page, 'plan without the network');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+
+  // 計画を作るときに、回数の上限に達した
+  gh.offline = false;
+  gh.set(treePath(SLUG, old.folderSha('skills/pdf')), rateLimited(30));
+  await detail.getByRole('button', { name: 'Update', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'This update cannot be made' })).toBeVisible();
+  await expect(alert.locator('p').first()).toHaveText('GitHub’s rate limit is used up, so acm does not ask GitHub for a while.');
+  await expect(alert.getByText(/^You can try again after .*\d{2}:\d{2}\.$/)).toBeVisible();
+  await noJapanese(page, 'plan at the rate limit');
+  await dialog.getByRole('button', { name: 'Close' }).click();
 
   await stopAcm(page, acm!.proc, 'en');
 });
