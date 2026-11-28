@@ -416,6 +416,10 @@ const ja = {
   'cf.upd.added': '追加 {n}',
   'cf.upd.modified': '変更 {n}',
   'cf.upd.removed': '削除 {n}',
+  // 開く一覧の行の印(上の数と同じ語)
+  'cf.upd.act.create': '追加',
+  'cf.upd.act.edit': '変更',
+  'cf.upd.act.delete': '削除',
   'cf.upd.list': 'ファイルの一覧',
   'cf.upd.kept': '残すファイル(手元で足したか、手元で変えて上流で消えたもの):',
   'cf.upd.overwritten': '手元で変えたファイルを上書きします(バックアップから戻せます):',
@@ -811,7 +815,7 @@ const en: Record<Key, string> = {
   'tab.checkGithub': 'acm asks GitHub (api.github.com) {n} times.',
   'tab.checkGithubOne': 'acm asks GitHub (api.github.com) once.',
   'tab.checkGit': 'git asks the remotes of {n} repositories (outside acm’s allow list).',
-  'tab.checkGitOne': 'git asks the remote of one repository (outside acm’s allow list).',
+  'tab.checkGitOne': 'git asks the remote of 1 repository (outside acm’s allow list).',
   'tab.checkLocal': 'Plugins are compared with the local copy of the marketplace (no network).',
   'upd.checkingAll': 'Checking for updates…',
   'upd.checkingOne': 'Checking “{name}” for updates…',
@@ -857,7 +861,7 @@ const en: Record<Key, string> = {
   'detail.openPlugin': 'Open the plugin',
   'detail.manual': 'Command to run yourself',
   'detail.manualNote': 'It runs outside acm, so no backup is kept.',
-  'detail.manualGit': 'Git hooks run too.',
+  'detail.manualGit': 'git hooks run too.',
   'detail.updateNote': 'acm fetches the files that change and shows them before writing anything.',
   'cf.titleUpdate': 'Update “{name}”',
   'cf.loadingUpdate': 'Fetching the new version and checking what would change…',
@@ -876,12 +880,15 @@ const en: Record<Key, string> = {
   'cf.upd.added': 'Added {n}',
   'cf.upd.modified': 'Changed {n}',
   'cf.upd.removed': 'Removed {n}',
+  'cf.upd.act.create': 'Added',
+  'cf.upd.act.edit': 'Changed',
+  'cf.upd.act.delete': 'Removed',
   'cf.upd.list': 'List of files',
-  'cf.upd.kept': 'Files kept (added on this PC, or changed here and removed upstream):',
+  'cf.upd.kept': 'Files kept (added on this PC, or changed here and removed from the source):',
   'cf.upd.overwritten': 'Files changed on this PC that the update overwrites (the backup can restore them):',
   'cf.upd.executables': 'Files that can run (acm does not run them):',
   'cf.upd.otherFiles': '{n} other files change.',
-  'cf.upd.otherFilesOne': 'One other file changes.',
+  'cf.upd.otherFilesOne': '1 other file changes.',
   'cf.upd.network': 'Network',
   'cf.upd.times': '{n} times',
   'cf.upd.once': 'once',
@@ -889,7 +896,7 @@ const en: Record<Key, string> = {
   'cf.upd.cautions': 'About the contents',
   'cf.upd.undoFull': 'Before applying, the files that change are copied here. You can go back byte for byte any time with “Restore to before this change” in Backups at the top right.',
   'cf.upd.undoGit': 'No files are copied. “Restore to before this change” in Backups at the top right returns to the previous commit with git reset --keep (as long as nothing was committed and the changed files were not edited since).',
-  'cf.upd.undoNone': 'acm cannot undo this, because the official CLI keeps its own records. Only the settings files the CLI changes are copied here.',
+  'cf.upd.undoNone': 'acm cannot restore this, because the official CLI keeps its own records. Only the settings files the CLI changes are copied here.',
   'cf.doneUpToDate': 'It was already up to date. Nothing changed.',
   'cf.doneSkipped': 'The CLI did not update it. The notes say why.',
   'cf.doneRestart': 'The new version is used after a restart.',
@@ -914,7 +921,7 @@ const en: Record<Key, string> = {
   'help.upd.net': 'Where it connects',
   'help.upd.netBody': 'GitHub (api.github.com and raw.githubusercontent.com) and the remotes of git repositories (git connects to them, outside acm’s allow list). Checking plugins uses no network.',
   'help.upd.count': 'A full check now: GitHub requests {n}, git repositories {g}. Without sign-in, GitHub allows 60 requests an hour, shared with Explore.',
-  'help.upd.undo': 'What can be undone',
+  'help.upd.undo': 'What can be restored',
   'help.upd.undoBody': 'An update of a skills-tool skill can be restored byte for byte from its backup. acm does not update git working trees or plugins yet; the details show a command to run yourself.',
   'help.upd.cannot': 'When acm cannot check',
   'help.upd.cannotBody': 'Items whose source is unknown (placed by hand, MCP servers) show “Unknown source”. When acm has no way to check, the details say why.',
@@ -966,6 +973,18 @@ export function fmtDateLong(iso: string | null | undefined): string | undefined 
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return undefined;
   return new Intl.DateTimeFormat(i18n.lang === 'ja' ? 'ja-JP' : 'en-US', { dateStyle: 'long' }).format(d);
+}
+
+/** title 用の省略しない日時(年月日と時:分。日時を見せる欄の title に使う) */
+export function fmtDateTimeLong(iso: string | null | undefined): string | undefined {
+  if (!iso) return undefined;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return undefined;
+  return new Intl.DateTimeFormat(i18n.lang === 'ja' ? 'ja-JP' : 'en-US', {
+    dateStyle: 'long',
+    timeStyle: 'short',
+    hourCycle: 'h23',
+  }).format(d);
 }
 
 export function fmtDate(iso: string | null | undefined): string {

@@ -25,6 +25,8 @@ struct Settings {
     enabled_plugins: Option<Value>,
     #[serde(rename = "disabledSkills")]
     disabled_skills: Option<Value>,
+    #[serde(rename = "extraKnownMarketplaces")]
+    extra_known_marketplaces: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -91,6 +93,12 @@ impl Ctx<'_> {
             self.copilot_enabled_plugins = map
                 .iter()
                 .filter_map(|(k, v)| Some((k.clone(), v.as_bool()?)))
+                .collect();
+        }
+        // The folder marketplaces, decided as the marketplace listing does.
+        if let Some(m) = &s.extra_known_marketplaces {
+            self.copilot_directory_markets = crate::update::plugins::copilot_directory_markets(m)
+                .into_iter()
                 .collect();
         }
     }
@@ -177,6 +185,7 @@ impl Ctx<'_> {
                     git_commit_sha: None,
                     install_path: Some(dir.clone()),
                     marketplace: (!direct).then(|| market.clone()),
+                    from_directory: !direct && self.copilot_directory_markets.contains(&market),
                 });
                 self.scan_plugin_contents(H, &dir, &name, enabled, Scope::User, ".agent.md", false);
             }

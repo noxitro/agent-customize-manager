@@ -537,7 +537,10 @@ export async function checkUpdatesOf(data: AssetsResponse, req: UpdateCheckReque
         break;
       }
       const r = checkOne(a, mode, now, limited);
-      if (r === 'available') counts.available++;
+      // 一覧と同じ数え方: 無効の資産の「更新あり」は数えない
+      if (r === 'available') {
+        if (a.enabled !== false) counts.available++;
+      }
       else if (r === 'latest') counts.latest++;
       else if (r === 'failed') counts.failed++;
     }
@@ -548,9 +551,9 @@ export async function checkUpdatesOf(data: AssetsResponse, req: UpdateCheckReque
     const resetAt = inMinutes(45);
     data.updates = summarize(data, {
       ...(prev ?? { githubQueries: 0, gitRepos: 0, failed: [] }),
-      // 全体を確かめたときだけ、全体の確認の日時を進める
-      checkedAt: ids ? prev?.checkedAt : now,
-      stale: ids ? prev?.stale : false,
+      // 全体を最後まで確かめたときだけ、全体の確認の日時を進める(サーバーと同じ)
+      checkedAt: ids || cancelled ? prev?.checkedAt : now,
+      stale: ids || cancelled ? prev?.stale : false,
       rateLimitedUntil: limited ? inMinutes(40) : undefined,
     });
     const body: UpdateCheckResponse = {

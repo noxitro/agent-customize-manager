@@ -5,6 +5,7 @@
 //!
 //! ```json
 //! {"version":1,
+//!  "lastFullCheck":"…",
 //!  "github":{"rateLimitedUntil":null},
 //!  "lock":{"owner/repo@HEAD":{"checkedAt":"…","top":"<sha>","truncated":false,"folders":{"skills/x":"<tree sha>"},"error":null}},
 //!  "git":{"<normalised toplevel>":{"checkedAt":"…","head":"<sha>","branch":"main","remote":"origin","host":"github.com",
@@ -70,6 +71,11 @@ pub const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 *
 #[serde(rename_all = "camelCase")]
 pub struct Store {
     pub version: u32,
+    /// When a check of everything last ran to its end (ISO 8601): the time
+    /// the list shows for the checks as a whole. A check of one asset, or
+    /// one that was stopped, leaves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_full_check: Option<String>,
     #[serde(default)]
     pub github: GithubRecord,
     /// By `owner/repo@ref` (`@HEAD` without a ref).
@@ -87,6 +93,7 @@ impl Default for Store {
     fn default() -> Self {
         Store {
             version: VERSION,
+            last_full_check: None,
             github: GithubRecord::default(),
             lock: BTreeMap::new(),
             git: BTreeMap::new(),
@@ -500,18 +507,15 @@ fn mirror_plugin_items(resp: &mut AssetsResponse) {
     }
 }
 
-/// The checks as a whole: when the last one ran, what a check of
-/// everything asks, and the assets whose check failed.
+/// The checks as a whole: when the last check of everything ran to its
+/// end (not the newest record: a check of one asset says nothing of the
+/// others), what a check of everything asks, and the assets whose check
+/// failed.
 fn summary(resp: &AssetsResponse, store: &Store, now_s: i64) -> UpdatesSummary {
-    let times = store
-        .lock
-        .values()
-        .map(|r| &r.checked_at)
-        .chain(store.git.values().map(|r| &r.checked_at))
-        .chain(store.plugins.values().map(|r| &r.checked_at));
-    let last = times
-        .filter_map(|t| parse_time(t).map(|s| (s, t)))
-        .max_by_key(|(s, _)| *s);
+    let last = store
+        .last_full_check
+        .as_ref()
+        .and_then(|t| parse_time(t).map(|s| (s, t)));
     let mut repos: BTreeSet<String> = BTreeSet::new();
     let mut trees: BTreeSet<String> = BTreeSet::new();
     let mut failed = Vec::new();
@@ -595,7 +599,15 @@ pub fn record_applied(paths: &Paths, plan: &Plan, applied: &Applied) {
         UpdateMethod::SkillLock => record_lock(&mut store, plan, u, &now),
         UpdateMethod::Git => record_git(&mut store, plan, u, &now),
         UpdateMethod::ClaudePlugin | UpdateMethod::CopilotPlugin => {
-            record_plugin(&mut store, plan, applied, &now)
+            // The installed record as the CLI left it, read again.
+            let facts = plan.asset_id.as_ref().and_then(|id| {
+                let scan = crate::scan::scan(paths);
+                scan.assets
+                    .into_iter()
+                    .find(|a| a.id == *id)
+                    .and_then(|a| a.upd.plugin)
+            });
+            record_plugin(&mut store, plan, applied, facts.as_ref(), &now)
         }
         UpdateMethod::ViaPlugin => false,
     };
@@ -685,22 +697,40 @@ fn record_git(
     true
 }
 
-/// The official CLI said the plugin is at this version now.
-fn record_plugin(store: &mut Store, plan: &Plan, applied: &Applied, now: &str) -> bool {
+/// The official CLI said the plugin is at this version now, and `facts`
+/// (the installed record read again after it ran) say so too. The record
+/// is tied to the installed version as the list reads it
+/// ([`super::plugins::fingerprint`]: Claude Code's `version@gitCommitSha`),
+/// so that it is laid over the list ([`super::plugins::view`]).
+fn record_plugin(
+    store: &mut Store,
+    plan: &Plan,
+    applied: &Applied,
+    facts: Option<&PluginFacts>,
+    now: &str,
+) -> bool {
     let (Some(id), Some(o)) = (&plan.asset_id, &applied.outcome) else {
         return false;
     };
     if !matches!(o.kind, OutcomeKind::Updated | OutcomeKind::UpToDate) {
         return false;
     }
-    let Some(version) = o.to.clone() else {
+    let Some(f) = facts else {
         return false;
     };
+    let (Some(installed), Some(version)) = (super::plugins::fingerprint(f), f.version.clone())
+    else {
+        return false;
+    };
+    if o.to.as_ref().is_some_and(|to| *to != version) {
+        log::warn!("CLI の答えた版と、入っている版が違うため、更新の結果を記録しません");
+        return false;
+    }
     store.plugins.insert(
         id.clone(),
         PluginRecord {
             checked_at: now.to_string(),
-            installed: Some(version.clone()),
+            installed: Some(installed),
             latest: Some(version),
             basis: Basis::Cli,
             copy_date: None,

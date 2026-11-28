@@ -236,6 +236,7 @@ fn plugins_of(h: &Home, harness: HarnessId) -> Vec<Asset> {
                 version,
                 git_commit_sha: sha,
                 install_path: None,
+                from_directory: false,
             });
             a
         })

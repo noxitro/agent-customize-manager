@@ -78,21 +78,33 @@ pub fn restorable(m: &Manifest) -> Result<(), Text> {
 /// A plan that restores the backup `id` of an update (see the module
 /// docs).
 pub fn plan(paths: &Paths, id: &str, m: &Manifest) -> Result<Plan, WriteError> {
+    plan_holding(paths, id, m, &|| {})
+}
+
+/// [`plan`], calling `before_holding` once, right before the plan keeps
+/// its first change ([`engine::plan_restore_holding`]).
+pub fn plan_holding(
+    paths: &Paths,
+    id: &str,
+    m: &Manifest,
+    before_holding: &dyn Fn(),
+) -> Result<Plan, WriteError> {
     restorable(m).map_err(|reason| WriteError::Refused {
         code: UpdateCode::NotRestorable.as_str(),
         reason,
     })?;
     let Some(u) = update_subject(m) else {
-        return engine::restore_entries(paths, id, m);
+        return engine::restore_entries_holding(paths, id, m, before_holding);
     };
     match (u.method, &u.lock) {
-        (UpdateMethod::SkillLock, Some(undo)) => lock_skill(paths, id, m, u, undo),
+        (UpdateMethod::SkillLock, Some(undo)) => lock_skill(paths, id, m, u, undo, before_holding),
         (UpdateMethod::Git, _) => Err(WriteError::Unsupported(super::not_yet())),
         // An update that recorded no lock entry: every file whole, in the
         // folders it declared.
         _ => {
             let roots = roots_of(paths, u)?;
-            engine::restore_entries(paths, id, m).map(|p| p.with_dir_roots(roots))
+            engine::restore_entries_holding(paths, id, m, before_holding)
+                .map(|p| p.with_dir_roots(roots))
         }
     }
 }
@@ -119,6 +131,7 @@ fn lock_skill(
     m: &Manifest,
     u: &UpdateSubject,
     undo: &LockUndo,
+    before_holding: &dyn Fn(),
 ) -> Result<Plan, WriteError> {
     let fs = SafeFs::new(paths);
     let display = Display::new(paths.home());
@@ -134,6 +147,13 @@ fn lock_skill(
         }
     }
     let mut changes: Vec<Change> = Vec::new();
+    // The first change kept: older plans may go then.
+    let keep = |changes: &mut Vec<Change>, c: Change| {
+        if changes.is_empty() {
+            before_holding();
+        }
+        changes.push(c);
+    };
     let mut lock: Option<&BackupEntry> = None;
     for e in &m.entries {
         if e.role == Role::Config && names::same(&e.path, &undo.file) {
@@ -144,14 +164,16 @@ fn lock_skill(
         if e.role != Role::File || !roots.iter().any(|r| names::inside(r, &e.path)) {
             return Err(engine::broken_record());
         }
-        changes.extend(engine::restore_change(paths, &fs, id, e)?);
+        if let Some(c) = engine::restore_change(paths, &fs, id, e)? {
+            keep(&mut changes, c);
+        }
     }
     let mut notes: Vec<Text> = Vec::new();
     // The lock file last, as the update wrote it.
     if let Some(e) = lock
         && let Some(c) = lock_values(paths, &fs, id, e, &undo.key)?
     {
-        changes.push(c);
+        keep(&mut changes, c);
         notes.push(crate::text!(
             "ロックファイルは、この skill の 3 つの値(skillFolderHash・updatedAt・commit)だけを戻します。ほかの skill の記録はそのままです",
             "In the lock file, acm puts back only this skill’s three values (skillFolderHash, updatedAt, commit). The records of the other skills stay as they are"
@@ -245,7 +267,7 @@ fn lock_values(
             why = why,
         ))
     };
-    let ef = |e: EditError| edit_failed(e.text());
+    let ef = |e: EditError| edit_failed(e.clause());
     let at = [Seg::key("skills"), Seg::key(key)];
     let mut w = JsonWork::parse(now_text).map_err(ef)?;
     // `commit` first: back at the place the backup's copy has it, when its

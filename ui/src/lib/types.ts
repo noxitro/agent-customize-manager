@@ -51,7 +51,10 @@ export interface UpdateInfo {
 
 /** 更新の確認の全体(GET /api/assets の updates) */
 export interface UpdatesSummary {
-  /** ISO 8601。画面の側で日時に書く */
+  /**
+   * 全体の確認を最後まで行った日時(ISO 8601。画面の側で日時に書く)。
+   * 1 件の確認と、途中で止めた確認では進まない
+   */
   checkedAt?: string;
   stale?: boolean;
   /** 全体の確認で GitHub に問い合わせる回数 */

@@ -242,9 +242,15 @@ impl AppState {
         Some(plan)
     }
 
-    /// Lets the oldest plans of updates go before one more is made, so
-    /// that no more than [`MAX_UPDATE_PLANS`] are in memory while it is made
-    /// (the one being made among them).
+    /// Lets the oldest plans of updates go, so that fewer than
+    /// [`MAX_UPDATE_PLANS`] are held: called by the plan being made right
+    /// before it starts to hold its files (`before_holding` of
+    /// [`update::plan_update`] and [`engine::plan_restore_holding`]), under
+    /// the lock of the updates, which also covers keeping it
+    /// ([`AppState::keep_plan`]). So no more than [`MAX_UPDATE_PLANS`] sets
+    /// of files are in memory while one is made (the one being made among
+    /// them), and a plan that is refused or fails before that point (already
+    /// up to date, the rate limit, nothing to restore) drops none.
     fn room_for_an_update(&self) {
         let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
         while plans.values().filter(|(_, p)| holds_an_update(p)).count() >= MAX_UPDATE_PLANS {
@@ -1391,8 +1397,9 @@ async fn backups(State(state): State<Arc<AppState>>) -> Response {
 }
 
 /// `POST /api/backups/{id}/restore-plan`: a plan that puts that backup back.
-/// The restore of an update holds its files like an update plan: room is
-/// made for it first ([`AppState::room_for_an_update`]).
+/// The restore of an update holds its files like an update plan: it is
+/// made and kept under the lock of the updates, and room is made for it
+/// right before it holds them ([`AppState::room_for_an_update`]).
 async fn restore_plan(
     State(state): State<Arc<AppState>>,
     UrlPath(id): UrlPath<String>,
@@ -1401,26 +1408,41 @@ async fn restore_plan(
         return backup_not_found();
     }
     let paths = state.paths.clone();
-    let st = state.clone();
-    let made = tokio::task::spawn_blocking(move || {
-        engine::read_backup(&paths, &id).map(|m| {
-            if update::restore::update_subject(&m).is_some() {
-                st.room_for_an_update();
-            }
-            engine::plan_restore(&paths, &id)
+    let read_id = id.clone();
+    let Ok(m) = tokio::task::spawn_blocking(move || engine::read_backup(&paths, &read_id)).await
+    else {
+        return internal();
+    };
+    let Some(m) = m else {
+        return backup_not_found();
+    };
+    let holds = update::restore::update_subject(&m).is_some();
+    // A task of its own: the lock stays held until the plan is kept, even
+    // when the client hangs up.
+    let made = tokio::spawn(async move {
+        let _updates = if holds {
+            Some(state.updates.lock().await)
+        } else {
+            None
+        };
+        let st = state.clone();
+        let made = tokio::task::spawn_blocking(move || {
+            let room = || {
+                if holds {
+                    st.room_for_an_update();
+                }
+            };
+            engine::plan_restore_holding(&st.paths, &id, &room)
         })
+        .await;
+        match made {
+            Ok(Ok(plan)) => plan_response(&state, plan),
+            Ok(Err(e)) => describe_error(&e),
+            Err(_) => internal(),
+        }
     })
     .await;
-    let made = match made {
-        Ok(Some(r)) => Ok(r),
-        Ok(None) => return backup_not_found(),
-        Err(e) => Err(e),
-    };
-    match made {
-        Ok(Ok(plan)) => plan_response(&state, plan),
-        Ok(Err(e)) => describe_error(&e),
-        Err(_) => internal(),
-    }
+    made.unwrap_or_else(|_| internal())
 }
 
 fn backup_not_found() -> Response {
@@ -1529,10 +1551,11 @@ async fn cancel_checks(State(state): State<Arc<AppState>>) -> Json<serde_json::V
 /// `POST /api/update-plans` `{assetId}`: the plan of one update, made from a
 /// fresh scan (a `PlanView` of kind `update`) and kept for its approval
 /// like any plan; `POST /api/plans/{id}/apply` applies it. The oldest plan
-/// of an update goes first when [`MAX_UPDATE_PLANS`] are held, before the
-/// new one is made (its files would be a third set in memory). Making it
-/// may ask the network (the new version's files), one at a time with the
-/// checks; nothing else is written.
+/// of an update goes when [`MAX_UPDATE_PLANS`] are held, right before the
+/// new one starts to hold its files (they would be a third set in memory),
+/// so a plan that is refused or fails before drops none. Making it may ask
+/// the network (the new version's files), one at a time with the checks;
+/// nothing else is written.
 async fn create_update_plan(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<PlanRequest>(&body) else {
         return bad_request();
@@ -1540,28 +1563,16 @@ async fn create_update_plan(State(state): State<Arc<AppState>>, body: Bytes) -> 
     if !is_asset_id(&req.asset_id) {
         return describe_error(&UpdateError::NotFound);
     }
-    state.room_for_an_update();
-    match tokio::spawn(make_update_plan(state.clone(), req))
+    tokio::spawn(make_update_plan(state.clone(), req))
         .await
-        .ok()
-        .flatten()
-    {
-        Some(Ok(plan)) => plan_response(&state, plan),
-        Some(Err(e)) => {
-            log::info!("更新の計画を作りませんでした({}): {e}", e.code());
-            describe_error(&e)
-        }
-        None => internal(),
-    }
+        .unwrap_or_else(|_| internal())
 }
 
-/// Makes the plan under the lock of the updates, as a task of its own (the
-/// lock stays held until the plan is made, even when the client hangs up).
-/// `None` when it stopped (a panic).
-async fn make_update_plan(
-    state: Arc<AppState>,
-    req: PlanRequest,
-) -> Option<Result<Plan, UpdateError>> {
+/// Makes the plan and keeps it under the lock of the updates, as a task of
+/// its own (the lock stays held until the plan is kept, even when the
+/// client hangs up): one plan of an update is made at a time, and room for
+/// it is made under the same lock ([`AppState::room_for_an_update`]).
+async fn make_update_plan(state: Arc<AppState>, req: PlanRequest) -> Response {
     let _updates = state.updates.lock().await;
     let st = state.clone();
     let rt = tokio::runtime::Handle::current();
@@ -1574,16 +1585,25 @@ async fn make_update_plan(
             now: SystemTime::now(),
             cancel: &never,
         };
+        let room = || st.room_for_an_update();
         rt.block_on(update::plan_update(
             &ctx,
             st.update_fetcher.as_ref(),
             &scan,
             &req,
+            &room,
         ))
     })
     .await;
     state.touch();
-    made.ok()
+    match made {
+        Ok(Ok(plan)) => plan_response(&state, plan),
+        Ok(Err(e)) => {
+            log::info!("更新の計画を作りませんでした({}): {e}", e.code());
+            describe_error(&e)
+        }
+        Err(_) => internal(),
+    }
 }
 
 async fn api_not_found() -> Response {

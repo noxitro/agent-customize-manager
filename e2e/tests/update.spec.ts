@@ -7,7 +7,7 @@
 // (手元で書き換えたファイルの上書きの注意)、適用、ファイルの中身、バックアップから戻す(×2 の題名)、
 // 回数の上限と接続の失敗の表示、acm の子の環境に本物の claude と copilot が無いこと。
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
   GitSetup,
@@ -17,6 +17,7 @@ import {
   addGitSkill,
   addPlugin,
   childEnv,
+  cleanUp,
   cliCalls,
   gitCmdDir,
   installSkill,
@@ -81,12 +82,12 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  if (acm && acm.proc.exitCode === null) acm.proc.kill();
+  const proc = acm?.proc;
   acm = null;
   await gh.stop();
   git?.dispose();
   git = null;
-  rmSync(home, { recursive: true, force: true });
+  await cleanUp([proc], [home]);
 });
 
 /**
@@ -401,7 +402,9 @@ test('接続できないときと、計画を作るときの回数の上限: 理
   await expect(dialog.getByRole('heading', { name: 'この更新はできません' })).toBeVisible();
   await expect(dialog.locator('header .sub')).toHaveText('「pdf」を更新する');
   const alert = dialog.getByRole('alert');
-  await expect(alert.locator('p').first()).toHaveText('GitHub からファイルの一覧を取得できませんでした(接続できませんでした)。');
+  // 何が失敗したかと、その理由を別の文で(理由の文を括弧に入れない)
+  await expect(alert.locator('p').first()).toHaveText('GitHub からファイルの一覧を取得できませんでした。');
+  await expect(alert.locator('p').nth(1)).toHaveText('接続できませんでした。');
   await expect(dialog.getByRole('button', { name: '確かめ直す' })).toHaveCount(0);
   await dialog.getByRole('button', { name: '閉じる' }).click();
   await expect(dialog).toBeHidden();

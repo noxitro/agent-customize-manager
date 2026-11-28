@@ -95,7 +95,7 @@ async fn walk<F: Fetch>(ctx: &Ctx<'_, F>) -> Result<Walk, (Text, Walk)> {
         let body = match ctx.fetcher.get(req).await {
             Ok(super::net::FetchOutcome::Fresh { body, .. }) => body,
             // No validators are sent, so a 304 is not an answer.
-            Ok(super::net::FetchOutcome::NotModified) => {
+            Ok(super::net::FetchOutcome::NotModified { .. }) => {
                 return Err((
                     crate::text!("取得できませんでした", "Could not fetch it"),
                     w,
@@ -156,6 +156,7 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
             got: Got::Cache,
             note: None,
             error: None,
+            rate: None,
         };
         (w, c)
     } else {
@@ -178,6 +179,7 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                     got: Got::Network,
                     note,
                     error: None,
+                    rate: None,
                 };
                 (w, c)
             }
@@ -190,6 +192,7 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                         got: Got::Stale,
                         note: Some(why),
                         error: None,
+                        rate: None,
                     };
                     (w, c)
                 }
@@ -216,6 +219,7 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                         got: Got::Network,
                         note: None,
                         error: None,
+                        rate: None,
                     };
                     (partial, c)
                 }

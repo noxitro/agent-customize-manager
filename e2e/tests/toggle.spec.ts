@@ -3,9 +3,9 @@
 // 広い幅の一覧で、長い名前が 1 行で省かれ、行の高さが 1 種類であることも確かめる。
 // 偽 HOME と acm.exe の起動・終了は support.ts(実 HOME には触れない。CLI は既定で代役)。
 import { expect, test } from '@playwright/test';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { REAL_CLI, SECRET, addPlugin, makeHome, onPath, startAcm, stopAcm, write, type Acm } from './support';
+import { REAL_CLI, SECRET, addPlugin, cleanUp, makeHome, onPath, startAcm, stopAcm, write, type Acm } from './support';
 
 let home = '';
 let acm: Acm | null = null;
@@ -16,9 +16,9 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  if (acm && acm.proc.exitCode === null) acm.proc.kill();
+  const proc = acm?.proc;
   acm = null;
-  rmSync(home, { recursive: true, force: true });
+  await cleanUp([proc], [home]);
 });
 
 test('skill: 差分を確かめて無効にし、バックアップから戻す', async ({ page }) => {

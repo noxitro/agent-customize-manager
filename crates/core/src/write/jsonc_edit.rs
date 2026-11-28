@@ -60,6 +60,19 @@ impl EditError {
     }
 }
 
+impl EditError {
+    /// [`EditError::text`] as a clause inside another sentence (in
+    /// parentheses): no capital to start it.
+    pub fn clause(&self) -> Text {
+        match self {
+            EditError::Parse => {
+                crate::text!("JSON の形式が正しくありません", "not valid JSON")
+            }
+            other => other.text(),
+        }
+    }
+}
+
 /// The Japanese of [`EditError::text`].
 impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1074,6 +1087,16 @@ mod tests {
 
     fn k(s: &str) -> Seg {
         Seg::key(s)
+    }
+
+    /// Inside another sentence, an error starts with no capital (U-3).
+    #[test]
+    fn errors_as_clauses() {
+        assert_eq!(EditError::Parse.text().en(), "Not valid JSON");
+        assert_eq!(EditError::Parse.clause().en(), "not valid JSON");
+        assert_eq!(EditError::Parse.clause().ja(), EditError::Parse.text().ja());
+        let e = EditError::NotFound(Text::verbatim("skills.pdf"));
+        assert_eq!(e.clause(), e.text());
     }
 
     #[test]

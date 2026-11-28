@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { fmtDateLong, fmtDateTime, t } from './i18n.svelte';
+  import { fmtDateTime, fmtDateTimeLong, t } from './i18n.svelte';
   import { HARNESS_LETTER, HARNESS_ORDER, HARNESS_NAME, type Harness, type HarnessId, type UpdatesSummary } from './types';
   import type { ScopeFilter, SortKey, StateFilter } from './filters';
 
@@ -132,7 +132,7 @@
   <div class="right">
     {#if showUpdates}
       <!-- 件数の読み上げ(aria-live)とは分ける: 確認の結果は App の role=status が知らせる -->
-      <p class="fresh num" title={fmtDateLong(updates?.checkedAt)}>
+      <p class="fresh num" title={fmtDateTimeLong(updates?.checkedAt)}>
         <span>{freshness}</span>{#if rate}<span class="rate">{rate}</span>{/if}
       </p>
     {/if}

@@ -196,25 +196,7 @@ pub fn remote_host(url: &str) -> Option<String> {
 /// screen.
 pub fn mask_output(s: &str) -> String {
     const MAX: usize = 400;
-    let mut out = String::new();
-    let mut word = String::new();
-    let flush = |word: &mut String, out: &mut String| {
-        if word.contains("://") || (word.contains('@') && word.contains(':')) {
-            out.push_str(&mask_url(word));
-        } else {
-            out.push_str(word);
-        }
-        word.clear();
-    };
-    for c in s.chars() {
-        if c.is_whitespace() || matches!(c, '\'' | '"' | '`') {
-            flush(&mut word, &mut out);
-            out.push(if c == '\n' || c == '\r' { ' ' } else { c });
-        } else {
-            word.push(c);
-        }
-    }
-    flush(&mut word, &mut out);
+    let out = crate::scan::mcp::mask_urls_in(s);
     let out = mask_user_dirs(
         out.split_whitespace()
             .collect::<Vec<_>>()

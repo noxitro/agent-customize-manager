@@ -96,6 +96,31 @@ pub fn is_network_path(path: &str) -> bool {
     p.starts_with("\\\\")
 }
 
+/// Whether `source` (the `source` of an `extraKnownMarketplaces` entry of
+/// Copilot's `settings.json`) is a folder on this machine (`directory`, or
+/// its older name `local`). The marketplace listing and the scan decide it
+/// here: Copilot's CLI clears the copies of such a marketplace's plugins
+/// on every command, so acm does not check or update them.
+pub fn is_copilot_directory_source(source: &Value) -> bool {
+    matches!(
+        source.get("source").and_then(Value::as_str),
+        Some("directory" | "local")
+    )
+}
+
+/// The names of the folder marketplaces ([`is_copilot_directory_source`])
+/// among `extra`, the `extraKnownMarketplaces` of Copilot's
+/// `settings.json`.
+pub fn copilot_directory_markets(extra: &Value) -> Vec<String> {
+    extra
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, e)| e.get("source").is_some_and(is_copilot_directory_source))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 /// A local copy of a marketplace (or, for a folder marketplace, the folder
 /// itself).
 #[derive(Debug, Clone, PartialEq)]
@@ -617,6 +642,7 @@ mod tests {
             git_commit_sha: sha.map(str::to_string),
             install_path: None,
             marketplace: Some("market".into()),
+            from_directory: false,
         }
     }
 

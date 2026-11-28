@@ -4,7 +4,7 @@
   import Switch from './Switch.svelte';
   import Url from './Url.svelte';
   import { AuthError, fetchContent } from './api';
-  import { fmtDateLong, fmtDateTime, t, type Key } from './i18n.svelte';
+  import { fmtDateTime, fmtDateTimeLong, t, type Key } from './i18n.svelte';
   import {
     canUpdate,
     isDisabled,
@@ -321,7 +321,7 @@
           {/if}
           {#if info}
             <dt>{t('detail.upd.checked')}</dt>
-            <dd title={fmtDateLong(shown.checkedAt)}>
+            <dd title={fmtDateTimeLong(shown.checkedAt)}>
               {#if tx(info.problem)}
                 <span class="failed"><Icon name="alert" size={13} />{t('detail.upd.failed')}</span>
                 <span class="block why">{tx(info.problem)}</span>

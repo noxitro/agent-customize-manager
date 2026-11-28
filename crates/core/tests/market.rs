@@ -71,6 +71,7 @@ fn ok(body: &str, etag: Option<&str>) -> Answer {
         body: body.as_bytes().to_vec(),
         etag: etag.map(str::to_string),
         last_modified: None,
+        rate: None,
     })
 }
 
@@ -528,9 +529,12 @@ fn cache_is_reused_for_a_day_then_revalidated_with_etag() {
     );
 
     // After 24 hours: conditional requests; 304 keeps the copy, new date.
-    m.set(TREE_ANTHROPIC, Ok(FetchOutcome::NotModified));
-    m.set(TREE_VERCEL, Ok(FetchOutcome::NotModified));
-    m.set(RAW_REMOTE_MARKET, Ok(FetchOutcome::NotModified));
+    m.set(TREE_ANTHROPIC, Ok(FetchOutcome::NotModified { rate: None }));
+    m.set(TREE_VERCEL, Ok(FetchOutcome::NotModified { rate: None }));
+    m.set(
+        RAW_REMOTE_MARKET,
+        Ok(FetchOutcome::NotModified { rate: None }),
+    );
     let later = load(&h, &m, t(25 * 3600), false);
     let log = m.take_log();
     let tree_req = log.iter().find(|q| q.url == TREE_ANTHROPIC).unwrap();

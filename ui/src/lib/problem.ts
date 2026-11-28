@@ -68,11 +68,18 @@ export function readProblem(body: unknown): { code: string; problem: Problem } {
 }
 
 /**
- * 作り直せば通る失敗(ファイルが変わった・期限切れ・計画の後にリモートが動いた)。「確かめ直す」を出す。
+ * 作り直せば通る失敗(ファイルが変わった・期限切れ・計画の後にリモートが動いた・取得の間に上流が変わった)。
+ * 「確かめ直す」を出す。サーバーの UpdateCode::retryable(409)と同じ組。
  * サーバーの state(「計画を作り直してください」)はボタンと重なるので出さない
  */
 export function isRetryable(code: string): boolean {
-  return code === 'stale' || code === 'digest_mismatch' || code === 'plan_not_found' || code === 'remote_moved';
+  return (
+    code === 'stale' ||
+    code === 'digest_mismatch' ||
+    code === 'plan_not_found' ||
+    code === 'remote_moved' ||
+    code === 'upstream_changed'
+  );
 }
 
 /**

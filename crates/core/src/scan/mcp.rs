@@ -210,6 +210,33 @@ fn is_broken_userinfo(authority: &str) -> bool {
     }
 }
 
+/// `s` (a program's output) with every address in it masked
+/// ([`mask_url`]): each word with `://`, or with both `@` and `:` (git's
+/// `user@host:path`), words being split at white space and quotes. The
+/// rest is kept as it is, line breaks included.
+pub fn mask_urls_in(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if word.contains("://") || (word.contains('@') && word.contains(':')) {
+            out.push_str(&mask_url(word));
+        } else {
+            out.push_str(word);
+        }
+        word.clear();
+    };
+    for c in s.chars() {
+        if c.is_whitespace() || matches!(c, '\'' | '"' | '`') {
+            flush(&mut word, &mut out);
+            out.push(c);
+        } else {
+            word.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 /// URL with user info removed and the query / fragment replaced by `?…` / `#…`.
 /// Host and port of a well-formed URL are kept as they are.
 ///

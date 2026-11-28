@@ -74,8 +74,8 @@ impl BadName {
                 "it is a name that Windows reserves"
             ),
             BadName::ShortName => crate::text!(
-                "Windows の短い名前(~ と数字)の形です",
-                "it has the form of a Windows short name (~ and a digit)"
+                "~ と数字のある、Windows の短い名前の形です",
+                "it has the form of a Windows short name, with ~ and a digit"
             ),
             BadName::Outside => {
                 crate::text!("フォルダーの外を指します", "it points outside the folder")

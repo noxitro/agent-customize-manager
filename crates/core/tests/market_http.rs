@@ -125,7 +125,8 @@ async fn sends_a_generic_user_agent_and_no_credentials() {
         FetchOutcome::Fresh {
             body: b"hello".to_vec(),
             etag: Some("\"v1\"".into()),
-            last_modified: None
+            last_modified: None,
+            rate: None
         }
     );
     let head = s.seen.lock().unwrap()[0].to_ascii_lowercase();
@@ -148,7 +149,10 @@ async fn etag_gives_304_not_modified() {
     let f = fetcher(s.port);
     let mut req = FetchRequest::new(url(s.port, "/x"));
     req.etag = Some("\"v1\"".into());
-    assert_eq!(f.get(req).await, Ok(FetchOutcome::NotModified));
+    assert_eq!(
+        f.get(req).await,
+        Ok(FetchOutcome::NotModified { rate: None })
+    );
 }
 
 #[tokio::test]

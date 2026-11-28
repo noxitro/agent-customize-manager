@@ -59,6 +59,7 @@ impl Mock {
                 body: body.to_vec(),
                 etag: None,
                 last_modified: None,
+                rate: None,
             })),
         );
     }
@@ -82,12 +83,13 @@ impl Fetch for Mock {
             Some(Route::Fixed(a)) => a.clone(),
             Some(Route::Tagged { body, etag }) => {
                 if req.etag.as_deref() == Some(etag.as_str()) {
-                    Ok(FetchOutcome::NotModified)
+                    Ok(FetchOutcome::NotModified { rate: None })
                 } else {
                     Ok(FetchOutcome::Fresh {
                         body: body.clone(),
                         etag: Some(etag.clone()),
                         last_modified: None,
+                        rate: None,
                     })
                 }
             }
@@ -675,6 +677,7 @@ async fn a_check_records_why_it_failed() {
                     .into_bytes(),
                 etag: None,
                 last_modified: None,
+                rate: None,
             }),
             "too_large",
         ),
@@ -686,6 +689,7 @@ async fn a_check_records_why_it_failed() {
                 body: b"<html>".to_vec(),
                 etag: None,
                 last_modified: None,
+                rate: None,
             }),
             "fetch_failed",
         ),
@@ -1085,6 +1089,45 @@ async fn fetched_files_are_checked_against_their_sha() {
     let (code, msg) = refusal(&s).await;
     assert_eq!(code, "fetch_failed");
     assert!(msg.contains("“scripts/run.py”"), "{msg}");
+    // What failed, then why, as sentences of their own: the reason (a
+    // whole sentence) does not go in parentheses (U-3).
+    let lines = |e: &UpdateError| -> Vec<(String, String)> {
+        acm_core::text::Describe::problem(e)
+            .lines
+            .iter()
+            .map(|t| (t.ja().to_string(), t.en().to_string()))
+            .collect()
+    };
+    let e = plan_of(&s).await.unwrap_err();
+    assert_eq!(
+        lines(&e),
+        [
+            (
+                "GitHub から「scripts/run.py」を取得できませんでした。".to_string(),
+                "acm could not get “scripts/run.py” from GitHub.".to_string()
+            ),
+            (
+                "時間内に応答がありませんでした。".to_string(),
+                "No response came in time.".to_string()
+            ),
+        ]
+    );
+    let s = scenario(old_repo(), new_repo());
+    s.m.fail(&head_url(), FetchError::Status(500));
+    let e = plan_of(&s).await.unwrap_err();
+    assert_eq!(
+        lines(&e),
+        [
+            (
+                "GitHub からファイルの一覧を取得できませんでした。".to_string(),
+                "acm could not get the file list from GitHub.".to_string()
+            ),
+            (
+                "取得できませんでした(HTTP 500)。".to_string(),
+                "Could not fetch it (HTTP 500).".to_string()
+            ),
+        ]
+    );
 }
 
 /// When the installed version's list is gone (a rewritten history),
@@ -1311,7 +1354,7 @@ async fn the_limits_are_kept() {
     );
     let (code, msg) = refusal(&s).await;
     assert_eq!(code, "too_large");
-    assert!(msg.contains("up to 5 MB"), "{msg}");
+    assert!(msg.contains("up to 5 MiB"), "{msg}");
 
     let s = scenario(
         old_repo(),

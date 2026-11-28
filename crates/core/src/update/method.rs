@@ -168,6 +168,9 @@ fn lock_info(lock: &LockFacts, two: bool, env: &mut Env) -> UpdateInfo {
         .source_type
         .as_deref()
         .is_some_and(|t| t.eq_ignore_ascii_case("github"));
+    // The skills tool reads a lock file older than its version 3 as empty:
+    // its `update` would change nothing.
+    let tool_reads_it = lock.version.is_none_or(|v| v >= 3);
     let repo = src.as_ref().map(lock::LockSource::repo_slug).or_else(|| {
         github
             .then(|| {
@@ -185,7 +188,7 @@ fn lock_info(lock: &LockFacts, two: bool, env: &mut Env) -> UpdateInfo {
         reason: refusal.or(apply_refusal),
         current: lock.skill_folder_hash.as_deref().map(short),
         network: can_check.then(|| network::github(1)),
-        manual: (github && !can_apply).then(|| manual::skill_lock(&lock.key)),
+        manual: (github && tool_reads_it && !can_apply).then(|| manual::skill_lock(&lock.key)),
         origin: repo,
         path_in_repo: src.as_ref().map(|s| s.folder.clone()),
         git_ref: src.as_ref().and_then(|s| s.git_ref.clone()),
@@ -281,6 +284,9 @@ fn plugin_info(p: &PluginFacts, env: &Env) -> UpdateInfo {
         Some(why)
     } else if p.marketplace.is_none() {
         Some(reason::copilot_direct())
+    } else if p.from_directory {
+        // No command either: running Copilot's CLI clears it.
+        Some(reason::copilot_directory())
     } else {
         None
     };
@@ -374,6 +380,18 @@ mod tests {
         l.skill_name = Some("other".into());
         let i = lock_info(&l, false, &mut env);
         assert!(i.can_check && !i.can_apply);
+        assert_eq!(i.manual.as_deref(), Some("npx skills update pdf -g"));
+        // A lock file before version 3: the skills tool reads it as empty,
+        // so its command would update nothing (C-6). A later version it
+        // reads as it is.
+        l.skill_name = None;
+        l.version = Some(2);
+        let i = lock_info(&l, false, &mut env);
+        assert!(!i.can_check);
+        assert_eq!(i.reason, Some(reason::lock_version()));
+        assert_eq!(i.manual, None);
+        l.version = Some(4);
+        let i = lock_info(&l, false, &mut env);
         assert_eq!(i.manual.as_deref(), Some("npx skills update pdf -g"));
     }
 }

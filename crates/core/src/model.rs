@@ -231,6 +231,10 @@ pub struct PluginFacts {
     pub git_commit_sha: Option<String>,
     pub install_path: Option<PathBuf>,
     pub marketplace: Option<String>,
+    /// Installed from a folder marketplace of Copilot (`directory` in
+    /// `~/.copilot/settings.json`): its CLI clears such copies on every
+    /// command, so acm neither checks nor updates it.
+    pub from_directory: bool,
 }
 
 /// Error codes of the updates (P5), on the wire as `error` (`ui/src/lib/
@@ -596,7 +600,8 @@ pub struct AssetsResponse {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatesSummary {
-    /// When the last check ran (ISO 8601).
+    /// When the last check of everything ran to its end (ISO 8601; a check
+    /// of one asset or a stopped one leaves it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<String>,
     #[serde(skip_serializing_if = "is_false")]

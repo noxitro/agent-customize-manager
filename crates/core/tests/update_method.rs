@@ -230,6 +230,61 @@ fn methods_of_the_fixture() {
     assert!(s.failed.is_empty() && s.checked_at.is_none());
 }
 
+/// A Copilot plugin from a folder marketplace (`directory`, or the older
+/// `local`) is neither checked nor given a command: Copilot's CLI clears
+/// such copies on every command. One from a GitHub marketplace of the same
+/// settings still is.
+#[test]
+fn copilot_plugins_of_directory_marketplaces_are_not_checked() {
+    let fx = fixture::build();
+    let folder = fx.home.join("mk");
+    write(
+        &fx.home.join(".copilot/settings.json"),
+        &json!({
+            "enabledPlugins": {"cplug@cmarket": false},
+            "extraKnownMarketplaces": {
+                "localmk": {"source": {"source": "directory", "path": folder}},
+                "oldmk": {"source": {"source": "local", "path": folder}},
+                "cmarket": {"source": {"source": "github", "repo": "o/cmarket"}},
+            },
+        })
+        .to_string(),
+    );
+    for (mkt, name) in [("localmk", "dirplug"), ("oldmk", "oldplug")] {
+        write(
+            &fx.home.join(format!(
+                ".copilot/installed-plugins/{mkt}/{name}/plugin.json"
+            )),
+            &format!(r#"{{"name":"{name}","description":"From a folder","version":"1.0.0"}}"#),
+        );
+    }
+    let r = scan::scan(&fx.paths);
+    for name in ["dirplug", "oldplug"] {
+        let a = find(&r, Kind::Plugin, name);
+        let i = info(a);
+        assert_eq!(i.method, Some(UpdateMethod::CopilotPlugin), "{name}");
+        assert!(!i.can_check && !i.can_apply, "{name}: {i:?}");
+        assert_eq!(i.manual, None, "{name}: no command that would clear it");
+        assert_eq!(i.network, None, "{name}");
+        assert!(
+            i.reason
+                .as_ref()
+                .unwrap()
+                .en()
+                .contains("directory marketplace"),
+            "{name}: {:?}",
+            i.reason
+        );
+        assert_eq!(a.update, UpdateState::Unchecked, "{name}");
+    }
+    let cplug = find(&r, Kind::Plugin, "cplug");
+    assert!(info(cplug).can_check, "{:?}", info(cplug));
+    assert_eq!(
+        info(cplug).manual.as_deref(),
+        Some("copilot plugin update cplug@cmarket")
+    );
+}
+
 /// The lock file names the skills right in `~/.agents/skills` only, by
 /// their key in its own case; keys that are the same once lower-cased are
 /// refused (P1-8).
@@ -592,6 +647,7 @@ fn stored_checks_are_laid_over_the_list() {
         &fx,
         &json!({
             "version": 1,
+            "lastFullCheck": recent,
             "github": {"rateLimitedUntil": iso8601(SystemTime::now() + Duration::from_secs(600)).unwrap()},
             "lock": {
                 "owner/repo@main": {"checkedAt": recent, "folders": {"Skills/Linked-Skill": NEW_SHA}},
@@ -676,6 +732,21 @@ fn stored_checks_are_laid_over_the_list() {
         serde_json::to_value(&again).unwrap(),
         serde_json::to_value(&r).unwrap()
     );
+
+    // The time of the checks as a whole is the last full check's, not the
+    // newest record's: one asset checked since does not make the whole list
+    // look fresh (U-2).
+    let mut store = Store::load(&fx.paths);
+    store.last_full_check = Some(old.clone());
+    store.save(&fx.paths).unwrap();
+    let s = scan::scan(&fx.paths).updates.unwrap();
+    assert_eq!(s.checked_at.as_deref(), Some(old.as_str()));
+    assert!(s.stale, "the full check is older than a day");
+    // Never checked as a whole: no time, whatever single checks ran.
+    store.last_full_check = None;
+    store.save(&fx.paths).unwrap();
+    let s = scan::scan(&fx.paths).updates.unwrap();
+    assert_eq!((s.checked_at, s.stale), (None, false));
 }
 
 /// An update made outside acm leaves no stale "outdated" behind.
@@ -907,4 +978,76 @@ fn an_applied_update_is_recorded() {
     let a = find(&r, Kind::Skill, "linked-skill");
     assert_eq!(a.update, UpdateState::Latest);
     assert_eq!(info(a).current.as_deref(), Some("bbbbbbb"));
+}
+
+/// After the official CLI updated a plugin, the record is tied to the
+/// installed version as the list reads it (Claude Code's
+/// `version@gitCommitSha`), so the list says "up to date" (C-2). A version
+/// the CLI named that is not the installed one is not recorded.
+#[test]
+fn an_applied_plugin_update_is_laid_over_the_list() {
+    use acm_core::update::{OutcomeKind, UpdateOutcome};
+    use acm_core::write::engine::{Applied, Plan, PlanKind};
+    use acm_core::write::subject::{Subject, UpdateSubject};
+
+    let fx = fixture::build();
+    let r = scan::scan(&fx.paths);
+    let demo = find(&r, Kind::Plugin, "demo").clone();
+    // As if `claude plugin update` wrote it.
+    let file = fx.home.join(".claude/plugins/installed_plugins.json");
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("\"1.0.0\"", "\"1.1.0\"")
+        .replace(
+            "fedcba9876543210fedcba9876543210fedcba98",
+            "0123456789abcdef0123456789abcdef01234567",
+        );
+    write(&file, &text);
+    let subject = UpdateSubject {
+        asset_name: "demo".into(),
+        method: UpdateMethod::ClaudePlugin,
+        from: "1.0.0".into(),
+        to: "1.1.0".into(),
+        origin: "demo@market".into(),
+        lock: None,
+        git: None,
+        created_dirs: Vec::new(),
+        dir_roots: Vec::new(),
+        assets: Vec::new(),
+    };
+    let plan = Plan::new(
+        PlanKind::Update,
+        subject.title(),
+        Some(demo.id.clone()),
+        None,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    )
+    .with_subject(Subject::Update(subject));
+    let applied = |to: &str| Applied {
+        backup_id: "x".into(),
+        backup_dir: fx.home.join(".acm/backups/x"),
+        notes: Vec::new(),
+        outcome: Some(UpdateOutcome {
+            kind: OutcomeKind::Updated,
+            from: Some("1.0.0".into()),
+            to: Some(to.into()),
+        }),
+    };
+    // The CLI named another version than the one installed: no record.
+    state::record_applied(&fx.paths, &plan, &applied("9.9.9"));
+    assert!(!Store::load(&fx.paths).plugins.contains_key(&demo.id));
+    state::record_applied(&fx.paths, &plan, &applied("1.1.0"));
+    let s = Store::load(&fx.paths);
+    assert_eq!(
+        s.plugins[&demo.id].installed.as_deref(),
+        Some("1.1.0@0123456789abcdef0123456789abcdef01234567")
+    );
+    let r = scan::scan(&fx.paths);
+    let a = find(&r, Kind::Plugin, "demo");
+    assert_eq!(a.update, UpdateState::Latest);
+    assert_eq!(info(a).latest.as_deref(), Some("1.1.0"));
+    assert!(a.checked_at.is_some());
 }

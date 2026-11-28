@@ -52,8 +52,9 @@ pub struct Found {
 pub struct Search {
     /// Never looked at, nor any folder that holds one of them.
     ceilings: Vec<PathBuf>,
-    /// For a fake home: only folders strictly inside this one.
-    within: Option<PathBuf>,
+    /// For a fake home: only folders strictly inside one of these (the
+    /// same folder as written and as resolved; none: nothing is searched).
+    within: Option<Vec<PathBuf>>,
     /// "Is this drive letter local?" (replaced in tests).
     drive_check: fn(u8) -> bool,
     /// What `<folder>/.git` is (replaced in tests).
@@ -92,18 +93,7 @@ impl Search {
     pub fn new(paths: &Paths) -> Self {
         Search::with(
             paths.git_search_ceilings(),
-            if paths.isolated() {
-                // No parent: nothing is inside it, so nothing is searched.
-                Some(
-                    paths
-                        .home()
-                        .parent()
-                        .map(Path::to_path_buf)
-                        .unwrap_or_default(),
-                )
-            } else {
-                None
-            },
+            paths.git_search_within(),
             crate::scan::mcp::drive_is_local,
             probe_disk,
         )
@@ -112,7 +102,7 @@ impl Search {
     /// A search with its own limits and probes (tests).
     pub fn with(
         ceilings: Vec<PathBuf>,
-        within: Option<PathBuf>,
+        within: Option<Vec<PathBuf>>,
         drive_check: fn(u8) -> bool,
         probe: fn(&Path) -> Option<DotGit>,
     ) -> Self {
@@ -145,7 +135,7 @@ impl Search {
             return true;
         }
         if let Some(w) = &self.within
-            && !names::inside(w, dir)
+            && !w.iter().any(|w| names::inside(w, dir))
         {
             return true;
         }
@@ -533,7 +523,7 @@ mod tests {
     fn stays_inside_a_fake_home_parent_and_on_local_drives() {
         let mut s = Search::with(
             vec![PathBuf::from(r"C:\t\1\home")],
-            Some(PathBuf::from(r"C:\t\1")),
+            Some(vec![PathBuf::from(r"C:\t\1")]),
             |_| true,
             no_git,
         );
@@ -562,6 +552,63 @@ mod tests {
         s.find(Path::new(r"\\server\share\x"));
         s.find(Path::new(r"relative\x"));
         assert!(s.probes.unwrap().is_empty());
+    }
+
+    /// A fake home written through a junction, searched from the resolved
+    /// folders the scan starts from: its `.git` is never looked at (the
+    /// ceiling is compared resolved too), and a working tree beside it is
+    /// still found (so is the folder it stays inside) (I-3).
+    #[test]
+    fn a_home_given_through_a_junction_still_stops_the_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        let home_real = real.join("box").join("home");
+        for d in [
+            home_real.join(".git"),
+            home_real.join("notes/skills/x"),
+            real.join("box/repo/.git"),
+            real.join("box/repo/skills/y"),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let link = tmp.path().join("j");
+        junction::create(&real, &link).unwrap();
+        let paths = Paths::from_home(link.join("box").join("home"));
+        let mut s = Search::new(&paths);
+        s.probes = Some(Vec::new());
+        let resolved = |p: PathBuf| {
+            PathBuf::from(crate::scan::util::strip_verbatim(
+                &std::fs::canonicalize(p).unwrap().to_string_lossy(),
+            ))
+        };
+        let x = resolved(home_real.join("notes/skills/x"));
+        assert_eq!(s.find(&x), None, "the home is not a working tree");
+        let probes: Vec<String> = s
+            .probes
+            .take()
+            .unwrap()
+            .iter()
+            .map(|p| normalize(p))
+            .collect();
+        assert_eq!(probes.len(), 3, "{probes:?}");
+        assert!(
+            probes.iter().all(|p| !p.ends_with(r"\home\.git")),
+            "{probes:?}"
+        );
+        let y = resolved(real.join("box/repo/skills/y"));
+        let found = s.find(&y).expect("the working tree beside the home");
+        assert!(names::same(
+            &found.toplevel,
+            &resolved(real.join("box/repo"))
+        ));
+        // The written forms are kept as well.
+        let ceilings = paths.git_search_ceilings();
+        assert!(ceilings.iter().any(|c| names::same(c, paths.home())));
+        assert!(
+            ceilings
+                .iter()
+                .any(|c| names::same(c, &resolved(home_real.clone())))
+        );
     }
 
     #[test]

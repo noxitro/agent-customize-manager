@@ -9,9 +9,9 @@
 // - 「見方」のスイッチで 1 文字キーの近道を止めると、/・数字・R は何もせず、再読み込みの後も止まったまま
 // どの段階でも CSP の違反(securitypolicyviolation)が無いこと。
 import { expect, test, type Browser, type Page, type Request } from '@playwright/test';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { addPlugin, makeHome, startAcm, stopAcm, write, type Acm } from './support';
+import { addPlugin, cleanUp, makeHome, startAcm, stopAcm, write, type Acm } from './support';
 
 let home = '';
 let running: Acm[] = [];
@@ -22,9 +22,9 @@ test.beforeEach(() => {
 });
 
 test.afterEach(async () => {
-  for (const a of running) if (a.proc.exitCode === null) a.proc.kill();
+  const procs = running.map((a) => a.proc);
   running = [];
-  rmSync(home, { recursive: true, force: true });
+  await cleanUp(procs, [home]);
 });
 
 const prefsFile = () => join(home, '.acm/prefs.json');

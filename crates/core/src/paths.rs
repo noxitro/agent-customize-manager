@@ -181,6 +181,25 @@ fn env_dir(value: Option<OsString>) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
+/// Each of `paths` as written, then each resolved form that differs
+/// (`std::fs::canonicalize`, without the `\\?\` prefix; none when it
+/// cannot be resolved), once each.
+fn written_and_resolved(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let resolved: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .map(|c| PathBuf::from(crate::scan::util::strip_verbatim(&c.to_string_lossy())))
+        .collect();
+    let mut out: Vec<PathBuf> = Vec::new();
+    for p in paths.into_iter().chain(resolved) {
+        let key = crate::safefs::normalize(&p);
+        if !out.iter().any(|q| crate::safefs::normalize(q) == key) {
+            out.push(p);
+        }
+    }
+    out
+}
+
 impl Paths {
     /// Resolves the home root from `ACM_HOME`, falling back to the OS home dir.
     /// Without `ACM_HOME`, the other roots come from the environment (see the
@@ -454,18 +473,49 @@ impl Paths {
     /// home, the OS's own home (always, even for a fake home: a test must
     /// never look at the real profile's `.git`) and, for a fake home, the
     /// folder that holds it (a test's temporary folder).
+    ///
+    /// Each is given as written and as resolved (links, junctions and 8.3
+    /// names followed): the search starts from a resolved folder, and a
+    /// profile reached through a junction is still the profile. For a fake
+    /// home the OS's home stays as written (nothing of the real profile is
+    /// opened; the search stays inside the fake home's folder anyway).
     pub fn git_search_ceilings(&self) -> Vec<PathBuf> {
-        let mut out = vec![self.home.clone()];
-        if let Some(os) = std::env::home_dir().filter(|p| !p.as_os_str().is_empty()) {
+        let mut mine = vec![self.home.clone()];
+        let os = std::env::home_dir().filter(|p| !p.as_os_str().is_empty());
+        if self.isolated {
+            if let Some(parent) = self.home.parent() {
+                mine.push(parent.to_path_buf());
+            }
+        } else {
+            mine.extend(os.clone());
+        }
+        let mut out = written_and_resolved(mine);
+        if self.isolated
+            && let Some(os) = os
+            && !out
+                .iter()
+                .any(|q| crate::safefs::normalize(q) == crate::safefs::normalize(&os))
+        {
             out.push(os);
         }
-        if self.isolated
-            && let Some(parent) = self.home.parent()
-        {
-            out.push(parent.to_path_buf());
-        }
-        out.dedup();
         out
+    }
+
+    /// For a fake home, the folders the upward search for `.git` stays
+    /// strictly inside: the one that holds the fake home (a test's
+    /// temporary folder), as written and as resolved. Empty when it has no
+    /// parent (nothing is searched then). `None` for the real home.
+    pub fn git_search_within(&self) -> Option<Vec<PathBuf>> {
+        if !self.isolated {
+            return None;
+        }
+        Some(written_and_resolved(
+            self.home
+                .parent()
+                .map(Path::to_path_buf)
+                .into_iter()
+                .collect(),
+        ))
     }
 
     /// Home root (`~`, or `ACM_HOME`).

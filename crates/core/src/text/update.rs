@@ -190,6 +190,15 @@ pub mod reason {
         )
     }
 
+    /// A Copilot plugin from a folder marketplace (`directory`): Copilot's
+    /// CLI clears such copies on every command, its update included.
+    pub fn copilot_directory() -> Text {
+        text!(
+            "directory の marketplace から入れたプラグインのため、acm では確かめられません(Copilot の CLI は、どのコマンドでもこの種のプラグインの写しを片付けます)",
+            "acm cannot check it because it was installed from a directory marketplace (Copilot’s CLI clears the copies of such plugins on every command)"
+        )
+    }
+
     /// A plugin installed for a project (`None` for the user's scope,
     /// which acm updates).
     pub fn plugin_scope(scope: Scope) -> Option<Text> {

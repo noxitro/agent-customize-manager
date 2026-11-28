@@ -170,6 +170,8 @@ struct Ctx<'a> {
     copilot_disabled_skills: HashSet<String>,
     /// `~/.copilot/settings.json#enabledPlugins`
     copilot_enabled_plugins: HashMap<String, bool>,
+    /// The folder marketplaces of `~/.copilot/settings.json#extraKnownMarketplaces`.
+    copilot_directory_markets: HashSet<String>,
     /// The lock file's entries by their key in lower case.
     lock: HashMap<String, LockEntry>,
     /// Keys (lower case) that more than one entry has once lower-cased:
@@ -269,6 +271,7 @@ impl<'a> Ctx<'a> {
             claude_mcpjson: Default::default(),
             copilot_disabled_skills: HashSet::new(),
             copilot_enabled_plugins: HashMap::new(),
+            copilot_directory_markets: HashSet::new(),
             lock: HashMap::new(),
             lock_clash: HashSet::new(),
             git: gitdir::Search::new(paths),

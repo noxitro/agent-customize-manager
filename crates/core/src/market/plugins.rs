@@ -30,7 +30,9 @@ use super::text::{self, MAX_DESCRIPTION, MAX_NAME};
 use super::{Acc, Ctx, about, item_id, mtime_secs};
 use crate::model::HarnessId;
 use crate::text::{Text, common};
-use crate::update::plugins::{COPILOT_FILES, copilot_copies, is_network_path};
+use crate::update::plugins::{
+    COPILOT_FILES, copilot_copies, is_copilot_directory_source, is_network_path,
+};
 
 /// Copilot's default marketplace.
 pub const COPILOT_DEFAULT: (&str, &str) = ("awesome-copilot", "github/awesome-copilot");
@@ -352,13 +354,13 @@ pub(super) async fn copilot<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                     Some("git") | Some("url") => s(src, "url")
                         .and_then(text::github_repo_of)
                         .map(Registered::Github),
-                    Some("directory") | Some("local")
-                        if s(src, "path").is_some_and(is_network_path) =>
+                    _ if is_copilot_directory_source(src)
+                        && s(src, "path").is_some_and(is_network_path) =>
                     {
                         acc.fail(network_note(&text::line(alias, MAX_NAME)));
                         continue;
                     }
-                    Some("directory") | Some("local") => s(src, "path")
+                    _ if is_copilot_directory_source(src) => s(src, "path")
                         .map(PathBuf::from)
                         .filter(|p| p.is_absolute())
                         .map(Registered::Dir),

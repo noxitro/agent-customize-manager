@@ -7,7 +7,7 @@
 // 更新(P5 の段 1)の画面も通す: 確認・札・詳細・確認の画面・適用・バックアップから戻す・回数の上限・接続の失敗。
 // GitHub は 127.0.0.1 の代役(どのテストの acm.exe も ACM_TEST_GITHUB_BASE でそこへ向ける)。
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   GitSetup,
@@ -17,6 +17,7 @@ import {
   addGitSkill,
   addOldBackup,
   addPlugin,
+  cleanUp,
   installSkill,
   lockEntry,
   lockFile,
@@ -103,12 +104,12 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  if (acm && acm.proc.exitCode === null) acm.proc.kill();
+  const proc = acm?.proc;
   acm = null;
   await gh.stop();
   git?.dispose();
   git = null;
-  rmSync(home, { recursive: true, force: true });
+  await cleanUp([proc], [home]);
 });
 
 test('英語の画面: 切り替え・元に戻す・バックアップ・計画の後の変更・CLI のプラグインで日本語が出ない', async ({ page }) => {
@@ -399,7 +400,9 @@ test('英語の画面: 接続できないときと、計画を作るときの回
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'This update cannot be made' })).toBeVisible();
   const alert = dialog.getByRole('alert');
-  await expect(alert.locator('p').first()).toHaveText(/^acm could not get the file list from GitHub \(.+\)\.$/);
+  // What failed, then why, in a sentence of its own (no sentence in parentheses mid-sentence)
+  await expect(alert.locator('p').first()).toHaveText('acm could not get the file list from GitHub.');
+  await expect(alert.locator('p').nth(1)).toHaveText(/^[A-Z][^()]+\.$/);
   await noJapanese(page, 'plan without the network');
   await dialog.getByRole('button', { name: 'Close' }).click();
 

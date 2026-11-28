@@ -297,9 +297,9 @@ const cases = [
     }
   }],
   // ---- isRetryable: 「確かめ直す」を出すか ----
-  ['作り直せば通るのは stale・digest_mismatch・plan_not_found・remote_moved だけ', () => {
-    for (const k of ['stale', 'digest_mismatch', 'plan_not_found', 'remote_moved']) assert.equal(isRetryable(k), true, k);
-    for (const k of ['cli_failed', 'verify_failed', 'rollback_failed', 'network', 'internal', 'toString', 'rate_limited', 'upstream_changed', 'git_dirty'])
+  ['作り直せば通るのは stale・digest_mismatch・plan_not_found・remote_moved・upstream_changed だけ(サーバーの retryable と同じ)', () => {
+    for (const k of ['stale', 'digest_mismatch', 'plan_not_found', 'remote_moved', 'upstream_changed']) assert.equal(isRetryable(k), true, k);
+    for (const k of ['cli_failed', 'verify_failed', 'rollback_failed', 'network', 'internal', 'toString', 'rate_limited', 'git_dirty'])
       assert.equal(isRetryable(k), false, k);
   }],
 ];

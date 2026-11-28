@@ -320,9 +320,31 @@ export async function stopAcm(page: Page, proc: ChildProcess, lang: Lang = 'ja')
   await waitExit(proc);
 }
 
-/** プロセスが終わるまで待つ */
+/** プロセスが終わるまで待つ(止められて終わったもの、exitCode が null で signalCode のあるものも終わりとみなす) */
 export function waitExit(proc: ChildProcess): Promise<void> {
-  return new Promise<void>((ok) => (proc.exitCode !== null ? ok() : proc.on('exit', () => ok())));
+  return new Promise<void>((ok) => (proc.exitCode !== null || proc.signalCode !== null ? ok() : proc.on('exit', () => ok())));
+}
+
+/**
+ * テストの後片付け: まだ動いている acm.exe を止め、終わるまで待ってから(最大 10 秒)、一時のフォルダーを消す。
+ * kill の直後はまだ server.lock などを開いているので、待たずに消すと EBUSY で途中まで残る(%TEMP% に
+ * acm-e2e-* が溜まっていた原因)。消すときも、開いたままのファイルが閉じるまで少し待ってやり直す。
+ * テストの中の失敗を隠さないよう、ここでの失敗は投げずに残ったフォルダーを知らせる
+ */
+export async function cleanUp(procs: (ChildProcess | null | undefined)[], dirs: (string | null | undefined)[]) {
+  for (const p of procs) {
+    if (!p || p.exitCode !== null || p.signalCode !== null) continue;
+    p.kill();
+    await Promise.race([waitExit(p), new Promise((ok) => setTimeout(ok, 10_000))]);
+  }
+  for (const d of dirs) {
+    if (!d) continue;
+    try {
+      rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    } catch (e) {
+      console.warn(`一時のフォルダーを消せませんでした: ${d}: ${e}`);
+    }
+  }
 }
 
 /** 実物の CLI が PATH にあるか(無ければその e2e は飛ばす) */
@@ -652,7 +674,7 @@ export class GitSetup {
   }
 
   dispose() {
-    rmSync(this.home, { recursive: true, force: true });
+    rmSync(this.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 }
 

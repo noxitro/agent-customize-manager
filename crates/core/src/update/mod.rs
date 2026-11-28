@@ -121,7 +121,8 @@ pub struct GithubRate {
 #[serde(rename_all = "camelCase")]
 pub struct CheckReport {
     pub checked_at: String,
-    /// Assets checked that have a newer version.
+    /// Assets checked that have a newer version, switched-off ones left out
+    /// (as the list counts them).
     pub available: u32,
     pub latest: u32,
     /// Assets whose check failed.
@@ -366,6 +367,11 @@ pub async fn check_all<F: Fetch>(
             &mut part,
         );
     }
+    // The time the list shows for the checks as a whole: a check of
+    // everything that ran to its end.
+    if req.asset_ids.is_none() && !ctx.cancelled() {
+        store.last_full_check = iso8601(ctx.now);
+    }
     if let Err(e) = store.save(ctx.paths) {
         log::warn!("更新の確認の結果を保存できませんでした: {e}");
     }
@@ -383,6 +389,9 @@ pub async fn check_all<F: Fetch>(
     };
     for a in after.assets.iter().filter(|a| ids.contains(&a.id.as_str())) {
         match a.update {
+            // Counted as the list counts them: a switched-off asset's newer
+            // version is not (its detail still says so).
+            UpdateState::Available if a.enabled == Some(false) => {}
             UpdateState::Available => report.available += 1,
             UpdateState::Latest => report.latest += 1,
             _ => {}
@@ -413,12 +422,15 @@ pub(crate) fn not_yet() -> Text {
 /// need the network (lock-file skills) or git (working trees) use them
 /// here, before the person approves anything; nothing else is written
 /// (git: objects only, see [`git`]). Same threads and lock as
-/// [`check_all`].
+/// [`check_all`]. `before_holding` is called once, right before the plan
+/// starts to hold files ([`lock::plan_holding`]; the plans of commands
+/// hold none), and not at all when it is refused or fails before.
 pub async fn plan_update<F: Fetch>(
     ctx: &CheckCtx<'_>,
     fetcher: Option<&F>,
     scan: &AssetsResponse,
     req: &PlanRequest,
+    before_holding: &(dyn Fn() + Sync),
 ) -> Result<Plan, UpdateError> {
     let asset = scan
         .assets
@@ -448,7 +460,9 @@ pub async fn plan_update<F: Fetch>(
         )));
     }
     match method {
-        UpdateMethod::SkillLock => lock::plan(ctx, fetcher, scan, asset).await,
+        UpdateMethod::SkillLock => {
+            lock::plan_holding(ctx, fetcher, scan, asset, before_holding).await
+        }
         UpdateMethod::Git => git::plan(ctx, scan, asset),
         UpdateMethod::ClaudePlugin | UpdateMethod::CopilotPlugin => plugins::plan(ctx, scan, asset),
         UpdateMethod::ViaPlugin => unreachable!("refused above"),

@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use super::net::{Fetch, FetchError, FetchOutcome, FetchRequest};
+use super::net::{Fetch, FetchError, FetchOutcome, FetchRequest, Rate};
 use crate::scan::util::asset_id;
 use crate::text::{Text, common};
 
@@ -65,6 +65,8 @@ pub struct Cached {
     pub note: Option<Text>,
     /// The failure that made it [`Got::Stale`].
     pub error: Option<FetchError>,
+    /// GitHub's rate limit as the answer said it ([`Got::Network`] only).
+    pub rate: Option<Rate>,
 }
 
 /// The cache directory (`~/.acm/cache`).
@@ -159,6 +161,7 @@ impl Cache {
                 got: Got::Cache,
                 note: None,
                 error: None,
+                rate: None,
             });
         }
         let mut req = FetchRequest::new(url);
@@ -166,22 +169,26 @@ impl Cache {
             req.etag = e.etag.clone();
             req.last_modified = e.last_modified.clone();
         }
-        let entry = match fetcher.get(req).await {
+        let (entry, rate) = match fetcher.get(req).await {
             Ok(FetchOutcome::Fresh {
                 body,
                 etag,
                 last_modified,
-            }) => Entry {
-                url: url.to_string(),
-                fetched_at: unix(now),
-                etag,
-                last_modified,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            },
-            Ok(FetchOutcome::NotModified) => match old {
+                rate,
+            }) => (
+                Entry {
+                    url: url.to_string(),
+                    fetched_at: unix(now),
+                    etag,
+                    last_modified,
+                    body: String::from_utf8_lossy(&body).into_owned(),
+                },
+                rate,
+            ),
+            Ok(FetchOutcome::NotModified { rate }) => match old {
                 Some(mut e) => {
                     e.fetched_at = unix(now);
-                    e
+                    (e, rate)
                 }
                 // A 304 without a copy cannot happen (no validators sent).
                 None => return Err(FetchError::Network),
@@ -194,6 +201,7 @@ impl Cache {
                         got: Got::Stale,
                         note: Some(err.text()),
                         error: Some(err),
+                        rate: None,
                     }),
                     None => Err(err),
                 };
@@ -209,6 +217,7 @@ impl Cache {
             got: Got::Network,
             note,
             error: None,
+            rate,
         })
     }
 }

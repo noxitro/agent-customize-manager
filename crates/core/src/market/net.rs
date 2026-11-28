@@ -120,6 +120,16 @@ impl FetchRequest {
     }
 }
 
+/// What one answer said of GitHub's rate limit (`x-ratelimit-remaining`
+/// and `x-ratelimit-reset`). Kept with that answer only: acm keeps no
+/// "last rate" of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rate {
+    pub remaining: u32,
+    /// When the limit is reset (Unix seconds).
+    pub reset: Option<u64>,
+}
+
 /// A successful answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchOutcome {
@@ -127,9 +137,14 @@ pub enum FetchOutcome {
         body: Vec<u8>,
         etag: Option<String>,
         last_modified: Option<String>,
+        /// The rate limit as this answer said it (none: it did not).
+        rate: Option<Rate>,
     },
     /// 304 to a conditional request: the cached copy is still current.
-    NotModified,
+    NotModified {
+        /// As for [`FetchOutcome::Fresh`] (a 304 counts too).
+        rate: Option<Rate>,
+    },
 }
 
 /// Why a request failed. The sentence ([`FetchError::text`]) is shown in the
@@ -314,8 +329,9 @@ impl HttpFetcher {
         }
         let mut res = builder.send().await.map_err(map_error)?;
         let status = res.status().as_u16();
+        let rate = rate_of(res.headers());
         if status == 304 && conditional {
-            return Ok(FetchOutcome::NotModified);
+            return Ok(FetchOutcome::NotModified { rate });
         }
         match status {
             200 => {}
@@ -350,8 +366,27 @@ impl HttpFetcher {
             body,
             etag,
             last_modified,
+            rate,
         })
     }
+}
+
+/// A header as a number.
+fn header_num(headers: &reqwest::header::HeaderMap, name: &str) -> Option<u64> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+}
+
+/// What an answer says of GitHub's rate limit (none without
+/// `x-ratelimit-remaining`).
+fn rate_of(headers: &reqwest::header::HeaderMap) -> Option<Rate> {
+    let remaining = header_num(headers, "x-ratelimit-remaining")?;
+    Some(Rate {
+        remaining: u32::try_from(remaining).unwrap_or(u32::MAX),
+        reset: header_num(headers, "x-ratelimit-reset"),
+    })
 }
 
 /// A 403 or a 429 read with GitHub's headers: a rate limit when it is a
@@ -359,12 +394,7 @@ impl HttpFetcher {
 /// says when to try again (`retry-after`, in seconds); any other 403 (a
 /// repository that was blocked, ...) is only its status.
 fn limit_or_status(status: u16, headers: &reqwest::header::HeaderMap) -> FetchError {
-    let num = |name: &str| -> Option<u64> {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok())
-    };
+    let num = |name: &str| header_num(headers, name);
     let remaining = num("x-ratelimit-remaining").map(|n| u32::try_from(n).unwrap_or(u32::MAX));
     let reset = num("x-ratelimit-reset");
     let retry_after = num("retry-after");

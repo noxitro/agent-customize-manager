@@ -352,7 +352,7 @@
             </p>
             {#if f.paths.length}
               <ul id="cf-folder" class="fpaths" hidden={!listOpen}>
-                {#each f.paths as p, i (i)}<li><span class="path" translate="no">{p.path}</span><span class="act">{t(`cf.act.${p.action}`)}</span></li>{/each}
+                {#each f.paths as p, i (i)}<li><span class="path" translate="no">{p.path}</span><span class="act">{t(`cf.upd.act.${p.action}`)}</span></li>{/each}
                 {#if f.more}<li class="note">{t('cf.upd.more', { n: f.more })}</li>{/if}
               </ul>
             {/if}

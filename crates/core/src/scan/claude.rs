@@ -408,6 +408,7 @@ impl Ctx<'_> {
                     git_commit_sha: text("gitCommitSha"),
                     install_path: Some(install.clone()),
                     marketplace: market.clone(),
+                    from_directory: false,
                 });
                 self.scan_plugin_contents(H, &install, &name, enabled, scope, ".md", true);
             }

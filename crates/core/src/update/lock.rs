@@ -32,9 +32,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use crate::market::cache::{Cache, FOREVER, Got};
+use crate::market::cache::{Cache, Cached, FOREVER, Got};
 use crate::market::model::SourceId;
-use crate::market::net::{Fetch, FetchError, FetchOutcome, FetchRequest, MAX_BODY_BYTES};
+use crate::market::net::{Fetch, FetchError, FetchOutcome, FetchRequest, MAX_BODY_BYTES, Rate};
 use crate::market::text::{github_repo_of, is_owner_repo, line};
 use crate::model::{
     Asset, AssetsResponse, HarnessId, LockFacts, UpdateCode, UpdateMethod, UpdateState,
@@ -524,6 +524,33 @@ fn rate_of(e: &FetchError, until: SystemTime) -> GithubRate {
     }
 }
 
+/// The requests left at most for the report to tell them (with when the
+/// limit is reset): the screen says so from here on.
+pub const FEW_REQUESTS_LEFT: u32 = 10;
+
+/// What an answer said of the rate limit, for the report when few
+/// requests are left; the fewest of the check is kept (and a limit hit
+/// after it replaces it).
+fn note_rate(part: &mut CheckPart, r: Rate) {
+    if r.remaining > FEW_REQUESTS_LEFT {
+        return;
+    }
+    if part
+        .github
+        .as_ref()
+        .and_then(|g| g.remaining)
+        .is_some_and(|n| n <= r.remaining)
+    {
+        return;
+    }
+    part.github = Some(GithubRate {
+        remaining: Some(r.remaining),
+        reset_at: r
+            .reset
+            .and_then(|s| iso8601(UNIX_EPOCH + Duration::from_secs(s))),
+    });
+}
+
 /// Checks the lock-file skills `targets` (one request per repository and
 /// ref) and records what it found in `store`. Stops asking GitHub when its
 /// rate limit is used up (and until it is reset, also in later checks), and
@@ -583,6 +610,9 @@ pub async fn check<F: Fetch>(
             Ok(c) if c.got == Got::Stale => Err(c.error.unwrap_or(FetchError::Network)),
             other => other,
         };
+        if let Ok(Cached { rate: Some(r), .. }) = &got {
+            note_rate(part, *r);
+        }
         match got {
             Ok(c) => match parse_tree(&c.body) {
                 Ok(list) if list.truncated => {
@@ -959,28 +989,33 @@ fn plan_failure(ctx: &CheckCtx<'_>, e: FetchError, asked: Asked<'_>) -> UpdateEr
                 "acm cannot update it because GitHub’s answer is too large"
             ),
         ),
-        (e, Asked::List) => {
-            let why = e.text();
-            UpdateError::refused(
-                UpdateCode::FetchFailed,
+        // What failed, then why, as a sentence of its own (the reason is a
+        // whole sentence: it does not go in parentheses).
+        (e, Asked::List) => UpdateError::Refused {
+            code: UpdateCode::FetchFailed,
+            lines: vec![
                 crate::text!(
-                    "GitHub からファイルの一覧を取得できませんでした({why})",
-                    "acm could not get the file list from GitHub ({why})",
-                    why = why,
+                    "GitHub からファイルの一覧を取得できませんでした",
+                    "acm could not get the file list from GitHub"
                 ),
-            )
-        }
+                e.text(),
+            ],
+            paths: Vec::new(),
+        },
         (e, Asked::File(rel)) => {
-            let (name, why) = (shown_name(rel), e.text());
-            UpdateError::refused(
-                UpdateCode::FetchFailed,
-                crate::text!(
-                    "GitHub から「{name}」を取得できませんでした({why})",
-                    "acm could not get “{name}” from GitHub ({why})",
-                    name = name,
-                    why = why,
-                ),
-            )
+            let name = shown_name(rel);
+            UpdateError::Refused {
+                code: UpdateCode::FetchFailed,
+                lines: vec![
+                    crate::text!(
+                        "GitHub から「{name}」を取得できませんでした",
+                        "acm could not get “{name}” from GitHub",
+                        name = name,
+                    ),
+                    e.text(),
+                ],
+                paths: Vec::new(),
+            }
         }
     }
 }
@@ -1003,7 +1038,7 @@ async fn fetch_all<F: Fetch>(fetcher: &F, urls: &[String]) -> Vec<Result<Vec<u8>
                 Some(match fetcher.get(FetchRequest::new(url)).await {
                     Ok(FetchOutcome::Fresh { body, .. }) => Ok(body),
                     // Nothing conditional was asked.
-                    Ok(FetchOutcome::NotModified) => Err(FetchError::Network),
+                    Ok(FetchOutcome::NotModified { .. }) => Err(FetchError::Network),
                     Err(e) => Err(e),
                 })
             }
@@ -1160,19 +1195,21 @@ fn edit_lock(
         )))
     };
     let at = [Seg::key("skills"), Seg::key(f.key.as_str())];
-    let mut w = JsonWork::parse(&lock.text).map_err(|e| edit_failed(e.text()))?;
+    let mut w = JsonWork::parse(&lock.text).map_err(|e| edit_failed(e.clause()))?;
     w.set(&at, "skillFolderHash", Value::String(new_hash.to_string()))
-        .map_err(|e| edit_failed(e.text()))?;
+        .map_err(|e| edit_failed(e.clause()))?;
     w.set(&at, "updatedAt", Value::String(updated_at.to_string()))
-        .map_err(|e| edit_failed(e.text()))?;
+        .map_err(|e| edit_failed(e.clause()))?;
     let removed = if lock.entry.get("commit").is_some() {
-        let r = w.remove(&at, "commit").map_err(|e| edit_failed(e.text()))?;
+        let r = w
+            .remove(&at, "commit")
+            .map_err(|e| edit_failed(e.clause()))?;
         Some(r.and_then(|r| r.prev_key))
     } else {
         None
     };
     // Strict JSON after the edit, and nothing else changed (order kept).
-    w.check(true).map_err(|e| edit_failed(e.text()))?;
+    w.check(true).map_err(|e| edit_failed(e.clause()))?;
     let strip = |v: &Value| {
         let mut v = v.clone();
         if let Some(e) = v
@@ -1229,8 +1266,23 @@ fn host_of(base: &str) -> String {
 pub async fn plan<F: Fetch>(
     ctx: &CheckCtx<'_>,
     fetcher: Option<&F>,
+    scan: &AssetsResponse,
+    asset: &Asset,
+) -> Result<Plan, UpdateError> {
+    plan_holding(ctx, fetcher, scan, asset, &|| {}).await
+}
+
+/// [`plan`], calling `before_holding` once, right before the plan starts
+/// to hold the files (after the lists were read and the update found
+/// needed): the server lets older plans of updates go there, so a plan
+/// that is refused or fails earlier (already up to date, the rate limit,
+/// no connection) drops none.
+pub async fn plan_holding<F: Fetch>(
+    ctx: &CheckCtx<'_>,
+    fetcher: Option<&F>,
     _scan: &AssetsResponse,
     asset: &Asset,
+    before_holding: &(dyn Fn() + Sync),
 ) -> Result<Plan, UpdateError> {
     let paths = ctx.paths;
     let display = Display::new(paths.home());
@@ -1394,7 +1446,8 @@ pub async fn plan<F: Fetch>(
         }
     }
 
-    // 6. What is here, against both lists.
+    // 6. What is here, against both lists. The files are held from here.
+    before_holding();
     let here = walk(paths, &root)?;
     let mut writes: Vec<Put> = Vec::new();
     let mut deletes: Vec<(String, PathBuf, Vec<u8>)> = Vec::new();
@@ -1548,8 +1601,8 @@ pub async fn plan<F: Fetch>(
             return Err(UpdateError::refused(
                 UpdateCode::TooLarge,
                 crate::text!(
-                    "取得元の「{name}」が大きすぎるため({max} MB まで)、acm では更新できません",
-                    "acm cannot update it because “{name}” in the source is too large (up to {max} MB)",
+                    "取得元の「{name}」が大きすぎるため({max} MiB まで)、acm では更新できません",
+                    "acm cannot update it because “{name}” in the source is too large (up to {max} MiB)",
                     name = name,
                     max = max,
                 ),

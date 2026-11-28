@@ -67,6 +67,7 @@ fn ok(body: &str) -> Answer {
         body: body.as_bytes().to_vec(),
         etag: None,
         last_modified: None,
+        rate: None,
     })
 }
 
@@ -504,7 +505,7 @@ fn registry_pages_and_its_cache_are_said_in_english() {
     // A 304 to a request without validators.
     let h = Home::new();
     let m = Mock::default();
-    m.on(REG_P1, Ok(FetchOutcome::NotModified));
+    m.on(REG_P1, Ok(FetchOutcome::NotModified { rate: None }));
     let nm = messages(&load(&h, &m, t(0)));
     assert_eq!(
         find(&nm, "MCP Registry").ja(),

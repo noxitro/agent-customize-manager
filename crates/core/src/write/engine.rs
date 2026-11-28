@@ -1536,21 +1536,49 @@ pub fn format_of(path: &Path) -> Format {
 /// backup of an update, or of a restore of one, is restored the way its
 /// method needs ([`crate::update::restore::plan`]).
 pub fn plan_restore(paths: &Paths, id: &str) -> Result<Plan, WriteError> {
+    plan_restore_holding(paths, id, &|| {})
+}
+
+/// [`plan_restore`], calling `before_holding` once, right before the plan
+/// keeps its first change (not at all when there is nothing to restore or
+/// it fails before): the server lets older plans of updates go there when
+/// the backup is an update's.
+pub fn plan_restore_holding(
+    paths: &Paths,
+    id: &str,
+    before_holding: &dyn Fn(),
+) -> Result<Plan, WriteError> {
     let m = read_backup(paths, id)
         .ok_or_else(|| WriteError::Backup(text::common::backup_not_found()))?;
     if crate::update::restore::update_subject(&m).is_some() {
-        return crate::update::restore::plan(paths, id, &m);
+        return crate::update::restore::plan_holding(paths, id, &m, before_holding);
     }
-    restore_entries(paths, id, &m)
+    restore_entries_holding(paths, id, &m, before_holding)
 }
 
 /// Plan that puts every entry of the backup `m` (whose id is `id`) back
 /// whole, as [`plan_restore`] does for a switch.
 pub fn restore_entries(paths: &Paths, id: &str, m: &Manifest) -> Result<Plan, WriteError> {
+    restore_entries_holding(paths, id, m, &|| {})
+}
+
+/// [`restore_entries`], calling `before_holding` right before the first
+/// change is kept ([`plan_restore_holding`]).
+pub fn restore_entries_holding(
+    paths: &Paths,
+    id: &str,
+    m: &Manifest,
+    before_holding: &dyn Fn(),
+) -> Result<Plan, WriteError> {
     let fs = SafeFs::new(paths);
     let mut changes = Vec::new();
     for e in &m.entries {
-        changes.extend(restore_change(paths, &fs, id, e)?);
+        if let Some(c) = restore_change(paths, &fs, id, e)? {
+            if changes.is_empty() {
+                before_holding();
+            }
+            changes.push(c);
+        }
     }
     if changes.is_empty() {
         return Err(nothing_to_restore());
@@ -1909,10 +1937,13 @@ pub fn apply(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
 
 // ---- external CLIs (P4b) ---------------------------------------------------------
 
-/// The CLI's output for the error message: the end of it, the home shown as
-/// `~`, at most a few hundred characters.
-fn output_summary(paths: &Paths, out: &str) -> String {
+/// The CLI's output for the error message: the end of it, every address
+/// masked (no user, password, query or fragment: a credentialed remote in
+/// git's or a CLI's message), the home shown as `~`, at most a few hundred
+/// characters. Every command's output reaches the screen through here.
+pub(crate) fn output_summary(paths: &Paths, out: &str) -> String {
     let home = paths.home().to_string_lossy().into_owned();
+    let out = crate::scan::mcp::mask_urls_in(out);
     let mut text = out
         .replace(&home, "~")
         .replace(&home.replace('\\', "/"), "~");
@@ -2286,6 +2317,29 @@ mod tests {
             left: vec!["~/a".into(), "~/b".into()],
             dir: DIR.into(),
         }
+    }
+
+    /// A command's output reaches the screen with its addresses masked (a
+    /// credentialed remote of git, a CLI echoing a source) and the home as
+    /// `~` (I-2).
+    #[test]
+    fn command_output_is_masked_for_the_screen() {
+        let paths = Paths::from_home(r"C:\Users\someone");
+        let out = "fatal: unable to access 'https://user:TOKEN@host.example/o/r.git/': 403\n\
+                   source git@host.example:o/r.git?x=SECRET from C:\\Users\\someone\\x\n\
+                   https://host.example/p?token=SECRET#frag";
+        let s = output_summary(&paths, out);
+        for secret in ["TOKEN", "user:", "SECRET", "frag", "someone"] {
+            assert!(!s.contains(secret), "{secret}: {s}");
+        }
+        assert!(s.contains("https://host.example/o/r.git/"), "{s}");
+        assert!(s.contains("~\\x"), "{s}");
+        assert!(s.contains("https://host.example/p?…#…"), "{s}");
+        // Words without an address are kept as they are.
+        assert_eq!(
+            output_summary(&paths, "Plugin demo@market updated (1.0 → 1.1)"),
+            "Plugin demo@market updated (1.0 → 1.1)"
+        );
     }
 
     /// Each operation's sentence is the Japanese the fragments made before

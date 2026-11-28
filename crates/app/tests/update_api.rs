@@ -471,6 +471,63 @@ async fn the_rate_limit_stops_the_asking() {
     );
 }
 
+/// A switched-off skill's newer version is not counted in the report, as
+/// the list does not count it (U-1); its own state still says so.
+#[tokio::test]
+async fn a_switched_off_skill_is_not_counted_as_outdated() {
+    let s = scenario().await;
+    // Copilot reads `~/.agents/skills` and has `xlsx` switched off.
+    let settings = s.paths.copilot_dir().join("settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"disabledSkills":["xlsx"]}"#).unwrap();
+    let (_srv, c) = serve(&s).await;
+    assert_eq!(c.skill("xlsx").await["enabled"], false);
+    let report = c.check(&j!({"assetIds": [c.id_of("xlsx").await]})).await;
+    assert_eq!(report["available"], 0, "{report}");
+    assert_eq!(c.skill("xlsx").await["update"], "available");
+    // A check of one asset is not the time of the checks as a whole (U-2).
+    assert!(c.assets().await["updates"]["checkedAt"].is_null());
+    let report = c.check(&j!({})).await;
+    assert_eq!(report["available"], 2, "{report}");
+    assert_eq!(
+        c.assets().await["updates"]["checkedAt"],
+        report["checkedAt"]
+    );
+}
+
+/// An answer that leaves 10 requests or fewer is told in the report, with
+/// when the limit is reset (C-4); more than that is not.
+#[tokio::test]
+async fn few_requests_left_are_told() {
+    let reset = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 600;
+    for (left, told) in [("3", true), ("50", false)] {
+        let s = scenario().await;
+        s.gh.set(
+            &tree_path(SLUG, "HEAD"),
+            Answer::ok(s.new.head_json(NEW))
+                .tagged(&format!("\"{NEW}\""))
+                .header("x-ratelimit-remaining", left)
+                .header("x-ratelimit-reset", reset.to_string()),
+        );
+        let (_srv, c) = serve(&s).await;
+        let report = c.check(&j!({})).await;
+        assert_eq!(report["available"], 3, "{report}");
+        if told {
+            assert_eq!(report["github"]["remaining"], 3, "{report}");
+            let at = report["github"]["resetAt"].as_str().unwrap();
+            assert!(at.ends_with('Z'), "{report}");
+        } else {
+            assert!(report.get("github").is_none(), "{report}");
+        }
+        // Not a limit: nothing waits for the reset.
+        assert!(c.assets().await["updates"]["rateLimitedUntil"].is_null());
+    }
+}
+
 // ---- one at a time, stopping, hanging up ------------------------------------------------
 
 /// A second repository whose list comes after `delay`: the skill `slow`.
@@ -523,9 +580,12 @@ async fn a_check_can_be_stopped() {
     assert_eq!(s.gh.asked("/repos/o/r/"), 0, "{:?}", s.gh.seen());
     let res = c.post_empty("/api/updates/cancel").await;
     assert_eq!(json(&res)["running"], false);
-    // What it found is kept.
+    // What it found is kept, but a stopped check is not a check of
+    // everything (U-2).
     let store = s.store().unwrap();
     assert!(store["lock"]["a/slow@HEAD"].is_object(), "{store}");
+    assert!(store.get("lastFullCheck").is_none(), "{store}");
+    assert!(c.assets().await["updates"]["checkedAt"].is_null());
 }
 
 /// `updates.json` has one writer at a time: an update applied while a
@@ -705,6 +765,51 @@ async fn update_plans_are_capped_and_the_restores_of_updates_count() {
         tree_of(&s.skill_dir("xlsx"))["SKILL.md"],
         skill_md("xlsx", "v1").as_bytes()
     );
+}
+
+/// A plan of an update that is refused, or a restore with nothing to put
+/// back, drops none of the two plans held: room is made only when the new
+/// plan starts to hold files (W-1).
+#[tokio::test]
+async fn a_plan_that_fails_drops_no_held_plan() {
+    let s = scenario().await;
+    let (_srv, c) = serve(&s).await;
+    // A backup whose restore finds nothing to do: updated, then restored.
+    let p = c.plan("pdf").await;
+    let res = c.apply(&p).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let b = json(&res)["backupId"].as_str().unwrap().to_string();
+    let res = c
+        .post_empty(&format!("/api/backups/{b}/restore-plan"))
+        .await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let res = c.apply(&json(&res)).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+
+    let held = [c.plan("pdf").await, c.plan("docx").await];
+    // An asset that is not there, and a restore with nothing to put back.
+    let res = c
+        .post("/api/update-plans", &j!({"assetId": "0123456789abcdef"}))
+        .await;
+    assert_ne!(res.status, 200, "{}", res.text());
+    let res = c
+        .post_empty(&format!("/api/backups/{b}/restore-plan"))
+        .await;
+    assert_ne!(res.status, 200, "{}", res.text());
+    assert!(
+        json(&res)["message"]["en"]
+            .as_str()
+            .is_some_and(|m| m.contains("nothing to restore")),
+        "{}",
+        res.text()
+    );
+    // Both are still held: the first applies, the second is stale (the
+    // lock file changed), not gone.
+    let res = c.apply(&held[0]).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let res = c.apply(&held[1]).await;
+    assert_eq!(res.status, 409, "{}", res.text());
+    assert_eq!(json(&res)["error"], "stale");
 }
 
 #[tokio::test]
