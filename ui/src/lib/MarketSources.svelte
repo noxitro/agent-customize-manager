@@ -51,7 +51,7 @@
         <tr class:problem={problem(s)}>
           <th scope="row">
             <span class="sname">{t(`msrc.${s.id}`)}</span>
-            {#if s.catalogs?.length}<span class="cats" translate="no">{s.catalogs.join('、')}</span>{/if}
+            {#if s.catalogs?.length}<span class="cats" translate="no">{s.catalogs.join(t('sep.list'))}</span>{/if}
           </th>
           <td class="r num">{fmtCount(s.count)}</td>
           <td>

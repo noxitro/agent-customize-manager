@@ -1,5 +1,6 @@
 // 探索の画面の開発用の合成データ(実在の掲載ではない)。vite dev のときだけ使う。
 import type { MarketDetail, MarketItem, MarketResponse, MarketSource } from '../src/lib/types';
+import { text } from './fixtures';
 
 const AT = '2026-11-15T03:20:00Z';
 
@@ -104,15 +105,20 @@ export function marketFixture(mode: string | null): MarketResponse {
       items: items.filter((i) => i.source !== 'mcp-registry' && i.source !== 'copilot-plugins'),
       sources: sources.map((s) =>
         s.id === 'mcp-registry'
-          ? { ...s, state: 'error', count: 0, origin: undefined, fetchedAt: null, catalogs: [], limited: undefined, messages: ['MCP Registry: 時間内に応答がありませんでした(合成の例)'] }
+          ? { ...s, state: 'error', count: 0, origin: undefined, fetchedAt: null, catalogs: [], limited: undefined, messages: [text('MCP Registry: 時間内に応答がありませんでした(合成の例)', 'MCP Registry: no response in time (synthetic example)')] }
           : s.id === 'copilot-plugins'
-            ? { ...s, state: 'error', count: 0, origin: undefined, fetchedAt: null, catalogs: [], messages: ['sample-copilot-market: 見つかりませんでした(HTTP 404)(合成の例)'] }
+            ? { ...s, state: 'error', count: 0, origin: undefined, fetchedAt: null, catalogs: [], messages: [text('sample-copilot-market: 見つかりませんでした(HTTP 404)(合成の例)', 'sample-copilot-market: not found (HTTP 404) (synthetic example)')] }
             : s.id === 'claude-plugins'
-              ? { ...s, state: 'partial', messages: ['second-sample-market: ネットワーク上の場所にあるため読みません(合成の例)'] }
+              ? { ...s, state: 'partial', messages: [text('second-sample-market: ネットワーク上の場所にあるため読みません(合成の例)', 'second-sample-market: acm does not read it because it is on a network location (synthetic example)')] }
             : s.id === 'skill-repos'
-              ? { ...s, state: 'stale', messages: ['example-org/sample-skills: 取得できなかったため、前回の取得分を表示しています。接続できませんでした(合成の例)'] }
+              ? { ...s, state: 'stale', messages: [
+                    text(
+                      'example-org/sample-skills: 取得できなかったため、前回の取得分を表示しています。接続できませんでした(合成の例)',
+                      'example-org/sample-skills: could not fetch it, so the previous copy is shown. Could not connect (synthetic example)',
+                    ),
+                  ] }
               : s.id === 'codex-plugins'
-                ? { ...s, state: 'none', count: 0, origin: undefined, fetchedAt: null, catalogs: [], messages: ['Codex に登録された marketplace はありません'] }
+                ? { ...s, state: 'none', count: 0, origin: undefined, fetchedAt: null, catalogs: [], messages: [text('Codex に登録された marketplace はありません', 'No marketplace is registered for Codex')] }
                 : s,
       ),
     };
@@ -125,7 +131,13 @@ export function marketDetail(id: string): MarketDetail | null {
   if (!it) return null;
   if (!it.hasDetail) return { id, description: it.description, truncated: false, fetchedAt: null };
   if (it.name === 'sample-slides') {
-    return { id, description: '', truncated: false, fetchedAt: null, message: 'SKILL.md を取得できませんでした。見つかりませんでした(HTTP 404)(合成の例)' };
+    return {
+      id,
+      description: '',
+      truncated: false,
+      fetchedAt: null,
+      message: text('SKILL.md を取得できませんでした。見つかりませんでした(HTTP 404)(合成の例)', 'Could not fetch SKILL.md. Not found (HTTP 404) (synthetic example)'),
+    };
   }
   const description = `${it.name} の説明(合成データ)`;
   return {

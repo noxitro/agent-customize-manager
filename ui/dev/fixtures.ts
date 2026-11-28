@@ -1,13 +1,26 @@
 // 開発用の合成データ(実在の PC の状態ではない)。vite dev のときだけ使う。
+import type { Text } from '../src/lib/text';
 import type { Asset, AssetsResponse, HarnessId, Reader, Scope, Source, UpdateState, Kind } from '../src/lib/types';
+
+/** サーバーの文の形(日本語と英語) */
+export const text = (ja: string, en: string): Text => ({ ja, en });
 
 const via = (h: HarnessId): Reader['via'] => (h === 'claude' || h === 'copilot' ? 'link' : 'shared');
 
 /** 切り替えられるか(実際の規則に近い合成。理由の文は開発用) */
 function switchOf(kind: Kind, h: HarnessId, scope: Scope): Pick<Reader, 'switchable' | 'reason'> {
-  if (h === 'strata') return { switchable: false, reason: 'Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)' };
-  if (kind === 'plugin' && h === 'opencode') return { switchable: false, reason: 'OpenCode のプラグインには無効の印がありません' };
-  if (scope !== 'user' && kind !== 'mcp') return { switchable: false, reason: 'プロジェクト単位の資産は、まだ切り替えられません' };
+  if (h === 'strata')
+    return {
+      switchable: false,
+      reason: text(
+        'Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)',
+        'acm cannot switch Strata yet (the app writes its settings back while it runs)',
+      ),
+    };
+  if (kind === 'plugin' && h === 'opencode')
+    return { switchable: false, reason: text('OpenCode のプラグインには無効の印がありません', 'OpenCode has no mark that disables a plugin') };
+  if (scope !== 'user' && kind !== 'mcp')
+    return { switchable: false, reason: text('プロジェクト単位の資産は、まだ切り替えられません', 'acm cannot switch project items yet') };
   return { switchable: true };
 }
 
@@ -90,7 +103,17 @@ const manual: Source = { kind: 'manual', label: '' };
 export const fixture: AssetsResponse = {
   harnesses: [
     { id: 'claude', name: 'Claude Code', detected: true },
-    { id: 'copilot', name: 'Copilot', detected: true, errors: ['~/.copilot/mcp-config.json を読めませんでした(JSON の形式が正しくありません)。合成データの例です。'] },
+    {
+      id: 'copilot',
+      name: 'Copilot',
+      detected: true,
+      errors: [
+        text(
+          '~/.copilot/mcp-config.json を読めませんでした(JSON の形式が正しくありません)。合成データの例です。',
+          'Could not read ~/.copilot/mcp-config.json (it is not valid JSON). This is synthetic data.',
+        ),
+      ],
+    },
     { id: 'opencode', name: 'OpenCode', detected: true },
     { id: 'codex', name: 'Codex', detected: true },
     { id: 'strata', name: 'Strata', detected: false },

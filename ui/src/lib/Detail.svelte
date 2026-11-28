@@ -276,7 +276,7 @@
       </button>
     </div>
     <p class="note" id="not-yet">
-      {#if asset.stashed}{t('detail.stashedNote')}{:else if !sw.length}{t('detail.noSwitch')}{:else if all === 'on' && onCount}{disableNote}。{/if}
+      {#if asset.stashed}{t('detail.stashedNote')}{:else if !sw.length}{t('detail.noSwitch')}{:else if all === 'on' && onCount}{disableNote}{/if}
       {t('detail.updateNotYet')}
     </p>
   </footer>

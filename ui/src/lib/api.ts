@@ -7,7 +7,9 @@ import type {
   MarketResponse,
   Plan,
   PlanRequest,
+  Prefs,
 } from './types';
+import { readPrefs } from './boot';
 import { isTextLike, type TextLike } from './text';
 
 export class AuthError extends Error {}
@@ -32,11 +34,6 @@ export class WriteError extends Error {
   constructor(
     public code: string,
     public problem: Problem,
-    /**
-     * 全文(サーバーの message)。{ja, en} ならサーバーは構造(problem)も返している。
-     * 文字列だけのとき(開発用の fixture)の仮の表示に使う
-     */
-    public text: TextLike = '',
   ) {
     super(code);
   }
@@ -46,21 +43,21 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== 
 const textOf = (v: unknown): TextLike => (isTextLike(v) ? v : undefined);
 
 /**
- * エラーの本文を読む。message は文字列(今のサーバー・開発用の fixture)と {ja, en} の両方を受ける。
- * lines が無いときは、message を 1 行にする。
+ * エラーの本文を読む。行ごとの文(lines)を使い、無いときだけ全文(message)を 1 行にする
+ * (lines を返さない古い acm.exe のため)。
  */
 function readError(data: Record<string, unknown>): WriteError {
-  const text = textOf(data.message);
+  const message = textOf(data.message);
   const lines = Array.isArray(data.lines) ? data.lines.filter(isTextLike).filter((l) => l != null && l !== '') : [];
   const problem: Problem = {
-    lines: lines.length ? lines : text ? [text] : [],
+    lines: lines.length ? lines : message ? [message] : [],
     state: textOf(data.state),
     left: Array.isArray(data.left) ? data.left.filter((p): p is string => typeof p === 'string') : [],
     backup: textOf(data.backup),
     backupDir: str(data.backupDir),
     cliOutput: str(data.cliOutput),
   };
-  return new WriteError(str(data.error) ?? 'internal', problem, text);
+  return new WriteError(str(data.error) ?? 'internal', problem);
 }
 
 async function req(path: string, init?: RequestInit): Promise<Response> {
@@ -124,6 +121,41 @@ export function restorePlan(id: string): Promise<Plan> {
 
 export async function shutdown(): Promise<void> {
   await req('/api/shutdown', { method: 'POST' });
+}
+
+/**
+ * 設定の API の結果。どの失敗も投げない(401 も期限切れの画面にしない。設定が保存できなくても画面は使える)。
+ * prefs: 保存されている設定の全体(読めなければ null)/ missing: API が無い(404・405。古い acm.exe)
+ */
+export type PrefsResult = { ok: true; prefs: Prefs | null } | { ok: false; missing: boolean };
+
+async function prefsCall(init?: RequestInit): Promise<PrefsResult> {
+  try {
+    const res = await fetch('/api/prefs', { credentials: 'same-origin', cache: 'no-store', ...init });
+    if (!res.ok) return { ok: false, missing: res.status === 404 || res.status === 405 };
+    const body: unknown = await res.json().catch(() => null);
+    return { ok: true, prefs: body !== null && typeof body === 'object' && !Array.isArray(body) ? readPrefs(body) : null };
+  } catch {
+    return { ok: false, missing: false };
+  }
+}
+
+/** 保存した設定を読む(meta が無いとき、起動時に 1 回だけ) */
+export function fetchPrefs(): Promise<PrefsResult> {
+  return prefsCall();
+}
+
+/**
+ * 変わったキーだけを送る(サーバーがキーごとにマージする)。keepalive なので、タブを閉じても送り切る
+ * (sendBeacon は POST しか送れない)
+ */
+export function patchPrefs(diff: Prefs): Promise<PrefsResult> {
+  return prefsCall({
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(diff),
+    keepalive: true,
+  });
 }
 
 export async function fetchContent(id: string): Promise<AssetContent> {

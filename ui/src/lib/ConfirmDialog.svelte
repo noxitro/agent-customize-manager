@@ -4,7 +4,7 @@
   import Modal from './Modal.svelte';
   import { AuthError, WriteError, applyPlan, type Problem } from './api';
   import { t, type Key } from './i18n.svelte';
-  import { tx, type TextLike } from './text';
+  import { tx } from './text';
   import { HARNESS_NAME, type ApplyResult, type Plan } from './types';
 
   let {
@@ -41,15 +41,15 @@
   type Phase = 'loading' | 'ready' | 'planError' | 'applying' | 'done' | 'failed';
   let phase = $state<Phase>('loading');
   let plan = $state<Plan | null>(null);
-  /** text はサーバーの全文(message)。problem はその構造(lines・state・backup など) */
-  let err = $state<{ code: string; problem: Problem; text: TextLike } | null>(null);
+  /** problem はサーバーが返した失敗の構造(lines・state・left・backup・cliOutput) */
+  let err = $state<{ code: string; problem: Problem } | null>(null);
   let result = $state<ApplyResult | null>(null);
   let headingEl: HTMLHeadingElement | undefined = $state();
   let actionEl: HTMLButtonElement | undefined = $state();
 
   function toErr(e: unknown) {
-    if (e instanceof WriteError) return { code: e.code, problem: e.problem, text: e.text };
-    return { code: 'internal', problem: { lines: [], left: [] }, text: '' };
+    if (e instanceof WriteError) return { code: e.code, problem: e.problem };
+    return { code: 'internal', problem: { lines: [], left: [] } };
   }
 
   async function load() {
@@ -104,68 +104,48 @@
     err != null && ['stale', 'digest_mismatch', 'plan_not_found'].includes(err.code),
   );
 
-  /** サーバーの全文(画面の言語で選ぶ) */
-  const errMessage = $derived(err ? tx(err.text) : '');
-  const errText = $derived.by(() => {
-    if (!err) return '';
-    const known: Record<string, Key> = {
-      stale: 'cf.err.stale',
-      verify_failed: 'cf.err.verify',
-      digest_mismatch: 'cf.err.expired',
-      plan_not_found: 'cf.err.expired',
-      network: 'cf.err.network',
-    };
-    const key = known[err.code];
-    return key ? t(key) : errMessage || t('cf.err.unknown');
-  });
   /**
-   * サーバーが失敗を構造(lines・state・left・backup・cliOutput)で返したか。
-   * 今のサーバーは message を {ja, en} で返す。開発用の fixture は文字列の message だけなので、仮の分け方で描く
+   * 画面の文で言い換える失敗。サーバーの state(「元に戻しました」「計画を作り直してください」)は
+   * 言い換えや「確かめ直す」のボタンと重なるので、これらのコードでは出さない
    */
-  const structured = $derived(err != null && err.text != null && typeof err.text === 'object');
+  const KNOWN: Record<string, Key> = {
+    stale: 'cf.err.stale',
+    verify_failed: 'cf.err.verify',
+    digest_mismatch: 'cf.err.expired',
+    plan_not_found: 'cf.err.expired',
+    network: 'cf.err.network',
+  };
+
   /**
-   * サーバーの文をそのまま出すとき(言い換えの無い失敗)は、1 文ずつに分けて先頭だけを太字にし、
-   * CLI の出力は別の枠に出す。「何が起きたか」「いまの状態」「どこに写しがあるか」を読み分けられるように。
-   * 構造で返したときはその順(何が起きたか → acm がどうしたか → 戻していないパス → 写しの場所 → CLI の出力)に描き、
-   * 文字列だけのときは仮に句点と CLI の出力の目印で分ける
+   * 失敗の描き方。サーバーが分けて返した順(何が起きたか → acm がどうしたか → 戻していないパス →
+   * 写しの場所 → CLI の出力)に、1 文ずつ別の行と枠で出す(句点では分けない)。先頭の行だけを太字にする。
+   * 文を選ぶ順は、知っているコードの言い換え → サーバーの lines → 「理由は分かりませんでした」
    */
-  const CLI_MARK = 'CLI の出力: ';
-  const raw = $derived(err != null && !['stale', 'verify_failed', 'digest_mismatch', 'plan_not_found', 'network'].includes(err.code) && !!errMessage);
-  const errLines = $derived.by(() => {
-    const none = { left: [] as string[], backup: '' };
-    if (!raw || !err) return { lines: [errText], out: '', ...none };
-    if (structured) {
-      const p = err.problem;
-      const lines = p.lines.map(tx).filter(Boolean);
-      const state = tx(p.state);
-      return {
-        lines: [...(lines.length ? lines : [t('cf.err.unknown')]), ...(state ? [state] : [])],
-        left: p.left,
-        backup: tx(p.backup),
-        out: p.cliOutput ?? '',
-      };
+  const errView = $derived.by(() => {
+    if (!err) return null;
+    const p = err.problem;
+    const lines = p.lines.map(tx).filter(Boolean);
+    let head: string;
+    let detail: string[];
+    let state = '';
+    if (err.code === 'stale') {
+      // ファイルが変わった・CLI の起動先が変わったの両方がこのコード。どちらかはサーバーの行が言う
+      head = lines[0] ?? t('cf.err.stale');
+      detail = [...lines.slice(1), t('cf.err.staleNothing')];
+    } else if (err.code === 'verify_failed') {
+      // どのファイルが違ったかは、サーバーの行が言う
+      head = t('cf.err.verify');
+      detail = lines;
+    } else if (KNOWN[err.code]) {
+      head = t(KNOWN[err.code]);
+      detail = [];
+    } else {
+      head = lines[0] ?? t('cf.err.unknown');
+      detail = lines.slice(1);
+      state = tx(p.state);
     }
-    const at = errText.indexOf(CLI_MARK);
-    const main = at < 0 ? errText : errText.slice(0, at);
-    const lines = main
-      .split('。')
-      .map((x) => x.trim())
-      .filter(Boolean)
-      .map((x) => `${x}。`);
-    return { lines: lines.length ? lines : [errText], out: at < 0 ? '' : errText.slice(at + CLI_MARK.length), ...none };
+    return { head, detail, state, left: p.left, backup: tx(p.backup), out: p.cliOutput ?? '', backupDir: p.backupDir };
   });
-  /**
-   * サーバーの文(どのファイルかなど)。言い換えと重ならないときだけ添える。
-   * 構造で返したときは lines だけにし、state(「計画を作り直してください」など)は言い換えと重なるので出さない
-   */
-  const errDetail = $derived.by((): string[] => {
-    if (!err || !known(err.code)) return [];
-    if (structured) return err.problem.lines.map(tx).filter(Boolean);
-    return errMessage ? [errMessage] : [];
-  });
-  function known(code: string) {
-    return ['stale', 'verify_failed'].includes(code);
-  }
 
   const stateText = (v: boolean | null | undefined, after: boolean) =>
     v === true ? t('cf.state.on') : v === false ? t('cf.state.off') : after ? t('cf.state.unknown') : t('cf.state.was');
@@ -227,20 +207,21 @@
       <p class="msg ok">{t('cf.doneBackup', { dir: result.backupDir })}</p>
     {/if}
   </div>
-  {#if (phase === 'failed' || phase === 'planError') && err}
+  {#if (phase === 'failed' || phase === 'planError') && errView}
     <div class="alert" role="alert">
       <Icon name="alert" size={15} />
       <div>
-        {#each errLines.lines as line, i (i)}<p class:detail={i > 0}>{line}</p>{/each}
-        {#each errDetail as line, i (i)}<p class="detail">{line}</p>{/each}
-        {#if errLines.left.length}
+        <p>{errView.head}</p>
+        {#each errView.detail as line, i (i)}<p class="detail">{line}</p>{/each}
+        {#if errView.state}<p class="detail">{errView.state}</p>{/if}
+        {#if errView.left.length}
           <p class="detail">{t('cf.err.left')}</p>
-          <ul class="left" translate="no">{#each errLines.left as p, i (i)}<li>{p}</li>{/each}</ul>
+          <ul class="left" translate="no">{#each errView.left as p, i (i)}<li>{p}</li>{/each}</ul>
         {/if}
-        {#if errLines.backup}<p class="detail">{errLines.backup}</p>{/if}
-        {#if errLines.out}
+        {#if errView.backup}<p class="detail">{errView.backup}</p>{/if}
+        {#if errView.out}
           <p class="detail out-title">{t('cf.cliOutput')}</p>
-          <code class="out" translate="no">{errLines.out}</code>
+          <code class="out" translate="no">{errView.out}</code>
         {/if}
       </div>
     </div>
@@ -345,7 +326,8 @@
       <button type="button" class="plain" onclick={cancel}>{t('cf.cancel')}</button>
     {:else}
       <button type="button" class="plain" bind:this={actionEl} onclick={close}>{t('cf.close')}</button>
-      {#if phase === 'failed' && onbackups}
+      <!-- 書き換える前の写しが残っている失敗(CLI の失敗・戻し切れなかった失敗)だけ -->
+      {#if phase === 'failed' && onbackups && errView?.backupDir}
         <button type="button" class="plain" onclick={onbackups}><Icon name="history" size={14} />{t('cf.openBackups')}</button>
       {/if}
       {#if phase === 'done' && result && onundo}

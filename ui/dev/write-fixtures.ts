@@ -1,22 +1,60 @@
 // 開発サーバーだけで使う書き込み API の代役(合成データ。実際のファイルには何も書かない)。
+// サーバーの文は {ja, en}、失敗はサーバーと同じ構造(lines・state・left・backup・backupDir・cliOutput)で返す。
 // ?mode=planfail: 計画を作れない / ?mode=stale: 適用の直前にファイルが変わった /
-// ?mode=applyfail: 書いた後の確認で違った / ?mode=clifail: CLI が狙った状態にしなかった /
+// ?mode=stalecli: 適用の直前に CLI の起動先が変わった / ?mode=applyfail: 書いた後の確認で違った /
+// ?mode=clifail: CLI が狙った状態にしなかった(CLI の計画のとき)/ ?mode=rollbackfail: 失敗して戻し切れなかった /
 // ?mode=empty: バックアップなし
-import type { Asset, AssetsResponse, Backup, CliCommand, HarnessId, Plan, PlanFile, PlanRequest } from '../src/lib/types';
+import type { Text } from '../src/lib/text';
+import { HARNESS_NAME, type Asset, type AssetsResponse, type Backup, type CliCommand, type HarnessId, type Plan, type PlanFile, type PlanRequest } from '../src/lib/types';
+import { text } from './fixtures';
 
-const plans = new Map<string, { plan: Plan; req?: PlanRequest; restore?: string }>();
-const backups: Backup[] = [
+type DevBackup = Backup & { title: Text };
+
+const plans = new Map<string, { plan: Plan; title: Text; req?: PlanRequest; restore?: string }>();
+const backups: DevBackup[] = [
   {
     id: '20261114-091500-a1b2c3',
     createdAt: '2026-11-14T09:15:00Z',
     kind: 'toggle',
-    title: '「pdf」を Claude Code で無効にする',
+    title: text('「pdf」を Claude Code で無効にする', 'Disable “pdf” in Claude Code'),
     status: 'applied',
     dir: '~/.acm/backups/20261114-091500-a1b2c3',
     files: ['~/.claude/settings.json'],
   },
 ];
 let seq = 0;
+
+/** 失敗の構造(サーバーの Problem と同じ) */
+interface Fail {
+  lines: Text[];
+  state?: Text;
+  left?: string[];
+  backup?: { dir: string; text: Text };
+  cliOutput?: string;
+}
+
+/** サーバーのエラーの本文と同じ形。message は lines・state・戻していないパス・backup をつないだ全文 */
+function fail(status: number, error: string, p: Fail): { status: number; body: unknown } {
+  const left = p.left?.length
+    ? [text(`元に戻していないパス: ${p.left.join('、')}。`, `Paths acm did not put back: ${p.left.join(', ')}.`)]
+    : [];
+  const parts = [...p.lines, ...(p.state ? [p.state] : []), ...left, ...(p.backup ? [p.backup.text] : [])];
+  const body: Record<string, unknown> = {
+    error,
+    message: text(parts.map((x) => x.ja).join(''), parts.map((x) => x.en).join(' ')),
+    lines: p.lines,
+  };
+  if (p.state) body.state = p.state;
+  if (p.left?.length) body.left = p.left;
+  if (p.backup) {
+    body.backup = p.backup.text;
+    body.backupDir = p.backup.dir;
+  }
+  if (p.cliOutput) body.cliOutput = p.cliOutput;
+  return { status, body };
+}
+
+const REPLAN = text('計画を作り直してください。', 'Check again.');
 
 const CONFIG: Record<HarnessId, string> = {
   claude: '~/.claude/settings.json',
@@ -45,9 +83,13 @@ function commandFor(a: Asset, h: HarnessId, on: boolean): CliCommand | null {
         harness: h,
         program: 'copilot',
         args: ['plugin', verb, pluginKey(a)],
-        resolved: '~/AppData/Roaming/npm/node_modules/@github/copilot/npm-loader.js(C:/Program Files/nodejs/node.exe で実行)',
+        resolved: '~/AppData/Roaming/npm/node_modules/@github/copilot/npm-loader.js',
+        runner: 'C:/Program Files/nodejs/node.exe',
       };
 }
+
+const ledgerNote = (n: number) =>
+  text(`台帳を更新します(${n} 件を記録)`, n === 1 ? 'Updates the ledger (1 entry recorded)' : `Updates the ledger (${n} entries recorded)`);
 
 function fileFor(a: Asset, h: HarnessId, on: boolean): PlanFile[] {
   const q = JSON.stringify(a.name);
@@ -58,20 +100,32 @@ function fileFor(a: Asset, h: HarnessId, on: boolean): PlanFile[] {
   if (a.stashed) {
     return [
       { path: a.path ?? CONFIG[h], action: 'edit', role: 'config', lines: [{ key: `mcpServers.${a.name}`, after: '{"command": "uvx", "args": ["••••", "••••"], "env": {"DB_PATH": "••••"}}' }] },
-      { path: '~/.acm/disabled/ledger.json', action: 'edit', role: 'ledger', lines: [], summary: '台帳を更新します(0 件を記録)' },
+      { path: '~/.acm/disabled/ledger.json', action: 'edit', role: 'ledger', lines: [], summary: ledgerNote(0) },
     ];
   }
   if (a.kind === 'mcp' && h === 'claude' && a.scope === 'user') {
     return [
       { path: '~/.claude.json', action: 'edit', role: 'config', lines: [{ key: `mcpServers.${a.name}`, before: '{"type": "stdio", "command": "node.exe", "args": ["••••"], "env": {"API_KEY": "••••"}}' }] },
-      { path: '~/.acm/disabled/ledger.json', action: 'create', role: 'ledger', lines: [], summary: '台帳を更新します(1 件を記録)' },
+      { path: '~/.acm/disabled/ledger.json', action: 'create', role: 'ledger', lines: [], summary: ledgerNote(1) },
     ];
   }
   if (a.kind === 'agent' && h === 'copilot') {
     return [
-      { path: `~/.acm/disabled/0f1e2d3c4b5a6978/${a.name}.agent.md`, action: 'create', role: 'stash', lines: [], summary: '退避したファイルの置き場所(acm が管理)' },
-      { path: `~/.copilot/agents/${a.name}.agent.md`, action: 'delete', role: 'file', lines: [], summary: '1,204 バイトのファイルを消します' },
-      { path: '~/.acm/disabled/ledger.json', action: 'create', role: 'ledger', lines: [], summary: '台帳を更新します(1 件を記録)' },
+      {
+        path: `~/.acm/disabled/0f1e2d3c4b5a6978/${a.name}.agent.md`,
+        action: 'create',
+        role: 'stash',
+        lines: [],
+        summary: text('退避したファイルの置き場所(acm が管理)', 'Where the moved file is kept (managed by acm)'),
+      },
+      {
+        path: `~/.copilot/agents/${a.name}.agent.md`,
+        action: 'delete',
+        role: 'file',
+        lines: [],
+        summary: text('1,204 バイトのファイルを消します', 'Deletes a 1,204-byte file'),
+      },
+      { path: '~/.acm/disabled/ledger.json', action: 'create', role: 'ledger', lines: [], summary: ledgerNote(1) },
     ];
   }
   const key: Record<HarnessId, string> = {
@@ -92,36 +146,68 @@ function fileFor(a: Asset, h: HarnessId, on: boolean): PlanFile[] {
   return [{ path: CONFIG[h], action: 'edit', role: 'config', lines: [line] }];
 }
 
-function newPlan(p: Omit<Plan, 'id' | 'digest' | 'createdAt' | 'backupDir'>): Plan {
+function newPlan(p: Omit<Plan, 'id' | 'digest' | 'createdAt' | 'backupDir' | 'masked'>): Plan {
   const id = `dev${++seq}`;
   const stamp = `20261115-1${String(seq).padStart(5, '0')}-dev${seq}`;
-  return { ...p, id, digest: `digest-${id}`, createdAt: new Date().toISOString(), backupDir: `~/.acm/backups/${stamp}` };
+  // サーバーと同じく、差分のどこかに伏せ字があれば masked
+  const masked = p.files.some((f) => f.lines.some((l) => `${l.before ?? ''}${l.after ?? ''}`.includes('••••')));
+  return { ...p, id, digest: `digest-${id}`, createdAt: new Date().toISOString(), backupDir: `~/.acm/backups/${stamp}`, masked };
+}
+
+/** 切り替えの題名(サーバーの Subject::title と同じ形) */
+function toggleTitle(name: string, hs: HarnessId[], on: boolean): Text {
+  const ja = hs.map((h) => HARNESS_NAME[h]).join('・');
+  const en = hs.map((h) => HARNESS_NAME[h]).join(', ');
+  return on ? text(`「${name}」を ${ja} で有効にする`, `Enable “${name}” in ${en}`) : text(`「${name}」を ${ja} で無効にする`, `Disable “${name}” in ${en}`);
 }
 
 export function makePlan(data: AssetsResponse, req: PlanRequest, mode: string | null): { status: number; body: unknown } {
   const a = data.assets.find((x) => x.id === req.assetId);
-  if (!a) return { status: 404, body: { error: 'not_found', message: 'この資産は見つかりません。一覧を読み直してください' } };
+  if (!a) {
+    return fail(404, 'not_found', {
+      lines: [text('この資産は見つかりません。', 'acm cannot find this asset.'), text('一覧を読み直してください。', 'Reload the list.')],
+    });
+  }
   if (mode === 'planfail') {
-    return { status: 422, body: { error: 'parse', message: '~/.copilot/settings.json を読めませんでした(形式が正しくありません)' } };
+    return fail(422, 'parse', {
+      lines: [text('~/.copilot/settings.json を読めませんでした(形式が正しくありません)。', 'Could not read ~/.copilot/settings.json (it is not valid JSON).')],
+    });
   }
   const want = (h: HarnessId) => !req.harnesses || req.harnesses.includes(h);
   const rs = a.readers.filter((r) => want(r.harness) && r.enabled !== req.enabled);
   const go = rs.filter((r) => r.switchable);
-  const skipped = rs.filter((r) => !r.switchable).map((r) => ({ harness: r.harness, reason: r.reason ?? '' }));
+  // 合成データの理由はどれも {ja, en}(fixtures.ts の switchOf)
+  const skipped = rs.filter((r) => !r.switchable).map((r) => ({ harness: r.harness, reason: (r.reason as Text | undefined) ?? text('', '') }));
   if (!go.length) {
     return skipped.length
-      ? { status: 422, body: { error: 'not_switchable', message: skipped[0].reason } }
-      : { status: 409, body: { error: 'nothing_to_do', message: req.enabled ? 'すでに有効です' : 'すでに無効です' } };
+      ? fail(422, 'not_switchable', { lines: [skipped[0].reason] })
+      : fail(409, 'nothing_to_do', {
+          lines: [req.enabled ? text('すでに有効です。', 'It is already enabled.') : text('すでに無効です。', 'It is already disabled.')],
+        });
   }
-  const notes: string[] = [];
+  const notes: Text[] = [];
   if (a.kind === 'mcp' && a.scope === 'user' && go.some((r) => r.harness === 'claude') && !req.enabled) {
-    notes.push('Claude Code には、この MCP サーバーを全体で無効にする印がありません。設定から項目を外して ~/.acm/disabled/ledger.json に記録し、有効にするときに同じ場所へ戻します');
+    notes.push(
+      text(
+        'Claude Code には、この MCP サーバーを全体で無効にする印がありません。設定から項目を外して ~/.acm/disabled/ledger.json に記録し、有効にするときに同じ場所へ戻します',
+        'Claude Code has no mark that disables this MCP server everywhere. acm removes the entry from the settings, records it in ~/.acm/disabled/ledger.json, and puts it back in the same place when you enable it',
+      ),
+    );
   }
   const commands = go.map((r) => commandFor(a, r.harness, req.enabled)).filter((c): c is CliCommand => c !== null);
-  if (commands.length) notes.push(`${commands[0].harness === 'claude' ? 'Claude Code' : 'Copilot'} の公式の CLI で切り替えます。acm は設定ファイルを書かず、実行の後に結果を確かめます`);
+  if (commands.length) {
+    const name = HARNESS_NAME[commands[0].harness];
+    notes.push(
+      text(
+        `${name} の公式の CLI で切り替えます。acm は設定ファイルを書かず、実行の後に結果を確かめます`,
+        `acm switches it with the official ${name} CLI. acm does not write the settings file; it checks the result after the run`,
+      ),
+    );
+  }
+  const title = toggleTitle(a.name, go.map((r) => r.harness), req.enabled);
   const plan = newPlan({
     kind: 'toggle',
-    title: '',
+    title,
     assetId: a.id,
     enabled: req.enabled,
     effects: go.map((r) => ({ harness: r.harness, before: r.enabled, after: req.enabled })),
@@ -130,16 +216,17 @@ export function makePlan(data: AssetsResponse, req: PlanRequest, mode: string | 
     notes,
     commands,
   });
-  plans.set(plan.id, { plan, req });
+  plans.set(plan.id, { plan, title, req });
   return { status: 200, body: plan };
 }
 
 export function restorePlanOf(id: string): { status: number; body: unknown } {
   const b = backups.find((x) => x.id === id);
-  if (!b) return { status: 404, body: { error: 'not_found', message: 'このバックアップは見つかりません' } };
+  if (!b) return fail(404, 'not_found', { lines: [text('このバックアップは見つかりません。', 'acm cannot find this backup.')] });
+  const title = text(`バックアップから戻す: ${b.title.ja}`, `Restore from backup: ${b.title.en}`);
   const plan = newPlan({
     kind: 'restore',
-    title: `バックアップから戻す: ${b.title}`,
+    title,
     effects: [{ harness: 'claude', before: false, after: true, asset: { id: 'skill:pdf', kind: 'skill', name: 'pdf' } }],
     skipped: [],
     files: b.files.map((path) => ({
@@ -147,26 +234,73 @@ export function restorePlanOf(id: string): { status: number; body: unknown } {
       action: 'edit',
       role: 'config',
       lines: [{ key: 'skillOverrides.pdf', before: '"off"' }],
-      warning: path.endsWith('.claude.json') ? 'acm が書いた後にも変わっています。戻すと、その後の変更も消えます' : undefined,
+      warning: path.endsWith('.claude.json')
+        ? text('acm が書いた後にも変わっています。戻すと、その後の変更も消えます', 'It changed again after acm wrote it. Restoring also removes those later changes')
+        : undefined,
     })),
     notes: [],
   });
-  plans.set(plan.id, { plan, restore: id });
+  plans.set(plan.id, { plan, title, restore: id });
   return { status: 200, body: plan };
 }
 
 /** 適用: 合成データの状態を変え、バックアップを 1 件足す */
 export function applyPlanOf(data: AssetsResponse, id: string, digest: string, mode: string | null): { status: number; body: unknown } {
   const held = plans.get(id);
-  if (!held) return { status: 404, body: { error: 'plan_not_found', message: '計画の期限が切れたか、すでに使われました。作り直してください' } };
-  if (digest !== held.plan.digest) return { status: 409, body: { error: 'digest_mismatch', message: '確認した内容と計画が一致しません。作り直してください' } };
-  plans.delete(id);
-  if (mode === 'stale') return { status: 409, body: { error: 'stale', message: '~/.claude.json が計画の後に変わりました。計画を作り直してください' } };
-  if (mode === 'applyfail') return { status: 500, body: { error: 'verify_failed', message: '書いた後の確認で ~/.claude/settings.json が計画と違いました。元に戻しました' } };
-  if (mode === 'clifail' && held.plan.commands?.length) {
-    return { status: 502, body: { error: 'cli_failed', message: 'claude を実行しましたが(終了コード 1)、~/.claude/settings.json の enabledPlugins."frontend-design@claude-plugins-official" が求めた状態になっていません。acm は元に戻していません。書き換える前の設定は ~/.acm/backups/20261116-100000-dev1 にあります。CLI の出力: {"command":"disable","outcome":"failed","message":"Plugin is not installed at user scope"}(合成データ)' } };
+  if (!held) {
+    return fail(404, 'plan_not_found', {
+      lines: [text('計画の期限が切れたか、すでに使われました。', 'The plan has expired or was already used.')],
+      state: REPLAN,
+    });
   }
-  const { plan, req } = held;
+  if (digest !== held.plan.digest) {
+    return fail(409, 'digest_mismatch', {
+      lines: [text('確認した内容と計画が一致しません。', 'What you checked does not match the plan.')],
+      state: REPLAN,
+    });
+  }
+  plans.delete(id);
+  const dir = held.plan.backupDir;
+  if (mode === 'stale') {
+    return fail(409, 'stale', { lines: [text('~/.claude.json が計画の後に変わりました。', '~/.claude.json changed after the plan was made.')], state: REPLAN });
+  }
+  if (mode === 'stalecli') {
+    return fail(409, 'stale', {
+      lines: [text('CLI(claude)の起動先が計画の後に変わりました。', 'The program the claude CLI runs changed after the plan was made.')],
+      state: REPLAN,
+    });
+  }
+  if (mode === 'applyfail') {
+    return fail(500, 'verify_failed', {
+      lines: [text('書いた後の確認で ~/.claude/settings.json が計画と違いました。', 'After writing, ~/.claude/settings.json did not match the plan.')],
+      state: text('元に戻しました。', 'acm put everything back.'),
+    });
+  }
+  if (mode === 'clifail' && held.plan.commands?.length) {
+    return fail(502, 'cli_failed', {
+      lines: [
+        text(
+          'claude を実行しましたが(終了コード 1)、~/.claude/settings.json の enabledPlugins."frontend-design@claude-plugins-official" が求めた状態になっていません。',
+          'Ran claude (exit code 1), but enabledPlugins."frontend-design@claude-plugins-official" in ~/.claude/settings.json is not in the requested state.',
+        ),
+      ],
+      state: text('acm は元に戻していません。', 'acm has not undone anything.'),
+      backup: { dir, text: text(`書き換える前の設定は ${dir} にあります。`, `The settings from before the change are in ${dir}.`) },
+      cliOutput: '{"command":"disable","outcome":"failed","message":"Plugin is not installed at user scope"} (synthetic)',
+    });
+  }
+  if (mode === 'rollbackfail') {
+    return fail(500, 'rollback_failed', {
+      lines: [text('書き込みに失敗しました。', 'The write failed.'), text('~/.codex/config.toml を書き込みできませんでした。', 'Could not write ~/.codex/config.toml.')],
+      state: text(
+        '一部のパスを元に戻せませんでした(ほかのプログラムが書き換えていたか、読めなかったか、書き戻せなかったため)。',
+        'acm could not put some paths back (another program had changed them, or acm could not read or write them).',
+      ),
+      left: ['~/.codex/config.toml', '~/.acm/disabled/ledger.json'],
+      backup: { dir, text: text(`書き換える前のファイルは ${dir} にあります。`, `The files from before the change are in ${dir}.`) },
+    });
+  }
+  const { plan, req, title } = held;
   if (req) {
     const a = data.assets.find((x) => x.id === req.assetId);
     if (a) {
@@ -179,12 +313,11 @@ export function applyPlanOf(data: AssetsResponse, id: string, digest: string, mo
       if (req.enabled && a.stashed) a.stashed = false;
     }
   }
-  const dir = plan.backupDir;
   backups.unshift({
     id: dir.split('/').pop() ?? id,
     createdAt: new Date().toISOString(),
     kind: plan.kind,
-    title: plan.title || `${plan.enabled ? '有効' : '無効'}にする(開発用)`,
+    title,
     status: 'applied',
     dir,
     files: plan.files.map((f) => f.path),

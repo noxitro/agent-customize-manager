@@ -25,6 +25,7 @@
   } from './lib/filters';
   import { fmtCount, fmtDateTime, i18n, t } from './lib/i18n.svelte';
   import { market, matchesMarket } from './lib/market.svelte';
+  import { current as currentPrefs, flushPrefs, loaded, setPref } from './lib/prefs.svelte';
   import { hasUpdate, isDisabled, isUnknownState } from './lib/labels';
   import { tx } from './lib/text';
   import {
@@ -43,19 +44,21 @@
 
   type Load = 'loading' | 'ready' | 'error' | 'auth';
 
+  /** 起動時の種類タブと並べ替え(保存した設定。無ければ既定)。view は保存しない */
+  const start = currentPrefs();
   let load = $state<Load>('loading');
   let data = $state<AssetsResponse>({ assets: [], harnesses: [] });
   let view = $state<View>('mine');
-  let kind = $state<Kind>('skill');
+  let kind = $state<Kind>(start.kind);
   /** 検索語は画面ごとに持つ(自分のもの・探索) */
   let queries = $state<Record<View, string>>({ mine: '', explore: '' });
-  let marketKind = $state<MarketKind>('mcp');
+  let marketKind = $state<MarketKind>(start.marketKind);
   let marketOverlay = $state(false);
   let scope = $state<ScopeFilter>('all');
   /** 選んだハーネス。空なら絞り込まない */
   let harnessSel = $state<HarnessId[]>([]);
   let stateSel = $state<StateFilter>('all');
-  let sort = $state<SortKey>('updated');
+  let sort = $state<SortKey>(start.sort);
   let selectedId = $state<string | null>(null);
   let overlayOpen = $state(false);
   let quit = $state<QuitState>('idle');
@@ -110,6 +113,11 @@
   $effect(() => {
     endHeading?.focus();
   });
+
+  // 種類タブと並べ替えを覚える(保存済みと同じ値なら送らないので、起動しただけでは送らない)
+  $effect(() => setPref('kind', kind));
+  $effect(() => setPref('sort', sort));
+  $effect(() => setPref('marketKind', marketKind));
 
   /** 検索語に合う資産(種類をまたぐ)。タブの件数と「ほかの種類に一致」に使う */
   const searching = $derived(queries.mine.trim() !== '');
@@ -223,6 +231,8 @@
   async function doQuit() {
     quit = 'running';
     try {
+      // 直前に変えた設定を送り切ってから止める(待つのは長くても 1.5 秒)
+      await Promise.race([flushPrefs(), new Promise((ok) => setTimeout(ok, 1500))]);
       await shutdown();
       quit = 'done';
     } catch (e) {
@@ -376,6 +386,13 @@
     sync();
     mq.addEventListener('change', sync);
     reload();
+    // 開発サーバー(meta が無い)では、後から読んだ設定で、まだ変えていない値だけを置き換える
+    loaded.then((p) => {
+      if (!p) return;
+      if (p.kind && kind === start.kind) selectKind(p.kind);
+      if (p.sort && sort === start.sort) sort = p.sort;
+      if (p.marketKind && marketKind === start.marketKind) marketKind = p.marketKind;
+    });
     return () => {
       mq.removeEventListener('change', sync);
       document.removeEventListener('visibilitychange', onreturn);
