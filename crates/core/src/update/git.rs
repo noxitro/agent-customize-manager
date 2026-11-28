@@ -28,46 +28,95 @@
 //! 6. `cat-file -e` and `rev-list --left-right --count`: behind (with the
 //!    count when the commits are here already), ahead or diverged.
 //!
-//! Every command gets [`crate::cli::git_args`] (no hooks, no fsmonitor, no
-//! prompt) and [`crate::paths::Paths::git_env`] for reading (no optional
-//! locks), and runs only in a tree whose `.git` folder is right in its
-//! toplevel, with that toplevel's parent as `GIT_CEILING_DIRECTORIES`: git
-//! never looks for a repository above it (a home kept in git, the real
-//! profile of a test). Output cut at the limit gives no result (`git_failed`), since
+//! Every command gets [`crate::cli::GIT_SAFE_CONFIG`] (no hooks, no
+//! fsmonitor, no prompt) and [`crate::paths::Paths::git_env`] for reading
+//! (no optional locks), and runs only in a tree whose `.git` folder is
+//! right in its toplevel, with that toplevel's parent as
+//! `GIT_CEILING_DIRECTORIES` ([`tree_env`]): git never looks for a
+//! repository above it (a home kept in git, the real profile of a test).
+//! Each command has its own time limit ([`GitLimits`]). Output cut at the
+//! limit gives no result (`git_failed`; `too_large` for a plan), since
 //! what was cut could change the answer. git's messages go to the log only
-//! masked ([`mask_output`]: addresses without user, password or query, user
-//! folders hidden); the records ([`super::state::GitRecord`]) hold codes,
-//! commits and the host only.
+//! masked ([`mask_output`]: addresses without user, password or query,
+//! user folders hidden); the records ([`super::state::GitRecord`]) hold
+//! codes, commits and the host only.
 //!
 //! A record is laid over the list ([`view`]) only while the `HEAD` read
 //! from the files of `.git` is still the one checked. A repository whose
 //! references are kept as a reftable has no such fingerprint and is not
 //! checked.
 //!
-//! A plan (stage 2) fetches the objects only (`--refmap=`, no ref written),
-//! shows the commits and files that change and the settings that start
-//! programs ([`disclosed_config`]), and runs one command:
-//! `git merge --ff-only --no-overwrite-ignore <sha>`
-//! ([`crate::write::engine::Expect::GitFastForward`]); its undo is
-//! `git reset --keep <from>` ([`crate::write::engine::Expect::GitResetKeep`]).
-//! Those parts are not here yet.
+//! A plan ([`plan`], P5c) reads the tree as a check does and refuses what
+//! stops an update (uncommitted changes in tracked files with their paths,
+//! a lock, a detached `HEAD`, no upstream, a shallow clone). It asks the
+//! remote for its commit `X` (`ls-remote`), then fetches the objects only
+//! (`fetch --refmap= --no-tags --no-recurse-submodules
+//! --no-write-fetch-head --no-auto-maintenance`: no ref, no `FETCH_HEAD`;
+//! this writes to `.git/objects` before the person confirms, and a fetch
+//! stopped halfway may leave a `tmp_pack` there). `X` must be here then
+//! (`remote_moved` otherwise, a new plan gets through) and descend from
+//! `HEAD` (`git_diverged`). What the fast-forward brings is read before
+//! the person confirms: the commits (at most [`MAX_COMMITS`], their
+//! subjects on one line, not translated), the files (`diff --raw`: a new
+//! symbolic link is `git_symlink`, a submodule `git_gitlink`; files that
+//! become or stop being executable are named), their `filter` attribute
+//! at `X` (`check-attr --source`, in as many runs as the length of a
+//! Windows command line needs: `lfs` is `git_lfs`, any other filter
+//! `git_filter`), the skills whose `SKILL.md` gets another name or goes
+//! away, the settings that start programs ([`disclosed_config`]), the
+//! hooks the repository has, and files here that are not tracked but in
+//! the way of files the update adds.
+//!
+//! Its one command is `git -c merge.autoStash=false merge --ff-only
+//! --no-overwrite-ignore --no-edit --no-stat X` in the toplevel
+//! ([`command`], [`Expect::GitFastForward`]): git never overwrites an
+//! ignored or untracked file, nor anything when the histories diverged.
+//! Right before it ([`precheck`]) `HEAD`, the branch, the clean tracked
+//! files and `X` are read again (`stale` otherwise, and nothing runs), and
+//! no other git may hold `.git/index.lock` (`git_locked`). After it
+//! ([`verify`]) `HEAD` must be `X` on the same branch; changes git shows
+//! in tracked files then are a caution only (a new `.gitattributes` can
+//! make them appear). A failure is not undone: acm says where `HEAD` is,
+//! and a command stopped at its time limit may leave the tree partway with
+//! its `index.lock` (acm removes and repairs nothing).
+//!
+//! No file is copied to the backup: the commit before the update stays in
+//! the history and the reflog, and the backup's subject records where
+//! (`GitUndo`: toplevel, `.git`, branch, remote, host, from, to, the
+//! assets). Its undo is `git reset --keep <from>`
+//! ([`Expect::GitResetKeep`], made by [`command`] as well; [`precheck`]
+//! and [`verify`] check it the same way, without asking for clean files:
+//! `--keep` itself stops before it would lose a change).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use serde::Serialize;
+
 use crate::cli::{self, ChildEnv, LaunchSpec, ResolveError, RunError, RunLimits, RunOutput};
-use crate::model::{Asset, AssetsResponse, GitFacts, UpdateCode, UpdateMethod, UpdateState};
+use crate::market::text::line;
+use crate::model::{
+    Asset, AssetsResponse, GitFacts, HarnessId, Origin, UpdateCode, UpdateMethod, UpdateState,
+};
 use crate::paths::{GitPhase, Paths};
+use crate::scan::frontmatter::{self, Parsed};
 use crate::scan::mcp::mask_url;
-use crate::scan::util::{iso8601, mask_user_dirs, strip_verbatim};
+use crate::scan::util::{Display, iso8601, mask_user_dirs, strip_verbatim};
 use crate::text::Text;
-use crate::write::engine::{CliCommand, Plan, WriteError};
+use crate::text::update::git_plan;
+use crate::write::display::MAX_FOLDER_PATHS;
+use crate::write::engine::{CliCommand, Expect, Plan, PlanKind, WriteError};
+use crate::write::subject::{GitUndo, Subject, UpdateSubject};
 
 use super::names;
 use super::state::{GitRecord, Relation, Store};
-use super::{CheckCtx, CheckPart, UpdateError, Verified};
+use super::{
+    CheckCtx, CheckPart, CommitInfo, Commits, GitPlanInfo, NetworkUse, OutcomeKind, UndoScope,
+    UpdateError, UpdateOutcome, UpdatePlanInfo, Verified,
+};
 
 /// The oldest git acm runs (`check-attr --source` of the plans).
 pub const MIN_VERSION: (u32, u32) = (2, 40);
@@ -75,16 +124,40 @@ pub const MIN_VERSION: (u32, u32) = (2, 40);
 /// Working trees checked at the same time.
 pub const PARALLEL: usize = 4;
 
-/// The limits of the commands of a check.
+/// Commits a plan lists (all are counted).
+pub const MAX_COMMITS: usize = 50;
+
+/// Time limit of the fast-forward of an update.
+pub const MERGE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Time limit of `reset --keep`, the undo of an update.
+pub const RESET_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Characters of a command line on Windows (32,767), less some room.
+pub const MAX_COMMAND_LINE: usize = 32_000;
+
+/// `SKILL.md` files of the listed skills whose names a plan compares.
+const MAX_SKILL_FILES: usize = 50;
+
+/// Characters of a commit subject or a file name kept.
+const MAX_LINE: usize = 200;
+
+/// The limits of the git commands of a check or a plan. The time limits
+/// are each command's own; a test may shorten them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GitLimits {
     /// Time of the commands that read this PC only.
     pub local: Duration,
     /// Time of `ls-remote` (asks the remote).
     pub remote: Duration,
+    /// Time of the plan's `fetch`.
+    pub fetch: Duration,
     /// Output kept of each stream of a command (`status` lists the changed
     /// files); a command that prints more gives no answer.
     pub output: usize,
+    /// Characters of one command line (the paths of `check-attr` are split
+    /// to stay within it).
+    pub command_line: usize,
 }
 
 impl Default for GitLimits {
@@ -92,14 +165,21 @@ impl Default for GitLimits {
         GitLimits {
             local: Duration::from_secs(20),
             remote: Duration::from_secs(60),
+            fetch: Duration::from_secs(120),
             output: 1024 * 1024,
+            command_line: MAX_COMMAND_LINE,
         }
     }
 }
 
-/// What [`precheck`] found before a git command, for [`verify`].
+/// What [`precheck`] found right before a git command, for [`verify`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GitBefore {}
+pub struct GitBefore {
+    /// `HEAD` (the plan's starting commit).
+    pub head: String,
+    /// Tracked files with changes already (an undo may run with some).
+    pub changed: Vec<String>,
+}
 
 /// The key of a working tree in `updates.json` (and for grouping the
 /// skills of one tree): its normalised toplevel.
@@ -274,6 +354,8 @@ struct Failed {
     code: UpdateCode,
     step: &'static str,
     output: String,
+    /// The command printed more than acm reads.
+    cut: bool,
 }
 
 impl Failed {
@@ -282,6 +364,7 @@ impl Failed {
             code,
             step,
             output: String::new(),
+            cut: false,
         }
     }
 
@@ -291,7 +374,22 @@ impl Failed {
             code: classify(&out.stderr),
             step,
             output: format!("exit {:?}: {}", out.code, mask_output(&out.stderr)),
+            cut: false,
         }
+    }
+
+    /// For the log: the code, the step and git's message (masked).
+    fn logged(&self) -> String {
+        format!(
+            "{}, {}{}",
+            self.code.as_str(),
+            self.step,
+            if self.output.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", self.output)
+            }
+        )
     }
 }
 
@@ -327,6 +425,7 @@ impl Git<'_> {
                 code: UpdateCode::GitFailed,
                 step,
                 output: "output-cut".into(),
+                cut: true,
             }),
             Ok(out) => Ok(out),
             Err(RunError::Timeout(..)) => Err(Failed::new(UpdateCode::GitTimeout, step)),
@@ -334,6 +433,7 @@ impl Git<'_> {
                 code: UpdateCode::GitFailed,
                 step,
                 output: e.to_string(),
+                cut: false,
             }),
         }
     }
@@ -347,7 +447,58 @@ impl Git<'_> {
             Err(Failed::from_output(step, &out))
         }
     }
+
+    /// The characters of a command line of `rest` (as Windows quotes each
+    /// argument, at worst).
+    fn line_len(&self, rest: &[&str]) -> usize {
+        let fixed = cli::git_args(self.top, &[]).unwrap_or_default();
+        arg_len(&self.spec.program.to_string_lossy())
+            + self
+                .spec
+                .args
+                .iter()
+                .map(|a| arg_len(&a.to_string_lossy()))
+                .sum::<usize>()
+            + fixed.iter().map(|a| arg_len(a)).sum::<usize>()
+            + rest.iter().map(|a| arg_len(a)).sum::<usize>()
+    }
 }
+
+/// The characters one argument takes on a Windows command line, at worst:
+/// its UTF-16 units, the quotes and the space, and each `"` or `\`
+/// escaped.
+fn arg_len(s: &str) -> usize {
+    s.encode_utf16().count() + 3 + s.chars().filter(|c| matches!(c, '"' | '\\')).count()
+}
+
+/// git resolved on the search path of `paths`, or the code of why not.
+fn resolve(paths: &Paths) -> Result<(cli::SearchEnv, LaunchSpec), UpdateCode> {
+    let search = paths.cli_search();
+    match cli::resolve_in("git", &search) {
+        Ok(spec) => Ok((search, spec)),
+        Err(e) => {
+            log::info!("git を起動できません: {e}");
+            Err(match e {
+                ResolveError::NotFound(_) => UpdateCode::GitMissing,
+                _ => UpdateCode::GitFailed,
+            })
+        }
+    }
+}
+
+/// `git version` is [`MIN_VERSION`] or later.
+fn version_ok(git: &Git<'_>, limits: GitLimits) -> Result<(), Failed> {
+    let out = git.ok("version", &["version"], limits.local)?;
+    match parse_version(&out) {
+        Some(v) if v >= MIN_VERSION => Ok(()),
+        v => {
+            log::info!("git が古すぎるか、版を読めません: {v:?}");
+            Err(Failed::new(UpdateCode::GitTooOld, "version"))
+        }
+    }
+}
+
+// ---- reading a working tree ----------------------------------------------------------
 
 /// The parts of `status --porcelain=v2 --branch -z` a check uses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -386,57 +537,19 @@ fn parse_status(out: &str) -> Status {
     st
 }
 
-/// The commit of `remote_ref` in the output of `ls-remote`.
-fn remote_commit(out: &str, remote_ref: &str) -> Option<String> {
-    out.lines().find_map(|l| {
-        let (sha, name) = l.split_once('\t')?;
-        (name.trim() == remote_ref && valid_sha(sha.trim())).then(|| sha.trim().to_string())
-    })
+/// What steps 1 and 2 read: `HEAD`, its branch, the tracked files that
+/// changed, and whether another git holds the index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Head {
+    head: String,
+    branch: Option<String>,
+    changed: Vec<String>,
+    locked: bool,
 }
 
-/// Checks one working tree: its record, with the code of what stopped the
-/// check when something did.
-fn check_tree(git: &Git<'_>, facts: &GitFacts, limits: GitLimits, checked_at: &str) -> GitRecord {
-    let mut rec = GitRecord {
-        checked_at: checked_at.to_string(),
-        head: facts.head.clone(),
-        branch: facts.branch.clone(),
-        ..GitRecord::default()
-    };
-    match read_tree(git, facts, limits, &mut rec) {
-        Ok(()) => log::info!(
-            "git の作業ツリー {} を確認しました({:?})",
-            mask_user_dirs(&facts.toplevel.to_string_lossy()),
-            rec.relation
-        ),
-        Err(f) => {
-            log::info!(
-                "git の作業ツリー {} を確認できませんでした({}、{}){}",
-                mask_user_dirs(&facts.toplevel.to_string_lossy()),
-                f.code.as_str(),
-                f.step,
-                if f.output.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", f.output)
-                }
-            );
-            rec.error = Some(f.code.as_str().to_string());
-            rec.relation = Relation::Unknown;
-            rec.behind = None;
-        }
-    }
-    rec
-}
-
-/// The steps of [`check_tree`] (see the module docs).
-fn read_tree(
-    git: &Git<'_>,
-    facts: &GitFacts,
-    limits: GitLimits,
-    rec: &mut GitRecord,
-) -> Result<(), Failed> {
-    // 1. The tree is the one the scan found, with all its history.
+/// Steps 1 and 2 in the tree `top` (whose `.git` folder is `git_dir`).
+fn read_head(git: &Git<'_>, top: &Path, git_dir: &Path, limits: GitLimits) -> Result<Head, Failed> {
+    // 1. The tree is the one acm expects, with all its history.
     let out = git.ok(
         "rev-parse",
         &[
@@ -448,12 +561,10 @@ fn read_tree(
         limits.local,
     )?;
     let lines: Vec<&str> = out.lines().map(str::trim).collect();
-    let [top, git_dir, shallow, ..] = lines.as_slice() else {
+    let [shown_top, shown_dir, shallow, ..] = lines.as_slice() else {
         return Err(Failed::new(UpdateCode::GitFailed, "rev-parse-output"));
     };
-    if !names::same(Path::new(top), &facts.toplevel)
-        || !names::same(Path::new(git_dir), &facts.git_dir)
-    {
+    if !names::same(Path::new(shown_top), top) || !names::same(Path::new(shown_dir), git_dir) {
         return Err(Failed::new(UpdateCode::GitFailed, "other-toplevel"));
     }
     if *shallow == "true" {
@@ -481,27 +592,28 @@ fn read_tree(
     let Some(head) = st.oid.filter(|h| valid_sha(h)) else {
         return Err(Failed::new(UpdateCode::GitFailed, "no-commit"));
     };
-    rec.head = Some(head.clone());
-    rec.branch = st.branch.clone();
-    let Some(branch) = st.branch else {
-        return Err(Failed::new(UpdateCode::GitDetached, "detached"));
-    };
-    // What stands in the way of an update, kept with the result.
-    let soft = if facts.git_dir.join("index.lock").exists() {
-        Some(UpdateCode::GitLocked)
-    } else if !st.changed.is_empty() {
-        log::info!(
-            "追跡しているファイルに未コミットの変更が {} 件あります",
-            st.changed.len()
-        );
-        Some(UpdateCode::GitDirty)
-    } else {
-        None
-    };
-    if !valid_branch(&branch) {
-        return Err(Failed::new(UpdateCode::GitFailed, "branch-name"));
-    }
+    Ok(Head {
+        head,
+        branch: st.branch,
+        changed: st.changed,
+        locked: git_dir.join("index.lock").exists(),
+    })
+}
 
+/// The upstream of a branch (steps 3 and 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Upstream {
+    remote: String,
+    /// `refs/heads/<branch>` on the remote.
+    remote_ref: String,
+    /// A remote on this PC (read with `--upload-pack=git-upload-pack`).
+    local: bool,
+    /// The remote's host only.
+    host: Option<String>,
+}
+
+/// Steps 3 and 4 for `branch`.
+fn read_upstream(git: &Git<'_>, branch: &str, limits: GitLimits) -> Result<Upstream, Failed> {
     // 3. Its upstream.
     let out = git.ok(
         "for-each-ref",
@@ -512,8 +624,8 @@ fn read_tree(
         ],
         limits.local,
     )?;
-    let line = out.lines().next().unwrap_or("");
-    let (remote, remote_ref) = line.split_once('\0').unwrap_or((line, ""));
+    let first = out.lines().next().unwrap_or("");
+    let (remote, remote_ref) = first.split_once('\0').unwrap_or((first, ""));
     let (remote, remote_ref) = (remote.trim(), remote_ref.trim());
     if remote.is_empty() || remote_ref.is_empty() {
         return Err(Failed::new(UpdateCode::GitNoUpstream, "no-upstream"));
@@ -524,59 +636,139 @@ fn read_tree(
     if !valid_remote(remote) || !valid_remote_ref(remote_ref) {
         return Err(Failed::new(UpdateCode::GitFailed, "remote-name"));
     }
-    rec.remote = Some(remote.to_string());
-
     // 4. Its address (not asked over the network): the host only is kept.
     let url = git.ok("get-url", &["ls-remote", "--get-url", remote], limits.local)?;
     let url = url.trim();
-    rec.host = remote_host(url);
+    Ok(Upstream {
+        remote: remote.to_string(),
+        remote_ref: remote_ref.to_string(),
+        local: is_local_url(url),
+        host: remote_host(url),
+    })
+}
 
-    // 5. The remote's commit of that branch.
+/// The commit of `remote_ref` in the output of `ls-remote`.
+fn remote_commit(out: &str, remote_ref: &str) -> Option<String> {
+    out.lines().find_map(|l| {
+        let (sha, name) = l.split_once('\t')?;
+        (name.trim() == remote_ref && valid_sha(sha.trim())).then(|| sha.trim().to_string())
+    })
+}
+
+/// Step 5: the remote's commit of the upstream branch.
+fn remote_tip(git: &Git<'_>, up: &Upstream, limits: GitLimits) -> Result<String, Failed> {
     let mut args = vec!["ls-remote", "--exit-code"];
-    if is_local_url(url) {
+    if up.local {
         args.push("--upload-pack=git-upload-pack");
     }
-    args.extend([remote, remote_ref]);
+    args.extend([up.remote.as_str(), up.remote_ref.as_str()]);
     let out = git.run("ls-remote", &args, limits.remote)?;
-    let remote_sha = match out.code {
-        Some(0) => remote_commit(&out.stdout, remote_ref),
+    let sha = match out.code {
+        Some(0) => remote_commit(&out.stdout, &up.remote_ref),
         Some(2) => None,
         _ => return Err(Failed::from_output("ls-remote", &out)),
     };
-    let Some(remote_sha) = remote_sha else {
-        return Err(Failed::new(UpdateCode::GitUpstreamGone, "ls-remote"));
+    sha.ok_or_else(|| Failed::new(UpdateCode::GitUpstreamGone, "ls-remote"))
+}
+
+/// The commit `sha` is in the repository.
+fn has_commit(git: &Git<'_>, sha: &str, limits: GitLimits) -> Result<bool, Failed> {
+    let probe = format!("{sha}^{{commit}}");
+    let out = git.run("cat-file", &["cat-file", "-e", &probe], limits.local)?;
+    Ok(out.code == Some(0))
+}
+
+// ---- checks ----------------------------------------------------------------------------
+
+/// Checks one working tree: its record, with the code of what stopped the
+/// check when something did.
+fn check_tree(git: &Git<'_>, facts: &GitFacts, limits: GitLimits, checked_at: &str) -> GitRecord {
+    let mut rec = GitRecord {
+        checked_at: checked_at.to_string(),
+        head: facts.head.clone(),
+        branch: facts.branch.clone(),
+        ..GitRecord::default()
     };
+    match read_tree(git, facts, limits, &mut rec) {
+        Ok(()) => log::info!(
+            "git の作業ツリー {} を確認しました({:?})",
+            mask_user_dirs(&facts.toplevel.to_string_lossy()),
+            rec.relation
+        ),
+        Err(f) => {
+            log::info!(
+                "git の作業ツリー {} を確認できませんでした({})",
+                mask_user_dirs(&facts.toplevel.to_string_lossy()),
+                f.logged()
+            );
+            rec.error = Some(f.code.as_str().to_string());
+            rec.relation = Relation::Unknown;
+            rec.behind = None;
+        }
+    }
+    rec
+}
+
+/// The steps of [`check_tree`] (see the module docs).
+fn read_tree(
+    git: &Git<'_>,
+    facts: &GitFacts,
+    limits: GitLimits,
+    rec: &mut GitRecord,
+) -> Result<(), Failed> {
+    let h = read_head(git, &facts.toplevel, &facts.git_dir, limits)?;
+    rec.head = Some(h.head.clone());
+    rec.branch = h.branch.clone();
+    let Some(branch) = h.branch else {
+        return Err(Failed::new(UpdateCode::GitDetached, "detached"));
+    };
+    // What stands in the way of an update, kept with the result.
+    let soft = if h.locked {
+        Some(UpdateCode::GitLocked)
+    } else if !h.changed.is_empty() {
+        log::info!(
+            "追跡しているファイルに未コミットの変更が {} 件あります",
+            h.changed.len()
+        );
+        Some(UpdateCode::GitDirty)
+    } else {
+        None
+    };
+    if !valid_branch(&branch) {
+        return Err(Failed::new(UpdateCode::GitFailed, "branch-name"));
+    }
+    let up = read_upstream(git, &branch, limits)?;
+    rec.remote = Some(up.remote.clone());
+    rec.host = up.host.clone();
+    let remote_sha = remote_tip(git, &up, limits)?;
     rec.remote_sha = Some(remote_sha.clone());
 
     // 6. How HEAD and the remote's commit relate.
+    let head = h.head;
     if remote_sha == head {
         rec.relation = Relation::Same;
+    } else if has_commit(git, &remote_sha, limits)? {
+        let range = format!("HEAD...{remote_sha}");
+        let out = git.ok(
+            "rev-list",
+            &["rev-list", "--left-right", "--count", &range],
+            limits.local,
+        )?;
+        let mut n = out.split_whitespace().map(str::parse::<u32>);
+        let (Some(Ok(ahead)), Some(Ok(behind))) = (n.next(), n.next()) else {
+            return Err(Failed::new(UpdateCode::GitFailed, "rev-list-output"));
+        };
+        rec.relation = match (ahead, behind) {
+            (0, 0) => Relation::Same,
+            (0, _) => Relation::Behind,
+            (_, 0) => Relation::Ahead,
+            _ => Relation::Diverged,
+        };
+        rec.behind = (rec.relation == Relation::Behind).then_some(behind);
     } else {
-        let probe = format!("{remote_sha}^{{commit}}");
-        let here = git.run("cat-file", &["cat-file", "-e", &probe], limits.local)?;
-        if here.code == Some(0) {
-            let range = format!("HEAD...{remote_sha}");
-            let out = git.ok(
-                "rev-list",
-                &["rev-list", "--left-right", "--count", &range],
-                limits.local,
-            )?;
-            let mut n = out.split_whitespace().map(str::parse::<u32>);
-            let (Some(Ok(ahead)), Some(Ok(behind))) = (n.next(), n.next()) else {
-                return Err(Failed::new(UpdateCode::GitFailed, "rev-list-output"));
-            };
-            rec.relation = match (ahead, behind) {
-                (0, 0) => Relation::Same,
-                (0, _) => Relation::Behind,
-                (_, 0) => Relation::Ahead,
-                _ => Relation::Diverged,
-            };
-            rec.behind = (rec.relation == Relation::Behind).then_some(behind);
-        } else {
-            // Not fetched yet: newer (or diverged, which the plan finds
-            // out); how many commits is known after fetching them.
-            rec.relation = Relation::Behind;
-        }
+        // Not fetched yet: newer (or diverged, which the plan finds out);
+        // how many commits is known after fetching them.
+        rec.relation = Relation::Behind;
     }
     rec.error = soft.map(|c| c.as_str().to_string());
     Ok(())
@@ -610,12 +802,7 @@ pub fn check_with(
             log::info!(
                 "git の作業ツリー {} は確認しません: {}",
                 mask_user_dirs(&f.toplevel.to_string_lossy()),
-                match why {
-                    Skip::NoHead => "HEAD をファイルから読めません",
-                    Skip::Reftable => "参照が reftable の形で、HEAD の指紋を取れません",
-                    Skip::NotDir => ".git がフォルダーではありません",
-                    Skip::Home => "ホームフォルダーか、その上のフォルダーです",
-                }
+                why.logged()
             );
             continue;
         }
@@ -639,15 +826,9 @@ pub fn check_with(
             );
         }
     };
-    let search = ctx.paths.cli_search();
-    let spec = match cli::resolve_in("git", &search) {
-        Ok(s) => s,
-        Err(e) => {
-            log::info!("git を起動できません: {e}");
-            let code = match e {
-                ResolveError::NotFound(_) => UpdateCode::GitMissing,
-                _ => UpdateCode::GitFailed,
-            };
+    let (search, spec) = match resolve(ctx.paths) {
+        Ok(found) => found,
+        Err(code) => {
             fail_all(store, code);
             return;
         }
@@ -662,24 +843,10 @@ pub fn check_with(
         top: &trees[0].1.toplevel,
         max: limits.output,
     };
-    match first.ok("version", &["version"], limits.local) {
-        Ok(out) => match parse_version(&out) {
-            Some(v) if v >= MIN_VERSION => {}
-            v => {
-                log::info!("git が古すぎるか、版を読めません: {v:?}");
-                fail_all(store, UpdateCode::GitTooOld);
-                return;
-            }
-        },
-        Err(f) => {
-            log::info!(
-                "git の版を確かめられませんでした({}): {}",
-                f.code.as_str(),
-                f.output
-            );
-            fail_all(store, f.code);
-            return;
-        }
+    if let Err(f) = version_ok(&first, limits) {
+        log::info!("git の版を確かめられませんでした({})", f.logged());
+        fail_all(store, f.code);
+        return;
     }
     let next = AtomicUsize::new(0);
     let found: Mutex<Vec<(String, GitRecord)>> = Mutex::new(Vec::new());
@@ -730,18 +897,53 @@ enum Skip {
     Home,
 }
 
+impl Skip {
+    /// For the log (in Japanese).
+    fn logged(self) -> &'static str {
+        match self {
+            Skip::NoHead => "HEAD をファイルから読めません", // i18n-allow: ログの文
+            Skip::Reftable => "参照が reftable の形で、HEAD の指紋を取れません", // i18n-allow: ログの文
+            Skip::NotDir => ".git がフォルダーではありません", // i18n-allow: ログの文
+            Skip::Home => "ホームフォルダーか、その上のフォルダーです", // i18n-allow: ログの文
+        }
+    }
+
+    /// Why a plan is refused (one clause).
+    fn text(self) -> Text {
+        match self {
+            Skip::NoHead => crate::text!(
+                "HEAD を読めないため、acm では更新できません",
+                "acm cannot update it because it cannot read HEAD"
+            ),
+            Skip::Reftable => crate::text!(
+                "ref を reftable の形式で持つリポジトリのため、acm では更新できません(HEAD を読めません)",
+                "acm cannot update it because the repository keeps its refs as a reftable, which acm does not read"
+            ),
+            Skip::NotDir => crate::text!(
+                ".git がフォルダーではない(サブモジュールか worktree の)ため、acm では更新できません",
+                "acm cannot update it because its .git is not a folder (a submodule or a worktree)"
+            ),
+            Skip::Home => crate::text!(
+                "作業ツリーがホームフォルダーか、その上にあるため、acm では更新できません",
+                "acm cannot update it because its working tree is the home folder or above it"
+            ),
+        }
+    }
+}
+
 /// Whether acm leaves the working tree of `f` unchecked (nothing is
 /// recorded for it).
 fn unchecked_tree(f: &GitFacts, ceilings: &[PathBuf]) -> Option<Skip> {
-    if f.head.is_none() {
-        return Some(Skip::NoHead);
-    }
     let dot_git = f.toplevel.join(".git");
-    if !dot_git.is_dir() || !names::same(&f.git_dir, &dot_git) {
+    if !dot_git.is_dir() || is_link(&dot_git) || !names::same(&f.git_dir, &dot_git) {
         return Some(Skip::NotDir);
     }
+    // A reftable is why the scan read no `HEAD` (the more telling reason).
     if dot_git.join("reftable").is_dir() {
         return Some(Skip::Reftable);
+    }
+    if f.head.is_none() {
+        return Some(Skip::NoHead);
     }
     if ceilings.iter().any(|c| names::contains(&f.toplevel, c)) {
         return Some(Skip::Home);
@@ -749,10 +951,14 @@ fn unchecked_tree(f: &GitFacts, ceilings: &[PathBuf]) -> Option<Skip> {
     None
 }
 
+fn is_link(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+}
+
 /// The environment of git in the working tree `top`: `base`, and git looks
 /// for the repository in `top` only, never in a folder above it
 /// (`GIT_CEILING_DIRECTORIES` is its parent).
-fn tree_env(base: &ChildEnv, top: &Path) -> ChildEnv {
+pub fn tree_env(base: &ChildEnv, top: &Path) -> ChildEnv {
     let mut env = base.clone();
     if let Some(parent) = top.parent() {
         env.vars.push((
@@ -895,7 +1101,7 @@ pub fn code_text(code: UpdateCode) -> Text {
 
 /// A setting of the working tree that makes git start a program or read
 /// another file, by name and scope (never its value).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConfigName {
     /// `system`, `global`, `local`, `worktree`.
     pub scope: String,
@@ -913,11 +1119,7 @@ pub const DISCLOSED_CONFIG: &str = r"^(core\.sshcommand|core\.gitproxy|core\.ask
 /// names and scopes only, for the confirmation of a plan. acm's own `-c`
 /// settings are left out.
 pub fn disclosed_config(paths: &Paths, top: &Path) -> Result<Vec<ConfigName>, UpdateCode> {
-    let search = paths.cli_search();
-    let spec = cli::resolve_in("git", &search).map_err(|e| match e {
-        ResolveError::NotFound(_) => UpdateCode::GitMissing,
-        _ => UpdateCode::GitFailed,
-    })?;
+    let (search, spec) = resolve(paths)?;
     let env = tree_env(&paths.git_env(GitPhase::Read), top);
     let limits = GitLimits::default();
     let git = Git {
@@ -927,42 +1129,36 @@ pub fn disclosed_config(paths: &Paths, top: &Path) -> Result<Vec<ConfigName>, Up
         top,
         max: limits.output,
     };
-    let out = git
-        .run(
+    disclosed_with(&git, limits).map_err(|f| f.code)
+}
+
+fn disclosed_with(git: &Git<'_>, limits: GitLimits) -> Result<Vec<ConfigName>, Failed> {
+    let out = git.run(
+        "config",
+        &[
             "config",
-            &[
-                "config",
-                "-z",
-                "--show-scope",
-                "--name-only",
-                "--get-regexp",
-                DISCLOSED_CONFIG,
-            ],
-            limits.local,
-        )
-        .map_err(|f| f.code)?;
+            "-z",
+            "--show-scope",
+            "--name-only",
+            "--get-regexp",
+            DISCLOSED_CONFIG,
+        ],
+        limits.local,
+    )?;
     match out.code {
         Some(0) => Ok(parse_config_names(&out.stdout)),
         // Nothing matches.
         Some(1) => Ok(Vec::new()),
-        _ => Err(Failed::from_output("config", &out).code),
+        _ => Err(Failed::from_output("config", &out)),
     }
 }
 
 /// `config -z --show-scope --name-only` output: scope and key, each ended
 /// by NUL (a tab between them in some versions).
 fn parse_config_names(out: &str) -> Vec<ConfigName> {
-    let mut fields: Vec<&str> = Vec::new();
-    for rec in out.split('\0').filter(|r| !r.is_empty()) {
-        match rec.split_once('\t') {
-            Some((a, b)) => fields.extend([a, b]),
-            None => fields.push(rec),
-        }
-    }
     let mut names: Vec<ConfigName> = Vec::new();
-    for pair in fields.chunks(2) {
-        let [scope, name] = pair else { continue };
-        if *scope == "command" {
+    for (scope, name) in scope_pairs(out) {
+        if scope == "command" {
             continue;
         }
         let c = ConfigName {
@@ -974,6 +1170,26 @@ fn parse_config_names(out: &str) -> Vec<ConfigName> {
         }
     }
     names
+}
+
+/// The `(scope, text)` pairs of `config -z --show-scope` output (measured
+/// with Git 2.53: `scope NUL text NUL`; a tab between them in some
+/// versions).
+fn scope_pairs(out: &str) -> Vec<(&str, &str)> {
+    let mut fields: Vec<&str> = Vec::new();
+    for rec in out.split('\0').filter(|r| !r.is_empty()) {
+        match rec.split_once('\t') {
+            Some((a, b)) => fields.extend([a, b]),
+            None => fields.push(rec),
+        }
+    }
+    fields
+        .chunks(2)
+        .filter_map(|p| match p {
+            [a, b] => Some((*a, *b)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A key with an address in its middle part (`credential.<url>.helper`,
@@ -993,33 +1209,1028 @@ fn mask_config_name(name: &str) -> String {
     }
 }
 
-// ---- plans (stage 2) ----------------------------------------------------------------------
+// ---- plans (P5c) ----------------------------------------------------------------------
 
-/// A plan that fast-forwards the working tree of `asset`. (Stage 2: not
-/// yet.)
-pub fn plan(
-    _ctx: &CheckCtx<'_>,
-    _scan: &AssetsResponse,
-    _asset: &Asset,
-) -> Result<Plan, UpdateError> {
-    Err(UpdateError::not_updatable(super::not_yet()))
+/// One file of `diff --raw -z --no-renames`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiffEntry {
+    src_mode: String,
+    dst_mode: String,
+    /// `A`, `D`, `M`, `T` (a change of type).
+    status: char,
+    /// In the repository, with `/`.
+    path: String,
 }
 
-/// Right before the merge (or the reset): `HEAD`, the branch and the
-/// tracked files are as planned. (Stage 2: not yet.)
-pub fn precheck(_paths: &Paths, _cmd: &CliCommand) -> Result<GitBefore, WriteError> {
-    Err(WriteError::Unsupported(super::not_yet()))
+impl DiffEntry {
+    fn action(&self) -> &'static str {
+        match self.status {
+            'A' => "create",
+            'D' => "delete",
+            _ => "edit",
+        }
+    }
+}
+
+/// `:<mode> <mode> <sha> <sha> <status> NUL <path> NUL`, repeated
+/// (measured with Git 2.53). `None` for anything else.
+fn parse_diff_raw(out: &str) -> Option<Vec<DiffEntry>> {
+    let mut it = out.split('\0');
+    let mut v = Vec::new();
+    while let Some(head) = it.next() {
+        if head.is_empty() {
+            continue;
+        }
+        let meta = head.strip_prefix(':')?;
+        let f: Vec<&str> = meta.split(' ').collect();
+        let [src, dst, _, _, status] = f.as_slice() else {
+            return None;
+        };
+        let path = it.next().filter(|p| !p.is_empty())?;
+        v.push(DiffEntry {
+            src_mode: src.to_string(),
+            dst_mode: dst.to_string(),
+            status: status.chars().next()?,
+            path: path.to_string(),
+        });
+    }
+    Some(v)
+}
+
+/// `<sha> NUL <subject> NUL`, repeated (`log -z --format=%H%x00%s`).
+fn parse_log(out: &str) -> Option<Vec<CommitInfo>> {
+    let fields: Vec<&str> = out.split('\0').collect();
+    let mut v = Vec::new();
+    let mut i = 0;
+    while i < fields.len() {
+        let sha = fields[i];
+        if sha.is_empty() && i + 1 >= fields.len() {
+            break;
+        }
+        let subject = fields.get(i + 1)?;
+        if !valid_sha(sha) {
+            return None;
+        }
+        v.push(CommitInfo {
+            sha: short(sha),
+            subject: line(subject, MAX_LINE),
+        });
+        i += 2;
+    }
+    Some(v)
+}
+
+/// `<path> NUL filter NUL <value> NUL`, repeated (`check-attr -z`).
+fn parse_check_attr(out: &str) -> Option<Vec<(String, String)>> {
+    let fields: Vec<&str> = out.split('\0').filter(|f| !f.is_empty()).collect();
+    if !fields.len().is_multiple_of(3) {
+        return None;
+    }
+    fields
+        .chunks(3)
+        .map(|c| (c[1] == "filter").then(|| (c[0].to_string(), c[2].to_string())))
+        .collect()
+}
+
+/// The paths in groups whose command lines stay within `max_line`
+/// characters, `base` being the rest of the line. `None` when one path
+/// alone would not fit (or the rest does not).
+fn chunks<'a>(paths: &[&'a str], base: usize, max_line: usize) -> Option<Vec<Vec<&'a str>>> {
+    let room = max_line.checked_sub(base)?;
+    let mut out: Vec<Vec<&str>> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    let mut used = 0;
+    for p in paths {
+        let n = arg_len(p);
+        if n > room {
+            return None;
+        }
+        if used + n > room {
+            out.push(std::mem::take(&mut cur));
+            used = 0;
+        }
+        cur.push(p);
+        used += n;
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    Some(out)
+}
+
+/// `true` for a file that can run (by its extension or its mode).
+fn runnable(path: &str, mode: &str) -> bool {
+    mode == "100755"
+        || path
+            .rsplit('/')
+            .next()
+            .unwrap_or(path)
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| {
+                super::lock::EXEC_EXT
+                    .iter()
+                    .any(|e| e.eq_ignore_ascii_case(ext))
+            })
+}
+
+/// An asset acm lists in a working tree: its folders relative to the
+/// toplevel (lower case, `/`).
+struct Listed<'a> {
+    asset: &'a Asset,
+    folders: Vec<String>,
+}
+
+impl Listed<'_> {
+    /// The file `path` of the repository is in one of its folders.
+    fn holds(&self, path: &str) -> bool {
+        let p = path.to_lowercase();
+        self.folders.iter().any(|f| {
+            p.strip_prefix(f.as_str())
+                .is_some_and(|r| r.starts_with('/'))
+        })
+    }
+}
+
+/// The folders of `a` (resolved through links) relative to `top`, lower
+/// case with `/`: `None` when one is not inside it.
+fn folders_in(a: &Asset, top: &Path) -> Option<Vec<String>> {
+    let Origin::Files { seen, .. } = &a.origin else {
+        return None;
+    };
+    let top_parts = names::parts(top);
+    let mut out: Vec<String> = Vec::new();
+    for (_, p) in seen {
+        let real = crate::safefs::real_path(p)?;
+        if !names::inside(top, &real) {
+            return None;
+        }
+        let rel = names::parts(&real)[top_parts.len()..].join("/");
+        if !out.contains(&rel) {
+            out.push(rel);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The assets acm lists in the working tree `top` (the one the plan is
+/// about first).
+fn listed<'a>(scan: &'a AssetsResponse, asset: &'a Asset, top: &Path) -> Vec<Listed<'a>> {
+    let mut v: Vec<Listed> = Vec::new();
+    let others = scan.assets.iter().filter(|a| a.id != asset.id);
+    for a in std::iter::once(asset).chain(others) {
+        if !a
+            .upd
+            .git
+            .as_ref()
+            .is_some_and(|g| names::same(&g.toplevel, top))
+        {
+            continue;
+        }
+        if let Some(folders) = folders_in(a, top) {
+            v.push(Listed { asset: a, folders });
+        }
+    }
+    v
+}
+
+/// The plan's refusal for a failed git command (logged).
+fn refused(f: Failed) -> UpdateError {
+    log::info!("git の更新を計画しませんでした({})", f.logged());
+    let code = if f.cut { UpdateCode::TooLarge } else { f.code };
+    UpdateError::refused(
+        code,
+        git_plan::refused(code).unwrap_or_else(|| code_text(code)),
+    )
+}
+
+/// A refusal for `code` naming `paths` (cut to one line each).
+fn refused_paths(code: UpdateCode, paths: &[String]) -> UpdateError {
+    log::info!(
+        "git の更新を計画しませんでした({}、{} 件)",
+        code.as_str(),
+        paths.len()
+    );
+    UpdateError::Refused {
+        code,
+        lines: vec![git_plan::refused(code).unwrap_or_else(|| code_text(code))],
+        paths: paths
+            .iter()
+            .take(MAX_FOLDER_PATHS)
+            .map(|p| line(p, MAX_LINE))
+            .collect(),
+    }
+}
+
+/// The `~` form of `p`, user folders masked.
+fn shown(paths: &Paths, p: &Path) -> String {
+    mask_user_dirs(&Display::new(paths.home()).path(p))
+}
+
+/// "The working tree `top` may be left partway" (a command acm stopped).
+pub fn left_partway(paths: &Paths, top: &Path) -> Text {
+    git_plan::left_partway(&shown(paths, top))
+}
+
+/// A plan that fast-forwards the working tree of `asset` (see the module
+/// docs). Starts git and asks the remote: blocking.
+pub fn plan(ctx: &CheckCtx<'_>, scan: &AssetsResponse, asset: &Asset) -> Result<Plan, UpdateError> {
+    plan_with(ctx, scan, asset, GitLimits::default(), &|| {})
+}
+
+/// [`plan`] with other limits, calling `after_ls_remote` once the remote
+/// told its commit and before git fetches (tests).
+pub fn plan_with(
+    ctx: &CheckCtx<'_>,
+    scan: &AssetsResponse,
+    asset: &Asset,
+    limits: GitLimits,
+    after_ls_remote: &dyn Fn(),
+) -> Result<Plan, UpdateError> {
+    let paths = ctx.paths;
+    let Some(facts) = asset.upd.git.as_ref() else {
+        return Err(UpdateError::not_updatable(git_plan::not_in_tree()));
+    };
+    if let Some(why) = unchecked_tree(facts, &paths.git_search_ceilings()) {
+        return Err(UpdateError::not_updatable(why.text()));
+    }
+    let top = facts.toplevel.as_path();
+    if top.to_str().is_none() {
+        return Err(UpdateError::not_updatable(
+            crate::text::update::reason::git_path_not_unicode(),
+        ));
+    }
+    let listed = listed(scan, asset, top);
+    if !listed.first().is_some_and(|l| l.asset.id == asset.id) {
+        return Err(UpdateError::not_updatable(git_plan::not_in_tree()));
+    }
+    let (search, spec) = resolve(paths).map_err(|c| UpdateError::refused(c, code_text(c)))?;
+    let env = tree_env(&paths.git_env(GitPhase::Read), top);
+    let git = Git {
+        spec: &spec,
+        search: &search,
+        env: &env,
+        top,
+        max: limits.output,
+    };
+    version_ok(&git, limits).map_err(refused)?;
+
+    // 1. The tree as a check reads it, and what stops an update.
+    let h = read_head(&git, top, &facts.git_dir, limits).map_err(refused)?;
+    let Some(branch) = h.branch.clone() else {
+        return Err(refused(Failed::new(UpdateCode::GitDetached, "detached")));
+    };
+    if h.locked {
+        return Err(refused(Failed::new(UpdateCode::GitLocked, "index-lock")));
+    }
+    if !h.changed.is_empty() {
+        return Err(refused_paths(UpdateCode::GitDirty, &h.changed));
+    }
+    if !valid_branch(&branch) {
+        return Err(refused(Failed::new(UpdateCode::GitFailed, "branch-name")));
+    }
+    let up = read_upstream(&git, &branch, limits).map_err(refused)?;
+    let from = h.head;
+
+    // 2. The remote's commit, then its objects only.
+    let to = remote_tip(&git, &up, limits).map_err(refused)?;
+    if to == from {
+        return Err(UpdateError::not_updatable(
+            crate::text::update::already_latest(),
+        ));
+    }
+    after_ls_remote();
+    let mut fetch = vec![
+        "fetch",
+        "--refmap=",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--no-auto-maintenance",
+    ];
+    if up.local {
+        fetch.push("--upload-pack=git-upload-pack");
+    }
+    fetch.extend([up.remote.as_str(), up.remote_ref.as_str()]);
+    git.ok("fetch", &fetch, limits.fetch).map_err(refused)?;
+    log::info!("git が新しいコミットのオブジェクトだけを取得しました(ref は書いていません)");
+
+    // 3. The commit is here, and a fast-forward reaches it.
+    if !has_commit(&git, &to, limits).map_err(refused)? {
+        return Err(refused(Failed::new(UpdateCode::RemoteMoved, "cat-file")));
+    }
+    let out = git
+        .run(
+            "merge-base",
+            &["merge-base", "--is-ancestor", &from, &to],
+            limits.local,
+        )
+        .map_err(refused)?;
+    match out.code {
+        Some(0) => {}
+        Some(1) => return Err(refused(Failed::new(UpdateCode::GitDiverged, "merge-base"))),
+        _ => return Err(refused(Failed::from_output("merge-base", &out))),
+    }
+
+    // 4. What the fast-forward brings.
+    let range = format!("{from}..{to}");
+    let count = git
+        .ok("rev-list", &["rev-list", "--count", &range], limits.local)
+        .map_err(refused)?;
+    let count: u32 = count
+        .trim()
+        .parse()
+        .map_err(|_| refused(Failed::new(UpdateCode::GitFailed, "rev-list-output")))?;
+    let max = MAX_COMMITS.to_string();
+    let out = git
+        .ok(
+            "log",
+            &[
+                "log",
+                "-z",
+                "--no-show-signature",
+                "--format=%H%x00%s",
+                "-n",
+                &max,
+                &range,
+            ],
+            limits.local,
+        )
+        .map_err(refused)?;
+    let list =
+        parse_log(&out).ok_or_else(|| refused(Failed::new(UpdateCode::GitFailed, "log-output")))?;
+    let out = git
+        .ok(
+            "diff",
+            &[
+                "diff",
+                "--raw",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "--no-ext-diff",
+                "--no-textconv",
+                &from,
+                &to,
+            ],
+            limits.local,
+        )
+        .map_err(refused)?;
+    let diff = parse_diff_raw(&out)
+        .ok_or_else(|| refused(Failed::new(UpdateCode::GitFailed, "diff-output")))?;
+    // A name acm could not read as it is would be passed back to git wrong.
+    if diff.iter().any(|d| d.path.contains('\u{FFFD}')) {
+        return Err(UpdateError::not_updatable(git_plan::name_not_unicode()));
+    }
+    let gitlinks: Vec<String> = diff
+        .iter()
+        .filter(|d| d.src_mode == "160000" || d.dst_mode == "160000")
+        .map(|d| d.path.clone())
+        .collect();
+    if !gitlinks.is_empty() {
+        return Err(refused_paths(UpdateCode::GitGitlink, &gitlinks));
+    }
+    let links: Vec<String> = diff
+        .iter()
+        .filter(|d| d.dst_mode == "120000")
+        .map(|d| d.path.clone())
+        .collect();
+    if !links.is_empty() {
+        return Err(refused_paths(UpdateCode::GitSymlink, &links));
+    }
+    let (lfs, filtered) = filters(&git, &to, &diff, limits)?;
+    if !lfs.is_empty() {
+        return Err(refused_paths(UpdateCode::GitLfs, &lfs));
+    }
+    if !filtered.is_empty() {
+        return Err(refused_paths(UpdateCode::GitFilter, &filtered));
+    }
+    let config = disclosed_with(&git, limits).map_err(refused)?;
+    let hooks = hooks_present(&git, paths.home(), top, &facts.git_dir, limits).map_err(refused)?;
+    let mut cautions = vec![
+        git_plan::rewrites_link_target(&shown(paths, top)),
+        git_plan::fetched(),
+    ];
+    cautions.extend(skill_cautions(
+        &git, paths, top, &listed, &diff, &from, &to, limits,
+    )?);
+
+    // 5. Files and settings the person should know of.
+    let mut executables: Vec<String> = Vec::new();
+    let (mut gains, mut loses, mut in_the_way) = (Vec::new(), Vec::new(), Vec::new());
+    for d in &diff {
+        let name = line(&d.path, MAX_LINE);
+        if d.status != 'D' && runnable(&d.path, &d.dst_mode) {
+            executables.push(name.clone());
+        }
+        match (d.src_mode.as_str(), d.dst_mode.as_str()) {
+            ("100644", "100755") => gains.push(name.clone()),
+            ("100755", "100644") => loses.push(name.clone()),
+            _ => {}
+        }
+        if d.status == 'A'
+            && let Ok(p) = names::join_checked(top, &d.path)
+            && std::fs::symlink_metadata(&p).is_ok()
+        {
+            in_the_way.push(name);
+        }
+    }
+    if !in_the_way.is_empty() {
+        cautions.push(git_plan::untracked_in_the_way(&git_plan::names(
+            &in_the_way,
+        )));
+    }
+    if !gains.is_empty() {
+        cautions.push(git_plan::gains_exec(&git_plan::names(&gains)));
+    }
+    if !loses.is_empty() {
+        cautions.push(git_plan::loses_exec(&git_plan::names(&loses)));
+    }
+    if executables.len() > MAX_FOLDER_PATHS {
+        cautions.push(git_plan::more_executables(
+            executables.len() - MAX_FOLDER_PATHS,
+        ));
+        executables.truncate(MAX_FOLDER_PATHS);
+    }
+    if !hooks.is_empty() {
+        cautions.push(git_plan::hooks(&git_plan::names(&hooks)));
+    }
+    if !config.is_empty() {
+        let named: Vec<String> = config
+            .iter()
+            .map(|c| format!("{} ({})", c.name, c.scope))
+            .collect();
+        cautions.push(git_plan::config(&git_plan::names(&named)));
+    }
+
+    // 6. Who it reaches: the listed assets whose files change (the one
+    // asked for always), and the files outside them.
+    let affected: Vec<&Listed> = listed
+        .iter()
+        .enumerate()
+        .filter(|(i, l)| *i == 0 || diff.iter().any(|d| l.holds(&d.path)))
+        .map(|(_, l)| l)
+        .collect();
+    let other_files = diff
+        .iter()
+        .filter(|d| !listed.iter().any(|l| l.holds(&d.path)))
+        .count();
+    let mut readers: Vec<HarnessId> = affected
+        .iter()
+        .flat_map(|l| l.asset.readers.iter().map(|r| r.harness))
+        .collect();
+    readers.sort();
+    readers.dedup();
+    let count_of = |pick: &dyn Fn(char) -> bool| {
+        u32::try_from(diff.iter().filter(|d| pick(d.status)).count()).unwrap_or(u32::MAX)
+    };
+    let added = count_of(&|s| s == 'A');
+    let removed = count_of(&|s| s == 'D');
+    // Modified, or changed in type (`M`, `T`).
+    let modified = count_of(&|s| s != 'A' && s != 'D');
+    let origin = asset
+        .update_info
+        .as_ref()
+        .and_then(|i| i.origin.clone())
+        .or_else(|| up.host.clone())
+        .unwrap_or_else(|| up.remote.clone());
+    let network = if up.local {
+        Vec::new()
+    } else {
+        vec![NetworkUse {
+            host: up.host.clone().unwrap_or_else(|| up.remote.clone()),
+            what: git_plan::fetched_what(),
+            count: None,
+        }]
+    };
+    let subject = UpdateSubject {
+        asset_name: asset.name.clone(),
+        method: UpdateMethod::Git,
+        from: short(&from),
+        to: short(&to),
+        origin: origin.clone(),
+        lock: None,
+        git: Some(GitUndo {
+            toplevel: top.to_path_buf(),
+            git_dir: facts.git_dir.clone(),
+            branch: branch.clone(),
+            remote: up.remote.clone(),
+            host: up.host.clone().unwrap_or_default(),
+            from: from.clone(),
+            to: to.clone(),
+        }),
+        created_dirs: Vec::new(),
+        dir_roots: Vec::new(),
+        assets: affected.iter().map(|l| l.asset.id.clone()).collect(),
+    };
+    let info = UpdatePlanInfo {
+        method: UpdateMethod::Git,
+        asset_id: asset.id.clone(),
+        asset_name: asset.name.clone(),
+        from: short(&from),
+        to: short(&to),
+        origin,
+        readers,
+        restart: false,
+        undo: UndoScope::Git,
+        folder: None,
+        commits: Some(Commits { count, list }),
+        network,
+        cautions,
+        affected_assets: affected.iter().map(|l| l.asset.name.clone()).collect(),
+        other_files: Some(u32::try_from(other_files).unwrap_or(u32::MAX)),
+        git: Some(GitPlanInfo {
+            toplevel: top.to_path_buf(),
+            branch: branch.clone(),
+            remote: up.remote.clone(),
+            host: up.host.clone(),
+            added,
+            modified,
+            removed,
+            files: diff
+                .iter()
+                .take(MAX_FOLDER_PATHS)
+                .map(|d| (line(&d.path, MAX_LINE), d.action()))
+                .collect(),
+            executables,
+            config,
+            hooks,
+        }),
+    };
+    let expect = Expect::GitFastForward {
+        toplevel: top.to_path_buf(),
+        branch,
+        from: from.clone(),
+        to: to.clone(),
+    };
+    let cmd = command(paths, expect, &asset.id)?;
+    let plan = Plan::new(
+        PlanKind::Update,
+        subject.title(),
+        Some(asset.id.clone()),
+        None,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    )
+    .with_subject(Subject::Update(subject))
+    .with_commands(vec![cmd])
+    .with_update(info);
+    log::info!(
+        "git の更新を計画しました({} → {}、コミット {} 件、ファイル {} 件)",
+        short(&from),
+        short(&to),
+        count,
+        diff.len()
+    );
+    Ok(plan)
+}
+
+/// The `filter` attribute at `to` of every file the update writes:
+/// those with `lfs`, and those with any other filter. The paths go in as
+/// many runs as a Windows command line needs; one that does not fit on a
+/// line of its own refuses the plan.
+fn filters(
+    git: &Git<'_>,
+    to: &str,
+    diff: &[DiffEntry],
+    limits: GitLimits,
+) -> Result<(Vec<String>, Vec<String>), UpdateError> {
+    let written: Vec<&str> = diff
+        .iter()
+        .filter(|d| d.status != 'D')
+        .map(|d| d.path.as_str())
+        .collect();
+    let source = format!("--source={to}");
+    let head = ["check-attr", "-z", source.as_str(), "filter", "--"];
+    let Some(groups) = chunks(&written, git.line_len(&head), limits.command_line) else {
+        log::info!("check-attr に渡すパスがコマンドラインの上限を超えます");
+        return Err(UpdateError::refused(
+            UpdateCode::TooLarge,
+            git_plan::path_too_long(),
+        ));
+    };
+    log::debug!(
+        "check-attr を {} 回に分けて実行します({} 件のパス)",
+        groups.len(),
+        written.len()
+    );
+    let (mut lfs, mut other) = (Vec::new(), Vec::new());
+    for group in groups {
+        let mut args: Vec<&str> = head.to_vec();
+        args.extend(group.iter().copied());
+        let out = git.ok("check-attr", &args, limits.local).map_err(refused)?;
+        let attrs = parse_check_attr(&out)
+            .filter(|a| a.len() == group.len())
+            .ok_or_else(|| refused(Failed::new(UpdateCode::GitFailed, "check-attr-output")))?;
+        for (path, value) in attrs {
+            match value.as_str() {
+                "unspecified" | "unset" => {}
+                "lfs" => lfs.push(path),
+                _ => other.push(path),
+            }
+        }
+    }
+    Ok((lfs, other))
+}
+
+/// The hooks of the repository by name (the files of its hooks folder that
+/// are not `*.sample`): the folder `core.hooksPath` names outside acm's own
+/// `-c` (relative to the toplevel, `~/` the home), else `.git/hooks`.
+fn hooks_present(
+    git: &Git<'_>,
+    home: &Path,
+    top: &Path,
+    git_dir: &Path,
+    limits: GitLimits,
+) -> Result<Vec<String>, Failed> {
+    let out = git.run(
+        "config",
+        &[
+            "config",
+            "-z",
+            "--show-scope",
+            "--get-all",
+            "core.hookspath",
+        ],
+        limits.local,
+    )?;
+    if !matches!(out.code, Some(0) | Some(1)) {
+        return Err(Failed::from_output("config", &out));
+    }
+    let configured = scope_pairs(&out.stdout)
+        .into_iter()
+        .filter(|(scope, v)| *scope != "command" && !v.is_empty())
+        .map(|(_, v)| v.to_string())
+        .next_back();
+    let dir = match configured {
+        Some(v) => match v.strip_prefix("~/").or_else(|| v.strip_prefix("~\\")) {
+            Some(rest) => home.join(rest),
+            None if Path::new(&v).is_absolute() => PathBuf::from(v),
+            None => top.join(v),
+        },
+        None => git_dir.join("hooks"),
+    };
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let file = std::fs::symlink_metadata(e.path()).is_ok_and(|m| !m.is_dir());
+            if file && !name.ends_with(".sample") {
+                found.insert(line(&name, MAX_LINE));
+            }
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// The cautions about the listed skills: a `SKILL.md` that gets another
+/// name, or goes away.
+#[allow(clippy::too_many_arguments)]
+fn skill_cautions(
+    git: &Git<'_>,
+    paths: &Paths,
+    top: &Path,
+    listed: &[Listed<'_>],
+    diff: &[DiffEntry],
+    from: &str,
+    to: &str,
+    limits: GitLimits,
+) -> Result<Vec<Text>, UpdateError> {
+    let is_skill_file = |d: &DiffEntry| {
+        listed.iter().any(|l| {
+            l.folders
+                .iter()
+                .any(|f| d.path.to_lowercase() == format!("{f}/skill.md"))
+        })
+    };
+    let mut out = Vec::new();
+    for d in diff
+        .iter()
+        .filter(|d| is_skill_file(d))
+        .take(MAX_SKILL_FILES)
+    {
+        let p = shown(paths, &top.join(&d.path));
+        match d.status {
+            'D' => out.push(git_plan::removes_skill(&p)),
+            'M' | 'T' => {
+                let old = skill_name(git, from, &d.path, limits)?;
+                let new = skill_name(git, to, &d.path, limits)?;
+                if let (Some(old), Some(new)) = (old, new)
+                    && old != new
+                {
+                    out.push(git_plan::renamed(&p, &old, &new));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The `name` in the frontmatter of `path` at `commit`.
+fn skill_name(
+    git: &Git<'_>,
+    commit: &str,
+    path: &str,
+    limits: GitLimits,
+) -> Result<Option<String>, UpdateError> {
+    let object = format!("{commit}:{path}");
+    let out = git
+        .ok("cat-file", &["cat-file", "blob", &object], limits.local)
+        .map_err(refused)?;
+    Ok(match frontmatter::parse(&out) {
+        Parsed::Ok(f) | Parsed::Invalid(f) => f.name.map(|n| n.trim().to_string()),
+        Parsed::Missing => None,
+    })
+}
+
+// ---- the command, right before and after it --------------------------------------------
+
+/// The parts of a git command's expectation (`None` for another kind).
+struct GitExpect<'a> {
+    toplevel: &'a Path,
+    branch: &'a str,
+    from: &'a str,
+    to: &'a str,
+    /// A fast-forward (else `reset --keep`).
+    forward: bool,
+}
+
+fn git_expect(e: &Expect) -> Option<GitExpect<'_>> {
+    match e {
+        Expect::GitFastForward {
+            toplevel,
+            branch,
+            from,
+            to,
+        } => Some(GitExpect {
+            toplevel,
+            branch,
+            from,
+            to,
+            forward: true,
+        }),
+        Expect::GitResetKeep {
+            toplevel,
+            branch,
+            from,
+            to,
+        } => Some(GitExpect {
+            toplevel,
+            branch,
+            from,
+            to,
+            forward: false,
+        }),
+        _ => None,
+    }
+}
+
+/// An expectation acm does not make (a broken plan or record).
+fn broken() -> WriteError {
+    WriteError::Unsupported(git_plan::not_a_plan_of_acm())
+}
+
+/// The checked parts of a git command's expectation.
+fn checked(e: &Expect) -> Result<GitExpect<'_>, WriteError> {
+    let g = git_expect(e).ok_or_else(broken)?;
+    let ok = valid_sha(g.from)
+        && valid_sha(g.to)
+        && g.from != g.to
+        && valid_branch(g.branch)
+        && g.toplevel.is_absolute()
+        && g.toplevel.to_str().is_some();
+    if ok { Ok(g) } else { Err(broken()) }
+}
+
+/// The command of a git update (`expect`: [`Expect::GitFastForward`]) or
+/// of its undo ([`Expect::GitResetKeep`]), resolved now, run in the
+/// toplevel: `git <safe settings> -c merge.autoStash=false merge
+/// --ff-only --no-overwrite-ignore --no-edit --no-stat <to>` or `git <safe
+/// settings> reset --keep <to>`. The toplevel is its folder (shown in the
+/// `~` form), not an argument, so the command reads the same on screen as
+/// it runs.
+pub fn command(paths: &Paths, expect: Expect, asset_id: &str) -> Result<CliCommand, WriteError> {
+    let g = checked(&expect)?;
+    let mut args: Vec<String> = Vec::new();
+    for c in cli::GIT_SAFE_CONFIG {
+        args.push("-c".into());
+        args.push((*c).to_string());
+    }
+    let rest: &[&str] = if g.forward {
+        &[
+            "-c",
+            "merge.autoStash=false",
+            "merge",
+            "--ff-only",
+            "--no-overwrite-ignore",
+            "--no-edit",
+            "--no-stat",
+        ]
+    } else {
+        &["reset", "--keep"]
+    };
+    args.extend(rest.iter().map(|s| s.to_string()));
+    args.push(g.to.to_string());
+    let search = paths.cli_search();
+    let spec = cli::resolve_in("git", &search).map_err(|e| WriteError::CliStart {
+        code: RunError::Resolve(e.clone()).code(),
+        reason: e.text(paths),
+    })?;
+    let (resolved, runner) = CliCommand::launch_shown(paths, &spec);
+    let cwd = PathBuf::from(strip_verbatim(&g.toplevel.to_string_lossy()));
+    let timeout = if g.forward {
+        MERGE_TIMEOUT
+    } else {
+        RESET_TIMEOUT
+    };
+    Ok(CliCommand {
+        harness: None,
+        program: "git".into(),
+        args,
+        resolved,
+        runner,
+        launch: CliCommand::launch_of(&spec),
+        asset_id: asset_id.to_string(),
+        cwd_shown: Some(shown(paths, g.toplevel)),
+        cwd: Some(cwd),
+        expect,
+        timeout: Some(timeout),
+    })
+}
+
+/// git resolved to read the working tree of a command, right before and
+/// after it runs (for reading: no optional locks, nowhere above the tree).
+struct Reading {
+    search: cli::SearchEnv,
+    spec: LaunchSpec,
+    env: ChildEnv,
+    /// The tree in the `~` form.
+    shown: String,
+}
+
+impl Reading {
+    fn new(paths: &Paths, top: &Path) -> Result<Self, WriteError> {
+        let search = paths.cli_search();
+        let spec = cli::resolve_in("git", &search).map_err(|e| WriteError::CliStart {
+            code: RunError::Resolve(e.clone()).code(),
+            reason: e.text(paths),
+        })?;
+        Ok(Reading {
+            search,
+            spec,
+            env: tree_env(&paths.git_env(GitPhase::Read), top),
+            shown: shown(paths, top),
+        })
+    }
+
+    fn git<'a>(&'a self, top: &'a Path) -> Git<'a> {
+        Git {
+            spec: &self.spec,
+            search: &self.search,
+            env: &self.env,
+            top,
+            max: GitLimits::default().output,
+        }
+    }
+
+    /// A read that failed: nothing was run (logged).
+    fn failed(&self, f: Failed) -> WriteError {
+        log::warn!("git の作業ツリーを読めませんでした({})", f.logged());
+        WriteError::CliStart {
+            code: f.code.as_str(),
+            reason: git_plan::unreadable(&self.shown),
+        }
+    }
+
+    /// `HEAD`, the branch and the changed tracked files of `top`, as a
+    /// check reads them; `stale` when `top` has no `.git` folder any more.
+    fn head(&self, top: &Path) -> Result<Head, WriteError> {
+        let dot_git = top.join(".git");
+        if !dot_git.is_dir() || is_link(&dot_git) {
+            return Err(WriteError::Stale(self.shown.clone()));
+        }
+        read_head(&self.git(top), top, &dot_git, GitLimits::default()).map_err(|f| self.failed(f))
+    }
+}
+
+/// Right before the merge (or the reset): `HEAD` is the plan's starting
+/// commit on the same branch, nothing else holds `.git/index.lock`, and
+/// for a fast-forward the tracked files are clean and the commit it moves
+/// to is here. Otherwise `stale` (or `git_locked`) and nothing is run.
+pub fn precheck(paths: &Paths, cmd: &CliCommand) -> Result<GitBefore, WriteError> {
+    let g = checked(&cmd.expect)?;
+    let r = Reading::new(paths, g.toplevel)?;
+    let h = r.head(g.toplevel)?;
+    if h.head != g.from || h.branch.as_deref() != Some(g.branch) {
+        log::info!("git の作業ツリーが計画の後に変わりました(HEAD か枝)");
+        return Err(WriteError::Stale(r.shown));
+    }
+    if h.locked {
+        log::info!("ほかの git が作業中です(.git/index.lock があります)");
+        return Err(WriteError::Refused {
+            code: UpdateCode::GitLocked.as_str(),
+            reason: code_text(UpdateCode::GitLocked),
+        });
+    }
+    if g.forward {
+        if !h.changed.is_empty() {
+            log::info!(
+                "追跡しているファイルに、計画の後の変更が {} 件あります",
+                h.changed.len()
+            );
+            return Err(WriteError::Stale(r.shown));
+        }
+        let here =
+            has_commit(&r.git(g.toplevel), g.to, GitLimits::default()).map_err(|f| r.failed(f))?;
+        if !here {
+            log::info!("計画の後に、取得したコミットが見つからなくなりました");
+            return Err(WriteError::Stale(r.shown));
+        }
+    }
+    Ok(GitBefore {
+        head: h.head,
+        changed: h.changed,
+    })
 }
 
 /// After the merge (or the reset): `HEAD` is the planned commit, on the
-/// same branch. (Stage 2: not yet.)
+/// same branch. A failure is not undone; its error says where `HEAD` is.
+/// Changes git shows in tracked files afterwards are a caution only.
 pub fn verify(
-    _paths: &Paths,
-    _cmd: &CliCommand,
-    _out: &RunOutput,
-    _before: &GitBefore,
+    paths: &Paths,
+    cmd: &CliCommand,
+    out: &RunOutput,
+    before: &GitBefore,
 ) -> Result<Verified, WriteError> {
-    Err(WriteError::Unsupported(super::not_yet()))
+    let g = checked(&cmd.expect)?;
+    let p = shown(paths, g.toplevel);
+    let failed = |reason: Text, code: &'static str| WriteError::Cli {
+        code,
+        reason,
+        output: None,
+        dir: String::new(),
+    };
+    let h = Reading::new(paths, g.toplevel)
+        .and_then(|r| r.head(g.toplevel))
+        .map_err(|_| failed(git_plan::unreadable(&p), "verify_failed"))?;
+    if out.code != Some(0) {
+        let code = out.code.unwrap_or(-1);
+        let reason = if h.head == before.head {
+            if out.stderr.contains("would be overwritten by merge") {
+                git_plan::merge_blocked()
+            } else {
+                git_plan::command_failed_unchanged(code)
+            }
+        } else {
+            git_plan::command_failed_moved(code, &p, &short(&h.head))
+        };
+        log::warn!(
+            "git が失敗しました(終了コード {code}): {}",
+            mask_output(&out.stderr)
+        );
+        return Err(failed(reason, "cli_failed"));
+    }
+    if h.head != g.to {
+        return Err(failed(
+            git_plan::head_elsewhere(&p, &short(&h.head), &short(g.to)),
+            "verify_failed",
+        ));
+    }
+    if h.branch.as_deref() != Some(g.branch) {
+        return Err(failed(
+            git_plan::branch_elsewhere(&p, g.branch),
+            "verify_failed",
+        ));
+    }
+    let mut notes = Vec::new();
+    let new_changes = h
+        .changed
+        .iter()
+        .filter(|c| !before.changed.contains(c))
+        .count();
+    if new_changes > 0 {
+        notes.push(git_plan::dirty_after(new_changes));
+    }
+    log::info!(
+        "git の{}を確かめました({} → {})",
+        if g.forward {
+            "早送り"
+        } else {
+            "取り消し"
+        },
+        short(g.from),
+        short(g.to)
+    );
+    Ok(Verified {
+        notes,
+        outcome: g.forward.then(|| UpdateOutcome {
+            kind: OutcomeKind::Updated,
+            from: Some(short(g.from)),
+            to: Some(short(g.to)),
+        }),
+    })
 }
 
 #[cfg(test)]
@@ -1205,6 +2416,83 @@ mod tests {
         );
     }
 
+    /// The formats measured with Git 2.53 (`log`, `diff --raw`,
+    /// `check-attr`, each with `-z`).
+    #[test]
+    fn plan_outputs_are_read() {
+        let a = "a".repeat(40);
+        let out = format!("{a}\0second body\u{202E} line\0{a}\0first\0");
+        let log = parse_log(&out).unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].sha, "aaaaaaa");
+        assert_eq!(log[0].subject, "second body line");
+        assert_eq!(parse_log("").unwrap(), Vec::new());
+        assert_eq!(parse_log("HEAD\0x\0"), None);
+
+        let out = ":000000 100644 0000000 ac867a0 A\0.gitattributes\0\
+                   :100644 100755 7b3feb2 50d70d1 M\0skills/a/run.sh\0\
+                   :160000 000000 7b3feb2 0000000 D\0vendor/x\0";
+        let d = parse_diff_raw(out).unwrap();
+        assert_eq!(d.len(), 3);
+        assert_eq!(
+            (d[1].src_mode.as_str(), d[1].dst_mode.as_str(), d[1].status),
+            ("100644", "100755", 'M')
+        );
+        assert_eq!(
+            (d[0].action(), d[1].action(), d[2].action()),
+            ("create", "edit", "delete")
+        );
+        assert_eq!(d[2].path, "vendor/x");
+        assert_eq!(parse_diff_raw("").unwrap(), Vec::new());
+        assert_eq!(parse_diff_raw("garbage\0x\0"), None);
+        assert_eq!(parse_diff_raw(":100644 100644 a b M\0"), None);
+
+        let out = "x.bin\0filter\0lfs\0run.sh\0filter\0unspecified\0";
+        assert_eq!(
+            parse_check_attr(out).unwrap(),
+            vec![
+                ("x.bin".to_string(), "lfs".to_string()),
+                ("run.sh".to_string(), "unspecified".to_string())
+            ]
+        );
+        assert_eq!(parse_check_attr("x\0diff\0set\0"), None);
+        assert_eq!(parse_check_attr("x\0filter\0"), None);
+    }
+
+    /// The paths of `check-attr` are split so that no command line passes
+    /// its limit; one path that cannot fit refuses the plan.
+    #[test]
+    fn paths_are_split_to_fit_a_command_line() {
+        let paths: Vec<String> = (0..10).map(|i| format!("dir/file-{i}.md")).collect();
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let each = arg_len(refs[0]);
+        // Room for three paths per line.
+        let groups = chunks(&refs, 100, 100 + each * 3).unwrap();
+        assert_eq!(groups.len(), 4);
+        assert!(groups.iter().all(|g| g.len() <= 3));
+        assert_eq!(groups.concat(), refs);
+        // Everything on one line when it fits.
+        assert_eq!(chunks(&refs, 100, 100_000).unwrap().len(), 1);
+        // A path longer than the room, or no room at all.
+        let long = "x/".repeat(60);
+        assert_eq!(chunks(&[long.as_str()], 100, 100 + 50), None);
+        assert_eq!(chunks(&refs, 200, 100), None);
+        assert_eq!(chunks(&[], 10, 20).unwrap(), Vec::<Vec<&str>>::new());
+        // Quotes and backslashes count twice; UTF-16 units count.
+        assert_eq!(arg_len(r#"a"b\c"#), 5 + 3 + 2);
+        assert_eq!(arg_len("日本"), 2 + 3);
+        assert_eq!(arg_len("😀"), 2 + 3);
+    }
+
+    #[test]
+    fn what_can_run() {
+        assert!(runnable("a/run.sh", "100644"));
+        assert!(runnable("a/RUN.PS1", "100644"));
+        assert!(runnable("a/tool", "100755"));
+        assert!(!runnable("a/readme.md", "100644"));
+        assert!(!runnable("a.sh/readme", "100644"));
+    }
+
     fn facts(head: &str) -> GitFacts {
         GitFacts {
             toplevel: PathBuf::from("C:/r"),
@@ -1290,12 +2578,53 @@ mod tests {
         assert_eq!(unchecked_tree(&f, &[tmp.path().join("other")]), None);
         std::fs::create_dir_all(top.join(".git/reftable")).unwrap();
         assert_eq!(unchecked_tree(&f, &[]), Some(Skip::Reftable));
+        // The scan reads no HEAD from a reftable: the reftable is the reason.
         f.head = None;
+        assert_eq!(unchecked_tree(&f, &[]), Some(Skip::Reftable));
+        std::fs::remove_dir(top.join(".git/reftable")).unwrap();
         assert_eq!(unchecked_tree(&f, &[]), Some(Skip::NoHead));
         let mut file = f.clone();
         file.head = Some("1".repeat(40));
         file.git_dir = tmp.path().join("gitfile");
         std::fs::write(&file.git_dir, "gitdir: elsewhere").unwrap();
         assert_eq!(unchecked_tree(&file, &[]), Some(Skip::NotDir));
+    }
+
+    /// Only the expectations acm makes become commands.
+    #[test]
+    fn broken_expectations_are_refused() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let ok = |branch: &str, from: &str, to: &str| {
+            checked(&Expect::GitFastForward {
+                toplevel: PathBuf::from(r"C:\r"),
+                branch: branch.into(),
+                from: from.into(),
+                to: to.into(),
+            })
+            .is_ok()
+        };
+        assert!(ok("main", &a, &b));
+        assert!(!ok("main", &a, &a), "nowhere to move");
+        assert!(!ok("-x", &a, &b));
+        assert!(!ok("main", "HEAD", &b));
+        assert!(!ok("main", &a, "--hard"));
+        assert!(
+            checked(&Expect::GitFastForward {
+                toplevel: PathBuf::from("relative"),
+                branch: "main".into(),
+                from: a.clone(),
+                to: b.clone(),
+            })
+            .is_err()
+        );
+        assert!(
+            checked(&Expect::Switch {
+                file: PathBuf::from(r"C:\x"),
+                key: Vec::new(),
+                enabled: true,
+            })
+            .is_err()
+        );
     }
 }

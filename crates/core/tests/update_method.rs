@@ -435,7 +435,9 @@ fn a_linked_skill_in_a_working_tree() {
     assert_eq!(a.source.label, "git: github.com/owner/tools");
     let i = info(a);
     assert_eq!(i.method, Some(UpdateMethod::Git));
-    assert!(i.can_check && !i.can_apply, "{i:?}");
+    // acm updates it itself (P5c): no reason and no command to run.
+    assert!(i.can_check && i.can_apply, "{i:?}");
+    assert_eq!((&i.reason, &i.manual), (&None, &None), "{i:?}");
     assert_eq!(i.current.as_deref(), Some("aaaaaaa"));
     assert_eq!(i.origin.as_deref(), Some("github.com/owner/tools"));
     assert_eq!(i.git_ref.as_deref(), Some("main"));
@@ -443,20 +445,20 @@ fn a_linked_skill_in_a_working_tree() {
         i.network.as_ref().unwrap().en(),
         "git asks github.com (outside acm’s allow list)"
     );
-    assert_eq!(
-        i.manual.as_deref(),
-        Some(r#"git -C "$HOME\repos\tools" pull --ff-only"#)
-    );
     assert_eq!(r.updates.as_ref().unwrap().git_repos, 1);
     assert!(!serde_json::to_string(&r).unwrap().contains("SECRET"));
 
-    // Without git, acm cannot check it.
+    // Without git, acm cannot check it; the person gets the command.
     let r = scan::scan(&fx.paths);
     let a = find(&r, Kind::Skill, "gskill");
-    assert!(!info(a).can_check);
+    assert!(!info(a).can_check && !info(a).can_apply);
     assert_eq!(
         info(a).reason.as_ref().unwrap().en(),
         "acm cannot check it because git was not found"
+    );
+    assert_eq!(
+        info(a).manual.as_deref(),
+        Some(r#"git -C "$HOME\repos\tools" pull --ff-only"#)
     );
 
     // The branch in `packed-refs`.

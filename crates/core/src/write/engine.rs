@@ -2143,8 +2143,10 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
                 match crate::cli::run_spec(&cmd.program, spec, &cmd.args, &search, &env, limits) {
                     Ok(o) => o,
                     Err(e) => {
-                        let code = e.code();
-                        return Err(fail(&mut manifest, code, e.text(paths), String::new()));
+                        // What a stopped command may have left (git: the
+                        // working tree partway; acm repairs nothing).
+                        let reason = crate::update::run_failed(paths, cmd, &e);
+                        return Err(fail(&mut manifest, e.code(), reason, String::new()));
                     }
                 };
             log::info!("{} を実行しました(終了コード {:?})", cmd.program, out.code);

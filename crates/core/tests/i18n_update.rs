@@ -11,10 +11,14 @@ use std::path::{Path, PathBuf};
 
 use acm_core::model::{HarnessId, Scope, UpdateCode, UpdateMethod};
 use acm_core::paths::Paths;
-use acm_core::text::update::{check_problem, manual, network, note, reason, upstream_changed};
+use acm_core::text::update::{
+    already_latest, check_problem, git_plan, manual, network, note, reason, upstream_changed,
+};
 use acm_core::text::{Describe, Problem, Text, has_japanese};
+use acm_core::update::git::ConfigName;
 use acm_core::update::{
-    CommitInfo, Commits, FolderInfo, NetworkUse, UndoScope, UpdateError, UpdatePlanInfo,
+    CommitInfo, Commits, FolderInfo, GitPlanInfo, NetworkUse, UndoScope, UpdateError,
+    UpdatePlanInfo,
 };
 use acm_core::write::display;
 use acm_core::write::engine::{Change, Format, Plan, PlanKind, Role, Snap, WriteError};
@@ -232,6 +236,7 @@ fn reasons() -> Vec<(&'static str, Text)> {
         ("git_also_in_lock", reason::git_also_in_lock()),
         ("git_head_unreadable", reason::git_head_unreadable()),
         ("git_reftable", reason::git_reftable()),
+        ("git_path_not_unicode", reason::git_path_not_unicode()),
         ("codex_plugin", reason::codex_plugin()),
         ("opencode_plugin", reason::opencode_plugin()),
         ("copilot_direct", reason::copilot_direct()),
@@ -289,6 +294,91 @@ fn every_sentence_has_its_english() {
         problem_in_english(&e.problem(), what);
     }
     assert!(reason::plugin_scope(Scope::User).is_none());
+}
+
+/// The sentences of a git update's plan, its confirmation and its result
+/// (P5c), each said once.
+fn git_plan_sentences() -> Vec<(String, Text)> {
+    let list = git_plan::names(&["a.sh".into(), "b.sh".into()]);
+    let mut v: Vec<(String, Text)> = vec![
+        ("already_latest".into(), already_latest()),
+        ("path_too_long".into(), git_plan::path_too_long()),
+        ("not_in_tree".into(), git_plan::not_in_tree()),
+        ("name_not_unicode".into(), git_plan::name_not_unicode()),
+        (
+            "rewrites_link_target".into(),
+            git_plan::rewrites_link_target("~/src/tools"),
+        ),
+        ("fetched".into(), git_plan::fetched()),
+        ("fetched_what".into(), git_plan::fetched_what()),
+        ("hooks".into(), git_plan::hooks(&list)),
+        ("config".into(), git_plan::config(&list)),
+        (
+            "renamed".into(),
+            git_plan::renamed("~/src/tools/skills/a/SKILL.md", "a", "b"),
+        ),
+        (
+            "removes_skill".into(),
+            git_plan::removes_skill("~/src/tools/skills/a/SKILL.md"),
+        ),
+        ("gains_exec".into(), git_plan::gains_exec(&list)),
+        ("loses_exec".into(), git_plan::loses_exec(&list)),
+        ("more_executables 1".into(), git_plan::more_executables(1)),
+        ("more_executables n".into(), git_plan::more_executables(3)),
+        (
+            "untracked_in_the_way".into(),
+            git_plan::untracked_in_the_way(&list),
+        ),
+        ("unreadable".into(), git_plan::unreadable("~/src/tools")),
+        ("merge_blocked".into(), git_plan::merge_blocked()),
+        (
+            "command_failed_unchanged".into(),
+            git_plan::command_failed_unchanged(1),
+        ),
+        (
+            "command_failed_moved".into(),
+            git_plan::command_failed_moved(128, "~/src/tools", "abc1234"),
+        ),
+        (
+            "head_elsewhere".into(),
+            git_plan::head_elsewhere("~/src/tools", "abc1234", "def5678"),
+        ),
+        (
+            "branch_elsewhere".into(),
+            git_plan::branch_elsewhere("~/src/tools", "main"),
+        ),
+        ("left_partway".into(), git_plan::left_partway("~/src/tools")),
+        ("dirty_after 1".into(), git_plan::dirty_after(1)),
+        ("dirty_after n".into(), git_plan::dirty_after(2)),
+        ("not_a_plan_of_acm".into(), git_plan::not_a_plan_of_acm()),
+    ];
+    for c in UpdateCode::ALL {
+        if let Some(t) = git_plan::refused(c) {
+            v.push((format!("refused {c:?}"), t));
+        }
+    }
+    v
+}
+
+#[test]
+fn the_sentences_of_a_git_update() {
+    let mut seen = BTreeSet::new();
+    let all = git_plan_sentences();
+    assert!(all.len() > 30, "{}", all.len());
+    for (what, t) in &all {
+        english(t, what);
+        assert!(seen.insert(t.en().to_string()), "{what}: said twice");
+        // Each can be the line of a problem, with its end.
+        problem_in_english(&UpdateError::not_updatable(t.clone()).problem(), what);
+    }
+    // A list says how many it left out, in both languages.
+    let many: Vec<String> = (0..12).map(|i| format!("f{i}.sh")).collect();
+    let t = git_plan::names(&many);
+    assert!(t.en().ends_with("f9.sh and 2 more"), "{}", t.en());
+    assert!(t.ja().ends_with("f9.sh ほか 2 件"), "{}", t.ja());
+    // Names from a repository are cut to one line.
+    let t = git_plan::renamed("~/x", "a\nb\u{202E}", "c");
+    assert!(!t.en().contains('\n') && !t.en().contains('\u{202E}'));
 }
 
 #[test]
@@ -525,6 +615,7 @@ fn lock_plan(paths: &Paths, name: &str, extra: usize) -> Plan {
         cautions: vec![no_skills_cli(), overwrites_local()],
         affected_assets: Vec::new(),
         other_files: None,
+        git: None,
     };
     Plan::new(
         PlanKind::Update,
@@ -710,12 +801,32 @@ fn json_keys(v: &Value, out: &mut BTreeSet<String>) {
 /// them to `types.ts`.
 #[test]
 fn the_view_has_the_shape_of_types_ts() {
-    const NOT_YET_IN_TS: [&str; 1] = ["keptMore"];
+    // `git` and its keys come with the git updates (P5c); the screen's
+    // unit adds them to `types.ts`.
+    const NOT_YET_IN_TS: [&str; 9] = [
+        "keptMore", "git", "toplevel", "branch", "remote", "config", "hooks", "scope", "name",
+    ];
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::from_home(tmp.path());
     let mut plan = lock_plan(&paths, "pdf", display::MAX_FOLDER_PATHS + 1);
     // Every optional part set.
     let u = plan.update.as_mut().unwrap();
+    u.git = Some(GitPlanInfo {
+        toplevel: paths.home().join("src/tools"),
+        branch: "main".into(),
+        remote: "origin".into(),
+        host: Some("github.com".into()),
+        added: 1,
+        modified: 0,
+        removed: 0,
+        files: vec![("skills/a/new.md".into(), "create")],
+        executables: Vec::new(),
+        config: vec![ConfigName {
+            scope: "global".into(),
+            name: "credential.helper".into(),
+        }],
+        hooks: vec!["post-merge".into()],
+    });
     u.restart = true;
     u.commits = Some(Commits {
         count: 1,

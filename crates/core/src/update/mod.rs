@@ -21,8 +21,9 @@
 //! between [`precheck`] and [`verify`].
 //!
 //! The pieces this module hands out to the per-method modules are fixed
-//! here (the foundation, unit F); the modules themselves start as
-//! skeletons that know no method.
+//! here (the foundation, unit F). The lock-file skills (stage 1) and the
+//! git working trees (stage 2) are updated; the plugins by the official
+//! CLIs come in stage 3.
 
 pub mod error;
 pub mod git;
@@ -42,7 +43,7 @@ use serde::{Deserialize, Serialize};
 
 pub use error::UpdateError;
 
-use crate::cli::{ChildEnv, RunLimits, RunOutput};
+use crate::cli::{ChildEnv, RunError, RunLimits, RunOutput};
 use crate::market::net::Fetch;
 use crate::model::{Asset, AssetsResponse, HarnessId, UpdateMethod, UpdateState};
 use crate::paths::{GitPhase, Paths};
@@ -204,6 +205,34 @@ pub struct FolderInfo {
     pub executables: Vec<String>,
 }
 
+/// What a fast-forward of a git working tree changes (P5c), for the
+/// confirmation screen. Its files are not changes of the plan (git writes
+/// them): they are listed here, relative to the toplevel with `/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitPlanInfo {
+    pub toplevel: PathBuf,
+    pub branch: String,
+    pub remote: String,
+    /// The remote's host only (`None` for a remote on this PC).
+    pub host: Option<String>,
+    pub added: u32,
+    pub modified: u32,
+    pub removed: u32,
+    /// The first files that change (at most
+    /// [`crate::write::display::MAX_FOLDER_PATHS`]), in git's order, with
+    /// `create`, `edit` or `delete`.
+    pub files: Vec<(String, &'static str)>,
+    /// Files that can run (by extension or mode) that the update adds or
+    /// changes (at most [`crate::write::display::MAX_FOLDER_PATHS`]; a
+    /// caution counts the rest).
+    pub executables: Vec<String>,
+    /// The settings of the working tree that start programs or send git
+    /// elsewhere: names and scopes, never values.
+    pub config: Vec<git::ConfigName>,
+    /// The hooks the repository has, by name (acm does not run them).
+    pub hooks: Vec<String>,
+}
+
 /// What an update plan is about, for the confirmation screen
 /// (`crate::write::display` makes `UpdatePlanView` from it).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,6 +258,8 @@ pub struct UpdatePlanInfo {
     pub affected_assets: Vec<String>,
     /// Files that change besides those of the assets acm lists (git).
     pub other_files: Option<u32>,
+    /// What a git fast-forward changes (P5c).
+    pub git: Option<GitPlanInfo>,
 }
 
 /// How an applied update ended.
@@ -509,17 +540,31 @@ pub fn verify(
 }
 
 /// The environment a command of an update runs with: git's own
-/// ([`Paths::git_env`], writing) or the CLIs' ([`Paths::cli_env`]), in the
-/// command's folder.
+/// ([`Paths::git_env`], writing; git looks for the repository in its
+/// working tree only, [`git::tree_env`]) or the CLIs' ([`Paths::cli_env`]),
+/// in the command's folder.
 pub fn env_for(paths: &Paths, cmd: &CliCommand) -> ChildEnv {
     let mut env = match &cmd.expect {
-        Expect::GitFastForward { .. } | Expect::GitResetKeep { .. } => {
-            paths.git_env(GitPhase::Write)
+        Expect::GitFastForward { toplevel, .. } | Expect::GitResetKeep { toplevel, .. } => {
+            git::tree_env(&paths.git_env(GitPhase::Write), toplevel)
         }
         Expect::Switch { .. } | Expect::PluginUpdate { .. } => paths.cli_env(),
     };
     env.cwd = cmd.cwd.clone();
     env
+}
+
+/// Why a command of an update did not run to its end, for the screen: the
+/// runner's reason, and for git that the working tree may be left partway
+/// when acm had to stop it (acm repairs nothing).
+pub fn run_failed(paths: &Paths, cmd: &CliCommand, e: &RunError) -> Text {
+    match (&cmd.expect, e) {
+        (
+            Expect::GitFastForward { toplevel, .. } | Expect::GitResetKeep { toplevel, .. },
+            RunError::Timeout(..),
+        ) => Text::sentences([&e.text(paths), &git::left_partway(paths, toplevel)]),
+        _ => e.text(paths),
+    }
 }
 
 /// The limits of a command's run. Its own time limit comes first; a test's

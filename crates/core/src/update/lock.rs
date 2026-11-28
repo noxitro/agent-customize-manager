@@ -84,8 +84,8 @@ const EXCLUDED_FILES: [&str; 1] = ["metadata.json"];
 const EXCLUDED_DIRS: [&str; 3] = [".git", "__pycache__", "__pypackages__"];
 /// The start of a Git LFS pointer file.
 const LFS_POINTER: &[u8] = b"version https://git-lfs.github.com/spec/";
-/// Extensions of files that can run.
-const EXEC_EXT: [&str; 8] = ["sh", "ps1", "cmd", "bat", "py", "js", "ts", "exe"];
+/// Extensions of files that can run (a git update names them too).
+pub(crate) const EXEC_EXT: [&str; 8] = ["sh", "ps1", "cmd", "bat", "py", "js", "ts", "exe"];
 /// The most entries read from the skill folder here.
 const MAX_LOCAL_ENTRIES: usize = 5_000;
 /// Folders here deeper than this are not read (nothing upstream is).
@@ -1365,10 +1365,9 @@ pub async fn plan_holding<F: Fetch>(
         ));
     };
     if new_hash == old_hash {
-        return Err(UpdateError::not_updatable(crate::text!(
-            "すでに最新です",
-            "It is already up to date"
-        )));
+        return Err(UpdateError::not_updatable(
+            crate::text::update::already_latest(),
+        ));
     }
     let new = verify_folder(&inside_folder(&list, &src.folder), &new_hash)?;
     for rel in new.files.keys().chain(new.dirs.iter()) {
@@ -1885,6 +1884,7 @@ pub async fn plan_holding<F: Fetch>(
         cautions,
         affected_assets: Vec::new(),
         other_files: None,
+        git: None,
     };
     let plan = Plan::new(
         PlanKind::Update,

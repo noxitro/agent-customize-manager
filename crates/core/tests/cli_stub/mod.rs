@@ -40,6 +40,21 @@ pub fn node_dir() -> PathBuf {
         .expect("node.exe on PATH (the UI build needs it too)")
 }
 
+/// Installs a stand-in command `name` in `dir` that runs the JavaScript
+/// `js` with node (an npm-style shim); returns the test `PATH` (that
+/// folder, then node's).
+pub fn install_script(dir: &Path, name: &str, js: &str) -> OsString {
+    let pkg = dir.join("node_modules").join("stub");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join(format!("{name}.js")), js).unwrap();
+    fs::write(
+        dir.join(format!("{name}.cmd")),
+        shim(&format!("node_modules\\stub\\{name}.js")),
+    )
+    .unwrap();
+    std::env::join_paths([dir.to_path_buf(), node_dir()]).unwrap()
+}
+
 /// Installs the stand-in `claude` and `copilot` in `dir`; returns the test
 /// `PATH` (that folder, then node's).
 pub fn install(dir: &Path) -> OsString {

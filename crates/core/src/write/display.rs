@@ -13,7 +13,10 @@
 //! the skill folder it rewrites are counted and listed there (by their
 //! path in the folder), and `files` keeps the other files (the lock file).
 //! In the lock file, the three values an update writes for each skill are
-//! shown, whatever the skill is called.
+//! shown, whatever the skill is called. A git update writes no file
+//! itself: the files its fast-forward changes are listed the same way,
+//! from the toplevel of the working tree, and `git` names the settings
+//! and hooks of the repository.
 
 use std::path::{Component, Path};
 
@@ -24,9 +27,11 @@ use super::engine::{Change, CliCommand, Effect, Format, Plan, PlanKind, Role, Sk
 use crate::model::{HarnessId, UpdateMethod};
 use crate::paths::Paths;
 use crate::scan::mcp::{command_file_name, mask_url};
-use crate::scan::util::Display;
+use crate::scan::util::{Display, mask_user_dirs};
 use crate::text::Text;
-use crate::update::{Commits, FolderInfo, NetworkUse, UndoScope, UpdatePlanInfo, names};
+use crate::update::{
+    Commits, FolderInfo, GitPlanInfo, NetworkUse, UndoScope, UpdatePlanInfo, names,
+};
 
 /// Lines shown per file at most.
 const MAX_LINES: usize = 60;
@@ -124,10 +129,31 @@ pub struct UpdatePlanView {
     pub affected_assets: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub other_files: Option<u32>,
+    /// A git fast-forward (P5c): the working tree and what in it starts
+    /// programs. Its files are listed in `folder` (rooted at the toplevel).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitPlanView>,
 }
 
-/// The skill folder an update rewrites, as the screen lists it. Paths are
-/// relative to the folder, with `/`.
+/// `UpdatePlanView.git`: the working tree a fast-forward rewrites, the
+/// settings git follows that start programs (names and scopes, never
+/// values) and the hooks it has (acm does not run them).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitPlanView {
+    /// The toplevel (`~` form, other user folders masked).
+    pub toplevel: String,
+    pub branch: String,
+    pub remote: String,
+    /// The remote's host only (none for a remote on this PC).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub config: Vec<crate::update::git::ConfigName>,
+    pub hooks: Vec<String>,
+}
+
+/// The skill folder an update rewrites, as the screen lists it (for a git
+/// update, the working tree). Paths are relative to the folder, with `/`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderView {
@@ -695,8 +721,51 @@ fn folder_view(f: &FolderInfo, changes: &[Change], home: &Display) -> FolderView
     }
 }
 
+/// The working tree of a git update as the screen's folder: git writes
+/// its files, so they come from the plan's diff, not from its changes.
+fn git_folder_view(g: &GitPlanInfo, home: &Display) -> FolderView {
+    let paths: Vec<FolderPath> = g
+        .files
+        .iter()
+        .take(MAX_FOLDER_PATHS)
+        .map(|(p, action)| FolderPath {
+            path: crate::market::text::line(p, MAX_FOLDER_PATH_CHARS),
+            action,
+        })
+        .collect();
+    let changed = g.added.saturating_add(g.modified).saturating_add(g.removed);
+    FolderView {
+        root: mask_user_dirs(&home.path(&g.toplevel)),
+        added: g.added,
+        modified: g.modified,
+        removed: g.removed,
+        more: changed.saturating_sub(count(paths.len())),
+        paths,
+        kept: Vec::new(),
+        kept_more: 0,
+        overwritten_local: Vec::new(),
+        executables: clean(&g.executables[..g.executables.len().min(MAX_FOLDER_PATHS)]),
+    }
+}
+
+fn git_view(g: &GitPlanInfo, home: &Display) -> GitPlanView {
+    GitPlanView {
+        toplevel: mask_user_dirs(&home.path(&g.toplevel)),
+        branch: crate::market::text::line(&g.branch, MAX_FOLDER_PATH_CHARS),
+        remote: crate::market::text::line(&g.remote, MAX_FOLDER_PATH_CHARS),
+        host: g.host.clone(),
+        config: g.config.clone(),
+        hooks: clean(&g.hooks),
+    }
+}
+
 /// The screen's part of an update plan.
 fn update_view(u: &UpdatePlanInfo, changes: &[Change], home: &Display) -> UpdatePlanView {
+    let folder = match (&u.folder, &u.git) {
+        (Some(f), _) => Some(folder_view(f, changes, home)),
+        (None, Some(g)) => Some(git_folder_view(g, home)),
+        (None, None) => None,
+    };
     UpdatePlanView {
         method: u.method,
         from: u.from.clone(),
@@ -705,12 +774,13 @@ fn update_view(u: &UpdatePlanInfo, changes: &[Change], home: &Display) -> Update
         readers: u.readers.clone(),
         restart: u.restart,
         undo: u.undo,
-        folder: u.folder.as_ref().map(|f| folder_view(f, changes, home)),
+        folder,
         commits: u.commits.clone(),
         network: u.network.clone(),
         cautions: u.cautions.clone(),
         affected_assets: u.affected_assets.clone(),
         other_files: u.other_files,
+        git: u.git.as_ref().map(|g| git_view(g, home)),
     }
 }
 

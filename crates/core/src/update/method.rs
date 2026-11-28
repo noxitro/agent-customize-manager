@@ -13,9 +13,10 @@
 //! lays the stored checks over it. Everything is made again from the facts
 //! each time, so the list can be annotated again.
 //!
-//! The updates by git and by the official CLIs come in later stages of P5:
-//! until then they are detected and checked, and the person gets the
-//! command to run themselves.
+//! acm updates the lock-file skills and the git working trees (P5c: a
+//! fast-forward); the updates by the official CLIs come in a later stage
+//! of P5: until then they are detected and checked, and the person gets
+//! the command to run themselves, as for any asset acm cannot update.
 
 use std::path::{Path, PathBuf};
 
@@ -32,9 +33,9 @@ use crate::text::Text;
 use crate::text::update::{manual, network, reason};
 use crate::update::{lock, names};
 
-/// acm applies the updates of git working trees (P5c). Until then, the
-/// person is given the command.
-const GIT_APPLY_READY: bool = false;
+/// acm applies the updates of git working trees (P5c: a fast-forward,
+/// `update::git::plan`).
+const GIT_APPLY_READY: bool = true;
 /// acm applies the plugin updates of the official CLIs (P5d).
 const PLUGIN_APPLY_READY: bool = false;
 
@@ -251,10 +252,15 @@ fn git_info(a: &Asset, g: &GitFacts, env: &mut Env) -> UpdateInfo {
         Some(host) => network::git(Some(host)),
         None => network::git_local(),
     });
+    // What the check records (uncommitted changes, a lock, histories that
+    // diverged) is laid over this by `state::overlay`; the plan reads the
+    // tree again anyway.
     let apply_refusal = if !can_check {
         None
     } else if !GIT_APPLY_READY {
         Some(super::not_yet())
+    } else if g.toplevel.to_str().is_none() {
+        Some(reason::git_path_not_unicode())
     } else {
         None
     };

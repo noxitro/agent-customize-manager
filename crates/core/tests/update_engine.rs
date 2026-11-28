@@ -114,6 +114,7 @@ fn update_plan(h: &Home, changes: Vec<Change>) -> Plan {
         cautions: Vec::new(),
         affected_assets: Vec::new(),
         other_files: None,
+        git: None,
     })
 }
 

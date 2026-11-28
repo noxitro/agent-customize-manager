@@ -164,6 +164,15 @@ pub mod reason {
         )
     }
 
+    /// The working tree's path holds characters acm cannot pass to git as
+    /// they are (not valid Unicode).
+    pub fn git_path_not_unicode() -> Text {
+        text!(
+            "作業ツリーのパスに git へそのまま渡せない文字があるため、acm では更新できません",
+            "acm cannot update it because the path of its working tree holds characters acm cannot pass to git as they are"
+        )
+    }
+
     // ---- plugins -----------------------------------------------------------------
 
     /// A Codex plugin.
@@ -498,6 +507,310 @@ pub fn upstream_changed() -> Text {
         "取得の間に上流が変わりました",
         "The source changed while acm was fetching it"
     )
+}
+
+/// The asset is at the newest version already (a plan has nothing to do).
+pub fn already_latest() -> Text {
+    text!("すでに最新です", "It is already up to date")
+}
+
+/// A git update (P5c): why acm makes no plan, what the confirmation says
+/// besides the commits and files, and what the result says. Paths come in
+/// the `~` form; names of files and skills from the repository are cut to
+/// one line by the caller. One clause each, without an end.
+pub mod git_plan {
+    use super::*;
+
+    /// At most this many names in one sentence; the rest is counted.
+    pub const MAX_NAMES: usize = 10;
+
+    /// `names` joined, at most [`MAX_NAMES`] of them, then how many more.
+    pub fn names(all: &[String]) -> Text {
+        let shown: Vec<String> = all.iter().take(MAX_NAMES).map(|n| name(n)).collect();
+        let list = text::list(&shown, text::Sep::Comma);
+        match all.len().saturating_sub(MAX_NAMES) {
+            0 => list,
+            more => text!(
+                "{list} ほか {more} 件",
+                "{list} and {more} more",
+                list = list,
+                more = more,
+            ),
+        }
+    }
+
+    // ---- why no plan --------------------------------------------------------------
+
+    /// What stops a plan, by its code (those a check stores have their own
+    /// sentences in `crate::update::git::code_text`).
+    pub fn refused(code: UpdateCode) -> Option<Text> {
+        Some(match code {
+            UpdateCode::GitSymlink => text!(
+                "更新でシンボリックリンクが入るため、acm では更新しません",
+                "acm does not update it because the update brings in a symbolic link"
+            ),
+            UpdateCode::GitGitlink => text!(
+                "更新で submodule が変わるため、acm では更新しません",
+                "acm does not update it because the update changes a submodule"
+            ),
+            UpdateCode::GitLfs => text!(
+                "更新に Git LFS のファイルが含まれるため、acm では更新しません",
+                "acm does not update it because the update includes Git LFS files"
+            ),
+            UpdateCode::GitFilter => text!(
+                "更新するファイルに LFS のほかの git の filter が設定されていて、取り出すときにプログラムが動くため、acm では更新しません",
+                "acm does not update it because files the update changes use a git filter other than LFS, which would run a program when they are checked out"
+            ),
+            UpdateCode::RemoteMoved => text!(
+                "取得している間にリモートが動きました",
+                "The remote moved while git was fetching from it"
+            ),
+            UpdateCode::TooLarge => text!(
+                "git の出力が acm の読む上限を超えたため、更新の全体を確かめられません",
+                "git printed more than acm reads, so acm cannot check the whole update"
+            ),
+            _ => return None,
+        })
+    }
+
+    /// A path of the update is too long to pass to git within the length
+    /// of a command line on Windows.
+    pub fn path_too_long() -> Text {
+        text!(
+            "更新に、Windows のコマンドラインで git に渡せないほど長いパスがあるため、acm では確かめられません",
+            "acm cannot check the update because one of its paths is too long to pass to git on a Windows command line"
+        )
+    }
+
+    /// The working tree the scan found is not where the asset's folder is.
+    pub fn not_in_tree() -> Text {
+        text!(
+            "skill のフォルダーが、見つけた作業ツリーの中にないため、acm では更新できません",
+            "acm cannot update it because its folder is not inside the working tree acm found"
+        )
+    }
+
+    /// A file name from the repository that is not valid Unicode (acm
+    /// could not pass it back to git as it is).
+    pub fn name_not_unicode() -> Text {
+        text!(
+            "更新に、acm がそのまま扱えない名前のファイルがあるため、acm では確かめられません",
+            "acm cannot check the update because a file in it has a name acm cannot handle as it is"
+        )
+    }
+
+    // ---- what the confirmation says ---------------------------------------------------
+
+    /// git rewrites the working tree at `p` that the links point into.
+    pub fn rewrites_link_target(p: &str) -> Text {
+        text!(
+            "リンク先の実体がある作業ツリー({p})を git が書き換えます。同じ実体を読むハーネスすべてに及びます",
+            "git rewrites the working tree that the links point into ({p}). This reaches every harness that reads it",
+            p = p,
+        )
+    }
+
+    /// The fetch of the plan already wrote objects, before the person
+    /// confirmed anything.
+    pub fn fetched() -> Text {
+        text!(
+            "この計画を作るために、git が新しいコミットをすでに取得しました(.git/objects に書いただけで、枝・ファイル・ほかの ref は変わっていません)",
+            "To make this plan, git already fetched the new commits (it wrote to .git/objects only; no branch, file or other ref changed)"
+        )
+    }
+
+    /// What the plan's fetch got from the remote (`NetworkUse.what`).
+    pub fn fetched_what() -> Text {
+        text!(
+            "新しいコミット(この計画を作るときに取得済み。適用では通信しません)",
+            "The new commits (already fetched while making this plan; applying it uses no network)"
+        )
+    }
+
+    /// The repository has hooks (`list`), which acm does not run.
+    pub fn hooks(list: &Text) -> Text {
+        text!(
+            "このリポジトリにはフック({list})がありますが、acm は動かしません(手で git pull をすると動きます)",
+            "This repository has hooks ({list}); acm does not run them (a git pull of your own would)",
+            list = list,
+        )
+    }
+
+    /// Settings git follows that start programs or send it elsewhere
+    /// (`list`: names with their scope).
+    pub fn config(list: &Text) -> Text {
+        text!(
+            "git は次の設定に従って、プログラムを起動したり、ほかの場所につないだりします: {list}(値は出しません)",
+            "git follows these settings, which can start programs or send it elsewhere: {list} (their values are not shown)",
+            list = list,
+        )
+    }
+
+    /// The SKILL.md at `p` gets another name.
+    pub fn renamed(p: &str, old: &str, new: &str) -> Text {
+        let (old, new) = (name(old), name(new));
+        text!(
+            "{p} の name が「{old}」から「{new}」に変わります(元の名前で無効にしている設定は効かなくなります)",
+            "The name in {p} changes from “{old}” to “{new}” (settings that switch it off by its old name stop working)",
+            p = p,
+            old = old,
+            new = new,
+        )
+    }
+
+    /// The update deletes the SKILL.md at `p` (the skill goes away).
+    pub fn removes_skill(p: &str) -> Text {
+        text!(
+            "更新で {p} が消えます(この skill は一覧から消えます)",
+            "The update deletes {p} (the skill leaves the list)",
+            p = p,
+        )
+    }
+
+    /// Files that become executable (`list`).
+    pub fn gains_exec(list: &Text) -> Text {
+        text!(
+            "実行できる印が付くファイル: {list}",
+            "Files that become executable: {list}",
+            list = list,
+        )
+    }
+
+    /// Files that stop being executable (`list`).
+    pub fn loses_exec(list: &Text) -> Text {
+        text!(
+            "実行できる印が外れるファイル: {list}",
+            "Files that stop being executable: {list}",
+            list = list,
+        )
+    }
+
+    /// More files that can run than the list shows.
+    pub fn more_executables(n: usize) -> Text {
+        if n == 1 {
+            text!(
+                "実行できるファイルは、一覧のほかに {n} 件あります",
+                "There is {n} more file that can run besides those listed",
+                n = 1usize,
+            )
+        } else {
+            text!(
+                "実行できるファイルは、一覧のほかに {n} 件あります",
+                "There are {n} more files that can run besides those listed",
+                n = n,
+            )
+        }
+    }
+
+    /// Files here that are not tracked, in the way of files the update
+    /// adds: git stops before it changes anything.
+    pub fn untracked_in_the_way(list: &Text) -> Text {
+        text!(
+            "次のファイルは追跡されないまま手元にあり、更新で同じ名前のファイルが入ります。git は上書きせずに止まります: {list}",
+            "These files are here without being tracked, and the update adds files with the same names. git stops without overwriting them: {list}",
+            list = list,
+        )
+    }
+
+    // ---- right before and after the command ---------------------------------------------
+
+    /// The state of the working tree `p` could not be read (before or
+    /// after the command).
+    pub fn unreadable(p: &str) -> Text {
+        text!(
+            "作業ツリー {p} の状態を git で読めませんでした",
+            "git could not read the state of the working tree {p}",
+            p = p,
+        )
+    }
+
+    /// The fast-forward stopped before it changed anything because files
+    /// that are not tracked (some may be ignored) are in the way.
+    pub fn merge_blocked() -> Text {
+        text!(
+            "追跡していないファイル(無視しているものを含む)を上書きすることになるため、git は早送りせずに止まりました。何も変わっていません",
+            "git stopped without fast-forwarding because it would overwrite files that are not tracked (ignored ones included). Nothing changed"
+        )
+    }
+
+    /// The fast-forward (or its undo) failed with `code` and left `HEAD`
+    /// where it was.
+    pub fn command_failed_unchanged(code: i32) -> Text {
+        text!(
+            "git が終了コード {code} で失敗しました。HEAD は元のままです",
+            "git failed with exit code {code}. HEAD is where it was",
+            code = code,
+        )
+    }
+
+    /// The command failed with `code`, and `HEAD` of `p` is now at `head`
+    /// (7 digits).
+    pub fn command_failed_moved(code: i32, p: &str, head: &str) -> Text {
+        text!(
+            "git が終了コード {code} で失敗しました。{p} の HEAD は {head} にあります",
+            "git failed with exit code {code}. HEAD of {p} is at {head} now",
+            code = code,
+            p = p,
+            head = head,
+        )
+    }
+
+    /// After the command `HEAD` of `p` is not where it should be.
+    pub fn head_elsewhere(p: &str, head: &str, want: &str) -> Text {
+        text!(
+            "git の実行の後、{p} の HEAD が {want} ではなく {head} にあります",
+            "After git ran, HEAD of {p} is at {head}, not at {want}",
+            p = p,
+            head = head,
+            want = want,
+        )
+    }
+
+    /// After the command `HEAD` of `p` is not on the branch it was on.
+    pub fn branch_elsewhere(p: &str, branch: &str) -> Text {
+        let branch = name(branch);
+        text!(
+            "git の実行の後、{p} の HEAD が枝「{branch}」の上にありません",
+            "After git ran, HEAD of {p} is not on the branch “{branch}”",
+            p = p,
+            branch = branch,
+        )
+    }
+
+    /// A command acm stopped may have left the working tree `p` partway.
+    pub fn left_partway(p: &str) -> Text {
+        text!(
+            "作業ツリー {p} が途中の状態のままで、.git/index.lock が残っていることがあります。acm はそれを消さず、何も直していません",
+            "The working tree {p} may be left partway, with .git/index.lock still there. acm removes nothing and repairs nothing",
+            p = p,
+        )
+    }
+
+    /// After the update git shows changes in `n` tracked files (a caution:
+    /// a change of the line-ending settings can cause this).
+    pub fn dirty_after(n: usize) -> Text {
+        if n == 1 {
+            text!(
+                "更新の後、追跡しているファイル {n} 件に変更があるように見えます(改行の設定が変わったときなどに起きます)",
+                "After the update, git shows a change in {n} tracked file (a change of the line-ending settings can cause this)",
+                n = 1usize,
+            )
+        } else {
+            text!(
+                "更新の後、追跡しているファイル {n} 件に変更があるように見えます(改行の設定が変わったときなどに起きます)",
+                "After the update, git shows changes in {n} tracked files (a change of the line-ending settings can cause this)",
+                n = n,
+            )
+        }
+    }
+
+    /// The command does not fit what acm plans (a broken record).
+    pub fn not_a_plan_of_acm() -> Text {
+        text!(
+            "git のコマンドが acm の作る形ではありません",
+            "The git command is not one acm makes"
+        )
+    }
 }
 
 /// The command the person can run themselves when acm does not update an
