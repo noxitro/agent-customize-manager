@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Ctx, util};
-use crate::model::{HarnessId, McpForm, Scope};
+use crate::model::{HarnessId, McpForm, PluginFacts, Scope};
 use crate::text::common;
 
 const H: HarnessId = HarnessId::Copilot;
@@ -137,11 +137,14 @@ impl Ctx<'_> {
                     dir.join(".github").join("plugin").join("plugin.json"),
                     dir.join(".claude-plugin").join("plugin.json"),
                 ]);
-                let (description, name, updated_at) = match manifest {
-                    Some((d, n, file)) => {
-                        (d, n.unwrap_or_else(|| dir_name.clone()), util::mtime(&file))
-                    }
-                    None => (String::new(), dir_name.clone(), util::mtime(&dir)),
+                let (description, name, updated_at, version) = match manifest {
+                    Some((d, n, file)) => (
+                        d,
+                        n.unwrap_or_else(|| dir_name.clone()),
+                        util::mtime(&file),
+                        self.manifest_version(&file),
+                    ),
+                    None => (String::new(), dir_name.clone(), util::mtime(&dir), None),
                 };
                 let direct = market == DIRECT;
                 let key = if direct {
@@ -165,6 +168,16 @@ impl Ctx<'_> {
                     updated_at,
                 );
                 self.assets[at].warnings.extend(warnings);
+                // The installed version, for the update checks (P5).
+                self.assets[at].upd.plugin = Some(PluginFacts {
+                    harness: H,
+                    key: key.clone(),
+                    scope: Scope::User,
+                    version,
+                    git_commit_sha: None,
+                    install_path: Some(dir.clone()),
+                    marketplace: (!direct).then(|| market.clone()),
+                });
                 self.scan_plugin_contents(H, &dir, &name, enabled, Scope::User, ".agent.md", false);
             }
         }

@@ -738,6 +738,23 @@ fn check_snapshot(name: &str, actual: &str) {
 /// there is a Japanese sentence that moved); the English one is for a
 /// person to read the English as a whole, and must hold no Japanese.
 /// Set `UPDATE_SNAPSHOTS=1` to rewrite them.
+///
+/// P5 (update methods) left every state as it was and added `updateInfo`
+/// and `updates`. The nine assets that were "unchecked" before:
+///
+/// - `linked-skill`: the lock file's skill; acm can check and update it.
+/// - `plugin-skill`, `cx-plugin-skill`: inside a plugin, they show what is
+///   known of their plugin (`viaPlugin`, `parent`).
+/// - `demo`, `nodesc` (Claude Code), `cplug` (Copilot): checked against the
+///   local copy of the marketplace; the update itself is left to the CLI
+///   for now (the reason and the command to run).
+/// - `cx-plugin`, `cx-plugin-off`, `cx-orphan`: Codex has no command to
+///   update one plugin, so acm cannot check them (the reason).
+///
+/// The lock entries added for P5 show the other cases: `aliased-skill` and
+/// `copied-skill` (checked, not updated by acm), `root-skill` (not
+/// checked), `env-skill` (checked and updated), `local-skill` and
+/// `untyped-skill` (not from GitHub: no source, "unknown").
 #[test]
 fn snapshot_of_full_response() {
     let fx = fixture::build();

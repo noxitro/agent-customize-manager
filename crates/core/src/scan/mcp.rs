@@ -182,7 +182,7 @@ impl FileProbe {
 
 /// `true` for a fixed disk or a RAM disk (see [`FileProbe`]).
 #[cfg(windows)]
-fn drive_is_local(letter: u8) -> bool {
+pub(crate) fn drive_is_local(letter: u8) -> bool {
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     const DRIVE_FIXED: u32 = 3;
     const DRIVE_RAMDISK: u32 = 6;
@@ -193,7 +193,7 @@ fn drive_is_local(letter: u8) -> bool {
 }
 
 #[cfg(not(windows))]
-fn drive_is_local(_letter: u8) -> bool {
+pub(crate) fn drive_is_local(_letter: u8) -> bool {
     false
 }
 

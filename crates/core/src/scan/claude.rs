@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::Ctx;
-use crate::model::{HarnessId, McpForm, Origin, Scope};
+use crate::model::{HarnessId, McpForm, Origin, PluginFacts, Scope};
 use crate::text;
 use crate::text::Text;
 
@@ -398,6 +398,17 @@ impl Ctx<'_> {
                     updated_at,
                 );
                 self.assets[at].warnings.extend(warnings);
+                // The installed version, for the update checks (P5).
+                let text = |k: &str| e.get(k).and_then(Value::as_str).map(str::to_string);
+                self.assets[at].upd.plugin = Some(PluginFacts {
+                    harness: H,
+                    key: key.clone(),
+                    scope,
+                    version: text("version"),
+                    git_commit_sha: text("gitCommitSha"),
+                    install_path: Some(install.clone()),
+                    marketplace: market.clone(),
+                });
                 self.scan_plugin_contents(H, &install, &name, enabled, scope, ".md", true);
             }
         }

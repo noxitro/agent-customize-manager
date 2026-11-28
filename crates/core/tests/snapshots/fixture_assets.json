@@ -1,6 +1,61 @@
 {
   "assets": [
     {
+      "id": "3de3450fb33e98f9",
+      "kind": "skill",
+      "name": "aliased-skill",
+      "description": "Installed under another name",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "github",
+        "label": "owner/repo"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-02-01T00:00:00.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": true,
+        "canApply": false,
+        "reason": "別名で入れた skill のため、acm では更新できません",
+        "current": "2222222",
+        "network": "GitHub(api.github.com)に 1 回問い合わせます",
+        "manual": "npx skills update -g",
+        "origin": "owner/repo",
+        "pathInRepo": "skills/original-name"
+      },
+      "path": "~/.agents/skills/aliased-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
       "id": "3e28441c8ac58ab4",
       "kind": "skill",
       "name": "bad-yaml",
@@ -102,6 +157,61 @@
       "contentFile": "SKILL.md"
     },
     {
+      "id": "2331bdb6e5d368d7",
+      "kind": "skill",
+      "name": "copied-skill",
+      "description": "Installed as a copy",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "github",
+        "label": "owner/repo"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-02-01T00:00:00.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": true,
+        "canApply": false,
+        "reason": "写しで入れた skill(installMode が copy)のため、acm では更新できません",
+        "current": "3333333",
+        "network": "GitHub(api.github.com)に 1 回問い合わせます",
+        "manual": "npx skills update -g",
+        "origin": "owner/repo",
+        "pathInRepo": "skills/copied-skill"
+      },
+      "path": "~/.agents/skills/copied-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
       "id": "40bd433b5e7b6ec4",
       "kind": "skill",
       "name": "cx-plugin-skill",
@@ -123,6 +233,13 @@
       "enabled": true,
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
+      "updateInfo": {
+        "method": "viaPlugin",
+        "canCheck": false,
+        "canApply": false,
+        "reason": "Codex の公式の CLI には、プラグインを 1 件ずつ更新するコマンドがありません",
+        "parent": "18a3887adbdca3e5"
+      },
       "path": "~/.codex/plugins/cache/cx-market/cx-plugin/1.0.0/skills/cx-plugin-skill",
       "contentFile": "SKILL.md"
     },
@@ -200,6 +317,59 @@
       "contentFile": "SKILL.md"
     },
     {
+      "id": "c7386e5e37643a11",
+      "kind": "skill",
+      "name": "env-skill",
+      "description": "Ships an example environment file",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "github",
+        "label": "owner/repo"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-02-01T00:00:00.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": true,
+        "canApply": true,
+        "current": "4444444",
+        "network": "GitHub(api.github.com)に 1 回問い合わせます",
+        "origin": "owner/repo",
+        "pathInRepo": "skills/env-skill"
+      },
+      "path": "~/.agents/skills/env-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
       "id": "a90e5781b63e9764",
       "kind": "skill",
       "name": "linked-skill",
@@ -245,7 +415,67 @@
       "enabled": true,
       "update": "unchecked",
       "updatedAt": "2026-02-03T04:05:06.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": true,
+        "canApply": true,
+        "current": "0123456",
+        "network": "GitHub(api.github.com)に 1 回問い合わせます",
+        "origin": "owner/repo",
+        "pathInRepo": "skills/linked-skill",
+        "gitRef": "main"
+      },
       "path": "~/.agents/skills/linked-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "01263e0ef3c782b8",
+      "kind": "skill",
+      "name": "local-skill",
+      "description": "Installed from a local folder",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-02-01T00:00:00.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": false,
+        "canApply": false,
+        "reason": "skills ツールが GitHub から入れたものではないため、acm では確かめません"
+      },
+      "path": "~/.agents/skills/local-skill",
       "sharedRealPath": true,
       "contentFile": "SKILL.md"
     },
@@ -396,6 +626,16 @@
       "enabled": true,
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
+      "updateInfo": {
+        "method": "viaPlugin",
+        "canCheck": true,
+        "canApply": false,
+        "reason": "この方法の更新には、acm はまだ対応していません",
+        "current": "1.0.0",
+        "network": "手元の marketplace の写しと比べます(通信しません)",
+        "parent": "b31c23c75115cc85",
+        "origin": "demo@market"
+      },
       "path": "~/.claude/plugins/cache/market/demo/1.0.0/skills/plugin-skill",
       "contentFile": "SKILL.md"
     },
@@ -433,6 +673,59 @@
       "update": "unknown",
       "updatedAt": "2026-01-01T00:00:00Z",
       "path": "~/.claude/skills/real-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "57ce9ce97bd89c08",
+      "kind": "skill",
+      "name": "root-skill",
+      "description": "At the top of its repository",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "github",
+        "label": "owner/root"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-02-01T00:00:00.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": false,
+        "canApply": false,
+        "reason": "リポジトリの一番上にある skill は、acm ではまだ確かめません",
+        "current": "1111111",
+        "manual": "npx skills update -g",
+        "origin": "owner/root"
+      },
+      "path": "~/.agents/skills/root-skill",
       "sharedRealPath": true,
       "contentFile": "SKILL.md"
     },
@@ -552,6 +845,59 @@
       "update": "unknown",
       "updatedAt": "2026-01-01T00:00:00Z",
       "path": "~/.claude/skills/synced/0123-abcd/synced-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "4ac503e857f92254",
+      "kind": "skill",
+      "name": "untyped-skill",
+      "description": "Its lock entry has no sourceType",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-02-01T00:00:00.000Z",
+      "updateInfo": {
+        "method": "skillLock",
+        "canCheck": false,
+        "canApply": false,
+        "reason": "skills ツールが GitHub から入れたものではないため、acm では確かめません",
+        "current": "5555555",
+        "origin": "owner/untyped",
+        "pathInRepo": "skills/untyped-skill"
+      },
+      "path": "~/.agents/skills/untyped-skill",
+      "sharedRealPath": true,
       "contentFile": "SKILL.md"
     },
     {
@@ -1420,6 +1766,16 @@
       "enabled": false,
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
+      "updateInfo": {
+        "method": "copilotPlugin",
+        "canCheck": true,
+        "canApply": false,
+        "reason": "この方法の更新には、acm はまだ対応していません",
+        "current": "0.1.0",
+        "network": "手元の marketplace の写しと比べます(通信しません)",
+        "manual": "copilot plugin update cplug@cmarket",
+        "origin": "cplug@cmarket"
+      },
       "path": "~/.copilot/installed-plugins/cmarket/cplug"
     },
     {
@@ -1444,6 +1800,11 @@
       "enabled": null,
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
+      "updateInfo": {
+        "canCheck": false,
+        "canApply": false,
+        "reason": "Codex の公式の CLI には、プラグインを 1 件ずつ更新するコマンドがありません"
+      },
       "path": "~/.codex/plugins/cache/cx-remote/cx-orphan/0.1.0",
       "warnings": [
         "~/.codex/config.toml に記録がないため、有効かどうか分かりません"
@@ -1470,6 +1831,11 @@
       "enabled": true,
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
+      "updateInfo": {
+        "canCheck": false,
+        "canApply": false,
+        "reason": "Codex の公式の CLI には、プラグインを 1 件ずつ更新するコマンドがありません"
+      },
       "path": "~/.codex/plugins/cache/cx-market/cx-plugin/1.0.0"
     },
     {
@@ -1493,6 +1859,11 @@
       "enabled": false,
       "update": "unchecked",
       "updatedAt": "2026-01-01T00:00:00Z",
+      "updateInfo": {
+        "canCheck": false,
+        "canApply": false,
+        "reason": "Codex の公式の CLI には、プラグインを 1 件ずつ更新するコマンドがありません"
+      },
       "path": "~/.codex/plugins/cache/cx-market/cx-plugin-off/2.0.0"
     },
     {
@@ -1517,6 +1888,16 @@
       "enabled": true,
       "update": "unchecked",
       "updatedAt": "2026-01-02T03:04:05.000Z",
+      "updateInfo": {
+        "method": "claudePlugin",
+        "canCheck": true,
+        "canApply": false,
+        "reason": "この方法の更新には、acm はまだ対応していません",
+        "current": "1.0.0",
+        "network": "手元の marketplace の写しと比べます(通信しません)",
+        "manual": "claude plugin update demo@market --scope user",
+        "origin": "demo@market"
+      },
       "path": "~/.claude/plugins/cache/market/demo/1.0.0"
     },
     {
@@ -1565,6 +1946,16 @@
       "enabled": null,
       "update": "unchecked",
       "updatedAt": "2026-01-06T00:00:00.000Z",
+      "updateInfo": {
+        "method": "claudePlugin",
+        "canCheck": true,
+        "canApply": false,
+        "reason": "この方法の更新には、acm はまだ対応していません",
+        "current": "2.0.0",
+        "network": "手元の marketplace の写しと比べます(通信しません)",
+        "manual": "claude plugin update nodesc@market --scope user",
+        "origin": "nodesc@market"
+      },
       "path": "~/.claude/plugins/cache/market/nodesc/2.0.0"
     },
     {
@@ -1645,5 +2036,10 @@
       "name": "Strata",
       "detected": true
     }
-  ]
+  ],
+  "updates": {
+    "githubQueries": 2,
+    "gitRepos": 0,
+    "failed": []
+  }
 }
