@@ -17,6 +17,9 @@ url = "2.5.8"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.1"
+# git's object ids (blob and tree SHA-1) for the updates (P5); the same
+# digest 0.11 family as sha2.
+sha1 = "0.11.0"
 thiserror = "2.0.21"
 yaml-rust2 = { version = "0.13.0", default-features = false }
 toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
