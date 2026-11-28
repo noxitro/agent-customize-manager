@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::net::{Fetch, FetchError, FetchOutcome, FetchRequest};
 use crate::scan::util::asset_id;
+use crate::text::{Text, common};
 
 /// How long a copy is used without asking the network again.
 pub const TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -54,7 +55,7 @@ pub struct Cached {
     pub got: Got,
     /// Why the network could not be used (for [`Got::Stale`]), or a failure
     /// to save the cache.
-    pub note: Option<String>,
+    pub note: Option<Text>,
 }
 
 /// The cache directory (`~/.acm/cache`).
@@ -160,7 +161,7 @@ impl Cache {
                         body: e.body,
                         fetched_at: e.fetched_at,
                         got: Got::Stale,
-                        note: Some(err.to_string()),
+                        note: Some(err.text()),
                     }),
                     None => Err(err),
                 };
@@ -168,7 +169,7 @@ impl Cache {
         };
         let note = self.store(source, &entry).err().map(|e| {
             log::warn!("キャッシュを保存できませんでした: {e}");
-            "取得した内容をキャッシュに保存できませんでした".to_string()
+            common::cache_save_failed()
         });
         Ok(Cached {
             body: entry.body,
