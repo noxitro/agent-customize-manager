@@ -66,9 +66,13 @@ skills / agents / MCP を、1 つのブラウザ画面で一覧・有効/無効�
   - `claude` と `copilot` は npm のシム(`.ps1` / `.cmd`)なので、シムから `node.exe` と CLI の js を解決して直接起動する。
   - 解決できないとき(`codex` は PATH に無い)は、その操作を「CLI が見つかりません」として無効にする。
 - 書き込みは「計画 → 差分表示 → 確認(digest 一致)→ 適用」の順に限る。適用の前に `~/.acm/backups/<ts>/` へ写し、一時ファイルを書いてから atomic rename で入れ替える。
+  - P5 の例外(段 2 で入る。まだ実装していない): git の作業ツリーの更新は写さない(元のコミットは HEAD の祖先と reflog に残り、`reset --keep` の計画で戻す)。計画を作るときの `git fetch --refmap=` は、確認より前にオブジェクトだけを書く(ref・FETCH_HEAD は書かない。実測)。どちらも確認の画面に出す。
+  - 段 1 の「更新を確認」が書くのは `~/.acm/cache/updates.json` と探索と同じキャッシュ(`~/.acm/cache/skill-repos/`)だけで、設定ファイルには書かない。
 - JSON はキー単位、JSONC と TOML は該当箇所だけを編集する。その他のキーが変わっていないことを検証し、パースに失敗したら中止する(空として扱わない)。
 - `~/.claude.json` は Claude Code が頻繁に書き換える。だから適用の直前に読み直し、計画時のハッシュと違えば計画を作り直す。
 - **リンク越しに書かない**: 削除・移動・差し替えは、対象がリンクならリンクそのものだけに行う。リンク先の実体には触れない。
+  - P5 の例外(段 2 で入る。まだ実装していない。ユーザーの判断 2): リンク越しに読まれる skill の実体が git の作業ツリーなら、git の早送りでその実体を書き換える。条件は、早送りだけ・追跡しているファイルが綺麗なときだけ・フックは動かさない・確認の画面で「リンク先の実体を git が書き換え、同じ実体を読むハーネスすべてに及ぶ」と明示する・`reset --keep` で戻せること。
+  - 段 1 のロックの skill の更新が書くのは、`~/.agents/skills/<名前>` の実体(途中も含めてリンクでないことを確かめる)と、ロックファイル(リンクなら書かない)だけ。Claude Code の `~/.claude/skills/<名前>` のジャンクションには触れない。同じパスの中身が変わるので、リンクは有効なまま。
 
 ## マーケットプレイス(読み取り専用)と懸念点
 
@@ -86,6 +90,7 @@ skills / agents / MCP を、1 つのブラウザ画面で一覧・有効/無効�
 3. **外部の説明文と README は信頼できない入力**。Markdown をサニタイズし、外部画像は読み込まない(CSP)。
 4. **MCP Registry API は版が変わりうる**(preview 扱い)。取得部分はアダプタで分けて、失敗したら掲載元ごとに「取得できませんでした」と出す。
 5. 外部への通信は掲載元の取得だけに限り、個人の情報は送らない。
+   - P5 の例外(段 1 から): acm 自身の通信は 3 つのホストのまま(更新の確認と計画でも `api.github.com` と `raw.githubusercontent.com` だけ)。ただし、acm が起動するプログラム(git・claude・copilot)は、それぞれのリモートへ通信する(acm の許可リストとプロキシの決まりは効かない)。段 1 では「更新を確認」の `git ls-remote` と、P4b からのプラグインの切り替えの CLI。README の「どこへ通信するか」に別の表として書いた。段 2 で `git fetch`、段 3 で `claude plugin update`・`copilot plugin update` が加わる。
 
 ## 有効/無効と更新
 
@@ -95,10 +100,11 @@ skills / agents / MCP を、1 つのブラウザ画面で一覧・有効/無効�
   - フラグが無い MCP(Claude の user MCP、Copilot の MCP)は、項目を `~/.acm/disabled/` の台帳へ移し、戻せるようにする。
   - skill と agent は、実フォルダなら `~/.acm/disabled/` へ退避する。リンクならリンクだけを外し、リンクの種類とリンク先を台帳に記録して、同じ形で戻す。
   - 複数のハーネスが同じ置き場所を読む skill(`~/.agents/skills`)は、ハーネスごとには無効にできない。確認画面で「どのハーネスから消えるか」を出す。
-- **更新**:
-  - プラグインは公式 CLI に任せる(`claude plugin update`、`copilot plugin update`)。
-  - `~/.agents/.skill-lock.json` 由来の skill は、GitHub の `skillFolderHash` と比べて更新を検出する。適用は自前で行い、フォルダを取得してバックアップしてから差し替え、ロックファイルの `skillFolderHash` と `updatedAt` を更新する。npx は使わない。
-  - リンクの skill は、リンク先の実体が git の作業ツリーなら、その実体で `git pull --ff-only` する。未コミットの変更があれば更新しない。それ以外のリンクは「更新元不明」とする。
+- **更新**(P5 で書き直した。詳細は「P5: 更新」):
+  - 確かめるのは「更新を確認」を押したときだけ(全体と 1 件ずつ)。起動したときも定期的にも確かめない。結果は `~/.acm/cache/updates.json` に残す。
+  - `~/.agents/.skill-lock.json` 由来の skill は、GitHub の trees の一覧のフォルダーの tree の sha を、ロックファイルの `skillFolderHash` と比べて検出する。適用は自前で行う(段 1 で実装): 変わるファイルだけをコミットに固定して取得し、既存の書き込みのエンジン(バックアップ・読み直し・巻き戻し)でファイル単位に差し替え、ロックファイルは `skillFolderHash`・`updatedAt` を書き換えて `commit` を消す。フォルダーの丸ごとの差し替えと npx はしない。
+  - リンク越しに読まれる skill の実体が git の作業ツリーなら、確認では `git ls-remote` だけをする(段 1)。適用は段 2 で、`git pull` ではなく、計画を作るときの `fetch --refmap=`(オブジェクトだけ)と、適用の `merge --ff-only --no-overwrite-ignore <sha>` に分ける。未コミットの変更があれば更新しない。取り消しは `reset --keep`。
+  - プラグインは、確認では手元の marketplace の写しと比べる(通信も CLI もなし。段 1)。適用は段 3 で公式 CLI に任せ(`claude plugin update`・`copilot plugin update`)、失敗しても巻き戻さない(P4b の方針)。
   - 更新元が分からない資産は「更新元不明」と表示する(推測で決めない)。
 
 ## P4a での方針の変更
@@ -246,7 +252,7 @@ P0 と P1 は互いに依存しないので並行して進める。
 4. **P2b 一覧(OpenCode + Codex + Strata)**: 残りのアダプタ。
 5. **P3 マーケット閲覧**: 掲載元アダプタ、キャッシュ、Browse 画面、導入済みとの照合(「導入済み」バッジ)。
 6. **P4 有効/無効**: 計画・差分・確認・適用・退避・復元、バックアップ一覧。偽 HOME に対する Playwright の e2e(差分確認 → 適用 → 復元)をゲートに加える。P4a(印と退避、Strata とプラグインを除く)と P4b(Claude・Copilot のプラグインを公式 CLI で)に分けた。
-7. **P5 更新**: 更新の検出、適用、結果の表示。
+7. **P5 更新**: 更新の検出、適用、結果の表示。段 1(検出と、ロックの skill の適用)→ 段 2(git の作業ツリーの適用と取り消し)→ 段 3(公式の CLI でのプラグインの更新)→ 段 M(marketplace の表示・追加・削除)の順に進め、段ごとにゲートと独立の審査を置く。段 1 は実装した(「P5: 更新」)。
 8. **納品**: README(日本語と英語。目的・起動・使い方)、LICENSE、`acm.exe` の release ビルド、性能の実測値を記録する。
 
 ## P1 の審査から持ち越す項目
@@ -346,6 +352,7 @@ P0 と P1 は互いに依存しないので並行して進める。
   - 導入済みは `~/.agents/.skill-lock.json` の `source`(`owner/repo`)と `skillPath` が一致したとき(実測)。名前だけ一致は「同じ名前あり」。
 - MCP の照合: 手元の MCP の接続先 URL(走査の結果。クエリは伏せたまま)と、Registry の `remotes[].url` を、スキーム・ホスト・パスで比べる。npm などのパッケージ名での照合は、`args` の値を使うことになるので P3 ではしない。
 - 通信の時機: 探索を開いたとき・「再取得」(P3 の時点では「更新」)を押したとき・詳細の「SKILL.md を取得して表示」を押したときの 3 つだけ(README と同じ)。起動しただけでは通信しない(実測: 起動直後に `~/.acm/cache` が作られない)。
+  - P5 で 2 つ足した: 「更新を確認」を押したとき(全体と 1 件ずつ)と、更新の確認の画面を開いたとき(計画を作るとき)。起動しただけでは、通信も git の起動も `updates.json` の作成もしない(e2e で確かめた)。acm が起動する git の通信は、P3 の 3 つのホストの外(「守り」の 5 の例外)。
 - 通信の守り(`crates/core/src/market/net.rs`): `https` で 3 つのホストだけ、既定のポートだけ、ユーザー情報入りの URL は拒否。転送は 5 回までで(6 回目で止める)、行き先も同じ条件。プロキシは使わない(`no_proxy`。環境変数のプロキシを経由すると、許可リストの外のホストへつなぐことになるため)。応答は 5MB まで(`Content-Length` と読みながらの両方)、接続 10 秒・全体 20 秒。User-Agent は `agent-customize-manager/<版>`。cookie・Referer・認証ヘッダーは送らない。TLS は P1 で決めた native-tls(`reqwest` 0.13、既定の機能は切る)。
 - 手元の写し(marketplace.json・plugin.json・設定)は P2 と同じ SafeFs で読む(認証ファイルの拒否リストとハードリンクの照合を通す)。marketplace の場所がネットワーク上(`\\server\share`・`\\?\UNC\`・`\\.\`)なら開かずに注意を出す(P2b の MCP の実在確認と同じ考え)。Codex が書く `\\?\C:\...` は手元のドライブとして読む。
 - 掲載元の状態: 一部の marketplace / リポジトリだけ読めなかったときは `partial`(画面は「取得済み(一部失敗)」と錆色の印)、全部だめなら `error`、通信に失敗して前回の分を出すなら `stale`。
@@ -376,11 +383,11 @@ P0 と P1 は互いに依存しないので並行して進める。
 
 2 回目の見直し(同じ 2026-11。画面だけ): 読めなかった設定の通知を 1 行にたたむ、数字キー(自分のものは 1–5、探索は 1–3)と R の近道、上部の帯の「見方」、確認の画面の主ボタンに操作の名前(「無効にする」「CLI で無効にする」「戻す」「元に戻す」など)、詳細の操作の欄を下端に貼り付ける、記号の下の線(そのハーネスで無効・状態不明)と凡例、狭い幅の頭文字、Plugins の出所の表記、MCP Registry の取得範囲の注意、URL をホスト名の途中で折らない、探索の長い名前を 1 行で省く、CLI の計画の注意の重複をなくす、広い幅の状態の欄から「有効」を外す、行を詰めて 1440×900 で 20 行以上を見せる。どれも `DESIGN.md` と README に書いた。
 
-持ち越す項目(解決したものは消し線と、どこで対応したか。残るのは P5 の更新・行の Space / Enter・狭い幅の一覧のスイッチ・375px の種類タブの帯・既定の並び順の 5 つ):
+持ち越す項目(解決したものは消し線と、どこで対応したか。残るのは P5 の更新(段 2・3 の git とプラグイン)・行の Space / Enter・狭い幅の一覧のスイッチ・375px の種類タブの帯・既定の並び順の 5 つ):
 
 - ~~サーバーが返す文(切り替えられない理由、注意、エラー、バックアップの題名)は日本語だけ。英語の画面にも日本語のまま出る(P4a からの持ち越しと同じ)。~~ 「サーバーの文の 2 言語化と設定の保存」で対応(サーバーは文を日本語と英語の両方で返す)。
 - ~~言語の選択は `localStorage` に保存しているが、ポートが起動のたびに変わるので、次の起動には引き継がれない(オリジンが変わるため。実測ではなく、仕組みからの推測)。種類タブ・並べ替えも同じ理由で保存していない。引き継ぐなら `~/.acm/` に設定を持つ。~~ 同じ節で対応(`~/.acm/prefs.json`。起動し直して最初の描画から戻ることを e2e で確かめた)。
-- 「更新あり」は P5 まで画面から片付けられない。それまでの出口は、詳細の「更新元」のリンク(GitHub のリポジトリと分かるものだけ)。手元の版と新しい版は、資産のモデルに無いので出していない。
+- ~~「更新あり」は P5 まで画面から片付けられない。それまでの出口は、詳細の「更新元」のリンク(GitHub のリポジトリと分かるものだけ)。手元の版と新しい版は、資産のモデルに無いので出していない。~~ P5 の段 1 で一部対応: 「更新を確認」で確かめ、skills ツールの skill は詳細の「更新する」で片付けられる。手元の版と新しい版は `updateInfo.current`・`latest` で詳細と札の説明に出す。git の作業ツリーとプラグインは、段 2・3 までは手で実行するコマンドが出口。
 - 行の Space / Enter は、広い幅では詳細を選ぶだけ(切り替えにはしていない)。
 - ~~種類タブの数字キーなどの近道は無い。~~ 2 回目の見直しで対応(数字キーと R。一覧・絞り込み・詳細・種類タブに焦点があるときだけ効く)。WCAG 2.1.4 は、効く範囲を絞るだけでは例外に当たらないので、審査の後に「見方」のスイッチで `/`・数字・R をまとめて止められるようにした(利用者の判断。設定の `shortcuts` に保存し、止めている間は `aria-keyshortcuts` も付けない)。
 - 狭い幅(1023px 以下)の一覧には、スイッチが無い(詳細で切り替える)。出すかどうかは製品の判断として残す。
@@ -410,6 +417,7 @@ P0 と P1 は互いに依存しないので並行して進める。
 4. かぎ括弧は型の中に書く(「{name}」/ “{name}”)。並べるものは `text::list` でつなぐ。英語の引用符と省略の記号は “ ” ’ を使う(画面の英語の辞書と同じ)。
 5. 画面のボタンの名前を文に書かない(例外は、画面の「Check again」と同じ「計画を作り直してください」)。
 6. ログは日本語のまま書く。
+7. 日時は文に入れない(`{date}`・`{time}` を置かない)。ISO 8601 の欄で渡し、画面がその言語と時刻帯で書く(P5 で足した規則。`crates/core/src/text/mod.rs` の 6)。手で実行するコマンドは `Text` にしない(訳さない)。
 
 用語集(英語は画面の辞書 `ui/src/lib/i18n.svelte.ts` に合わせる。`crates/core/src/text/mod.rs` にも同じ表がある):
 
@@ -431,6 +439,23 @@ P0 と P1 は互いに依存しないので並行して進める。
 | 書き換えません / 読みません | acm does not rewrite it / acm does not read it |
 | 見つかりません | was not found |
 | 形式が正しくありません | is not valid {kind} |
+| 更新する | Update(題名) |
+| 更新を確認 | check for updates |
+| 更新あり / 最新 | outdated / up to date |
+| 更新元 / 更新元不明 | update source / unknown source |
+| 取得元 / 上流 | source / the source(skill を取得する先) |
+| 確認できませんでした | could not check |
+| acm では確かめません | acm does not check it |
+| acm では確かめられません / acm では更新できません | acm cannot check it / acm cannot update it |
+| 手元の版 / 新しい版 / 違う版 | installed version / newer version / a different version |
+| 手元の写し(marketplace の) | the local copy (of the marketplace) |
+| 問い合わせます | acm asks … / git asks … |
+| 許可リスト | allow list |
+| 作業ツリー | working tree |
+| 未コミットの変更 | uncommitted changes |
+| 早送り | fast-forward |
+| 回数の上限 | rate limit |
+| 手で実行するコマンド | command to run yourself |
 
 英文は一覧で読める(`ACM_I18N_DUMP=i18n.tsv cargo test -p acm-core --test i18n_lint` で `target/i18n.tsv` に書き出す)。仕上げで一度通して読み、省略の記号の向き(' → ’)と綴り(recognised → recognized)をそろえた。
 
@@ -467,6 +492,8 @@ P0 と P1 は互いに依存しないので並行して進める。
 
 増えるのは文を持つ欄だけで、一覧の大半を占める名前・パス・説明は変わらない。テストは 1.5 倍を超えたら落ちる(大きな退行だけを止める目安)。
 
+P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`・`updates` と新しい資産の分): 日本語に射影したもの 34,508 バイト、両言語 38,623 バイト(1.119 倍)。release の acm.exe をこの fixture の偽 HOME で起動して `GET /api/assets` を取っても 38,623 バイトだった(2026-11-29、実測。数字は「P5: 更新」の「測った数字」)。
+
 ### 実 HOME での読み取りのカナリア(2026-11-28、release ビルド、実測)
 
 - 手順: 設定ファイル 14 個のハッシュと、skill・agent・command・バックアップ・退避の置き場所 15 か所の一覧(名前・大きさ・更新日時)の指紋を取る。release の acm.exe を `--no-browser` で起動し、画面と読み取りの API(`/api/assets`・`/api/backups`・`/api/prefs`・中身 8 件)を使う。英語の画面は、設定を保存しない方法(その起動のポートだけで有効な localStorage)で開く。「Quit」で止め、もう一度ハッシュと指紋を取って比べる。
@@ -501,6 +528,129 @@ P0 と P1 は互いに依存しないので並行して進める。
 | バックアップから戻す計画の二重の読み込み | `POST /api/backups/{id}/restore-plan` は、記録があるかを確かめるために manifest を読み、計画を作るときにもう一度読む。間に消されると、404 の `not_found` ではなく、同じ文(このバックアップは見つかりません)の `backup_failed`(500)になる。1 回の読み込みにして `not_found` に写すかは未定 |
 | 待ち受けの拒否の文 | 127.0.0.1 以外で待ち受けようとしたときの文(`start_with_options`)は日本語だけの io::Error のまま。`main` からは届かない(テスト用の入口だけ) |
 
+## P5: 更新(段 1、2026-11)
+
+確度は「公式」(公式文書・公式のソース)、「実測」(この PC で動かした結果)、「既報」、「推測」で示す。
+
+### 段の分け方
+
+- **段 1(実装した)**: P5a 検出(3 種類の更新元の方法の判定・押したときだけの確認・`~/.acm/cache/updates.json`・一覧と詳細への重ね合わせ)と、P5b ロックの skill の適用(GitHub の木と raw のファイルで計画を作り、既存の書き込みのエンジンで適用・確かめ・巻き戻し・戻す)。
+- **段 2(次)**: P5c git の作業ツリーの適用(計画の `fetch --refmap=` → 適用の直前の読み直し → `merge --ff-only --no-overwrite-ignore <sha>` → HEAD の確かめ)と、`reset --keep` での取り消し。
+- **段 3**: P5d 公式の CLI でのプラグインの更新(`claude plugin update <名前@mkt> --scope user --json` と `copilot plugin update <名前@mkt>`。実行の後に確かめ、巻き戻さない)。
+- **段 M**: marketplace の表示と、公式の CLI での追加・削除(別の仕様で扱う)。
+- 段 1 だけでも出せる形にした。git とプラグインは確かめるだけで、詳細に「この方法の更新には、acm はまだ対応していません」と手で実行するコマンドを出す。段 2・3 で、サーバーの `GIT_APPLY_READY`(`update/method.rs`)と画面の `APPLY_METHODS`(`ui/src/lib/labels.ts`)に足す。型(`Expect::GitFastForward`・`GitResetKeep`・`PluginUpdate`、`UpdateCode` の git と CLI のコード、`Subject::Update` の `git`)は段 1 で先に入れてある。
+
+### 確かめた事実
+
+- GitHub の trees API(`GET /repos/{o}/{r}/git/trees/{ref か sha}?recursive=1`)は、tree の sha でも引け、100,000 件・7MB で `truncated` になる(公式: REST の git/trees)。ref で問い合わせた一番上の `sha` はコミットになる(実測。公式文書には無い。blob の照合で守る)。
+- skills ツールの `skillFolderHash` は、そのフォルダーの tree の sha(公式のソース: `blob.ts` の `getSkillFolderHashFromTree`)。上流のフォルダーの一覧の mode・名前・sha から git の tree を組み立て直すと、その SHA-1 が上流の tree の sha と一致した(実測: `skills/find-skills`。acm は計画のたびにこれを確かめる)。
+- ロックファイルの場所は `$XDG_STATE_HOME/skills/.skill-lock.json`、無ければ `~/.agents/.skill-lock.json`(公式のソース: `skill-lock.ts` の `getSkillLockPath`)。skills ツールは、分からないときは `commit` を消す(公式のソース: `update.ts`)。写すときに `metadata.json`・`.git`・`__pycache__`・`__pypackages__` を除く(公式のソース: `installer.ts` の `copyDirectory`)。ロックファイルは排他なしで書く(公式のソース: `local-lock.ts`)。
+- 未認証の GitHub は 1 時間に 60 回で(公式)、条件付きの 304 でも残りが減る(実測。P3 と同じ)。二次の上限は 403 か 429 で返り、`retry-after` が付くことがある。`retry-after` が無く、`x-ratelimit-remaining` が 0 でもないときは「少なくとも 1 分待つ」(公式: rate-limits-for-the-rest-api)。
+- git(段 1 の確認): `status --no-optional-locks` と `ls-remote` は何も書かない。フラグの無い `git status` は、`core.fsmonitor` のプログラムを動かし、index を書く(実測)。`fetch --refmap= --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance` は、オブジェクトだけを書き、ref・FETCH_HEAD・`.git` 直下の一覧は変わらなかった(実測: 空にした環境・一時 HOME・file:// の bare リポジトリ、Git 2.53.0.windows.2。段 2 の根拠)。
+- Git 2.53.0.windows.2 で `core.askPass=` と `GIT_TERMINAL_PROMPT=0` のとき、401 の http のリモートへつなぐと、標準エラーは `fatal: unable to get password from user` だった(実測。`git_auth` に分類した)。URL に利用者・パスワード・クエリを入れたリモートの 401 では、git は `Authentication failed for '<url>'` を出し、パスワードは消すがクエリは残す(実測。acm の `mask_output` はクエリも伏せる。単体テストで確かめた)。
+- `GIT_CEILING_DIRECTORIES` に toplevel の親を渡すと、中身の無い `.git` の下では git が上へ探さない(実測: ログが `not a git repository` になる。外すと上の作業ツリーを見つけた)。
+- git は `\\?\` の形の HOME の下の設定を読まない(実測: Git 2.53 で「unknown error occurred while reading the configuration files」)。偽 HOME が `\\?\` の形でも、git には接頭辞を外したパスを渡す。
+- git の trace2 の行き先(`trace2.normalTarget`)は、`GIT_CONFIG_GLOBAL` が指す設定からも読まれる(実測。e2e は、acm が偽 HOME で起動した git をこれで数える)。
+- Codex の公式の CLI には、プラグインを 1 件ずつ更新するコマンドが無い(公式: developer-commands)。この PC の PATH に codex は無い(実測)。
+- Claude Code のプラグインの版は、manifest の `version` が最優先(公式: loading.md「How Claude Code computes the version」)。`plugin list --json` に更新の印は無い(実測)。
+- Copilot の CLI は、どのコマンドでも directory の marketplace のプラグインの写しを片付ける(実測。下の「残る弱点」)。
+- 推測のまま残したもの: `/` を含む ref の trees と raw の URL(acm は `[A-Za-z0-9._-]` 以外の ref を確かめない)、raw の未認証の上限の数値(GitHub は公表していない。既報: changelog 2025-05-08)、`check-attr --source` の最低の版(git 2.40 以上を求める理由)、`git status` が stat の変わったファイルに clean filter(LFS など)を走らせうること、`GCM_INTERACTIVE=never` のときに `CREATE_NO_WINDOW` の下で GCM が画面を出さないこと、ロックの skill の更新の後の `skills check -g` が最新と判定すること(tree の sha を書くので、そうなるはず)。
+
+### ユーザーの判断(2026-11-28〜29)
+
+| 問い | 答え(どの段で効くか) |
+|---|---|
+| P5 にどこまで入れるか | 段 1・2・3 と marketplace の段 M まで、このフェーズで全部。段ごとにゲートを通す |
+| git にリンク先の実体を書き換えさせてよいか | よい。ただし早送りに限り、追跡しているファイルに変更が無いときだけ、フックは止め、確認の画面でそのことを言い、`reset --keep` で戻せる場合に限る(段 2) |
+| プラグインの更新を公式の CLI にさせてよいか | よい。確認の画面で、持ち込まれるもの(フック・MCP・依存)・接続先・acm では戻せないことを先に見せる(段 3) |
+| 手元で書き換えたファイルを上書きしてよいか | よい。錆色の注意で名前を見せたうえで上書きし、バックアップから戻せるようにする。手元で足したファイルと、上流で消えたのに手元で変えてあったファイルは消さない(段 1 で実装) |
+| marketplace はどこまで扱うか | 表示に加えて、追加と削除も(公式の CLI で、確認の画面を通す。段 M) |
+
+ほかの問いは、仕様の推奨をそのまま採った。主なもの: git で扱うのはリンク越しに読まれる skill だけにする。確認では `ls-remote` を使い、計画を作るときに `--refmap=` 付きの fetch をする。git のフックと fsmonitor は動かさない。追跡していないファイルは断る理由にしない。marketplace が承認を求めるコマンド(`shownCommand`)付きの更新は acm ではしない。`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` は測ってから決め、それまでは付けない。確認は押したときだけで、1 件ずつと全体の両方を用意し、結果は `updates.json` に置く。GitHub の取得分は 5 分間使い回す。無効の資産の「更新あり」は件数に入れない。状態の種類は増やさず `canCheck=false` で表す。手で打つコマンドを見せる。manifest の `kind` には `toggle` を書く。既定のテストでも隔離した本物の git を動かす。ロックファイルは `XDG_STATE_HOME` に従って探す。まとめて更新する操作は作らない。
+
+### 親が決めたこと(仕様の点検から)
+
+- **上流の名前でフォルダーの外へ書かせない**: 木の各要素は、区切りや NUL・`.` と `..`・空・制御文字・Windows で使えない文字と名前・末尾の点や空白・8.3 形式に見える名前を拒む。組み立てた絶対パスは、文字列の前方一致ではなく要素ごとの包含で正本の下にあると確かめ、作成・置き換え・削除の全部について、計画のときと適用の直前の 2 回行う。以前の版の木にも同じ検査をかける。`ensure_parent` と根の判定も要素ごとの包含に替え、その過程で `~/.acm` の判定が `~/.acm-x` も通していた古い不具合も直した。
+- **テストから本物の HOME に届かせない**: `.git` を上へ探すときは、偽 HOME でも OS の本当のホームより手前で止め、偽 HOME ならその親(テストの一時フォルダー)より上を見ない。テスト用のリポジトリは偽 HOME の中に作り、探した場所を記録して、本物のプロフィールの `.git` を一度も見ないことを確かめる。e2e が自分で動かす git も環境を空にして隔離し、e2e の `PATH` に足すのは解決した Git の cmd フォルダーだけにして、本物の claude と copilot が見えないことをテストにする。
+- **回数の上限の見分け**: 上限とみなすのは 429 と、残りが 0 か `retry-after` の付いた 403 だけにし、それ以外の 403 はただの 403 として扱う(`FetchError::RateLimited` に status・remaining・reset・retry_after を持たせた)。待つ時刻は reset、なければ retry-after、どちらもなければ 1 分(仕様にあった 15 分はやめた)。キャッシュの古い取得分を返すときも、元の失敗の種類を残す。
+- **git に渡す環境**: 本物の HOME では acm の環境を引き継ぐ(利用者の autocrlf や認証の設定を活かすため)。ただし、呼び出し元のセッションが差し込みうる `GIT_CONFIG_PARAMETERS`・`GIT_CONFIG_COUNT`・`GIT_CONFIG_KEY_*`・`GIT_CONFIG_VALUE_*` と、守りを弱める `GIT_ALLOW_PROTOCOL`・`GIT_SSL_NO_VERIFY`・`GIT_CURL_VERBOSE` などは消す。`GIT_CONFIG_GLOBAL`・`GIT_CONFIG_SYSTEM`・`GIT_CONFIG_NOSYSTEM` は利用者の選んだ設定として残す(仕様では消す案だったが、取り消した)。`-c` の守り(`cli::GIT_SAFE_CONFIG`)に ext の禁止・askPass の無効化・submodule と commit-graph の抑止を足した。偽 HOME では環境を空にし、偽 HOME の `.gitconfig` だけを読ませる。
+- **出力**: 上限で切れた git の出力からは答えを出さない。標準エラーと URL は伏せてから画面とログに渡し、記録には標準エラーを残さない。
+- **戻す**: ロックファイルはその skill の 3 つの値だけを戻し、消した `commit` も元の並びに戻す(合否は「3 つが一致し、残りは順序まで同じ」)。空になったフォルダーは初版では消さない。戻す計画も正本のフォルダーを根として宣言する。戻した記録をさらに戻すときは更新の情報を引き継ぎ、題名を ×N と数える。
+- **ロックの照合**: ロックの記録を結び付けるのは `~/.agents/skills` の直下の skill だけにし、キーは大文字小文字を変えずに持つ。小文字にして重なるキーがあれば、どちらの記録とも結び付けない。
+- **ロックの skill の細部**: 上流で増えるパスに利用者のファイルが先にあれば、上書きの注意に入れる。大文字小文字だけの重なりは、手元にしか無い名前とも照らす。書いた後のロックファイルが厳密な JSON かを確かめる。3 つの値は伏せ字にしない。除外する名前の照合は大文字小文字を区別する。ロックファイルが 2 か所にあれば更新しない。tree の mode は `40000` として扱い、各段で検める。
+- **サーバー**: `updates.json` に書くのは 1 つの Mutex を持ったときだけ。新しい失敗のコードは画面の型と HTTP の状態の対応にすべて載せ、通信の失敗は `fetch_failed` 1 つにまとめた。`ACM_TEST_GITHUB_BASE` は debug ビルドかつ `ACM_HOME` があるときだけ読む。メモリに置く更新の計画は、戻す計画も数えて 2 件・計 16MiB まで(常駐メモリは下で測った)。
+- **文と画面**: 日時は文に埋めず ISO の欄で送り、画面が書く。詳細は `update==='available'` を見て、無効の資産の「更新あり」も出す。詳細の更新のボタンは普通のボタンにとどめ、主ボタンは確認の画面だけに置く。「未確認」は、状態不明を表す点線と紛れないよう、線を引かない薄墨にする。手で打つコマンドは方法ごとに組み、PowerShell でそのまま動くよう `$HOME` を使う。git の skill の出所は「git: <ホスト>/<パス>」と出す。プラグインに含まれるものは親の状態を映すだけで、黄色の数に入れない。全体の確認は途中で止められるようにする。
+- **仕様が決めていなかった点**: ロックの `commit` は消す。`sourceType` を厳しく見るのは出所の表示にも当てはめ、`sourceType` の無い記録は「手動で配置」にした(スナップショットも作り直した。下の互換)。名前の変わる更新は、git では注意を出すだけ、ロックの skill では断る(ロックの skill は無効の印を名前で付けるので、名前が変わると印が外れるため)。計画を作るときの fetch は認める(段 2。「守り」の例外)。`--upload-pack` は、リモートが file:// か手元のパスのときだけ付ける(ssh の利用者が設定した uploadpack を上書きしないため)。
+
+### 実装の要点(段 1)
+
+- **走査**(`GET /api/assets`)は通信もプロセスの起動もしない。`update::method::annotate` が方法・確かめられるか・更新できるか・理由・手元の版・通信の予告・手で打つコマンドを決め、`update::state` が `updates.json` の記録を重ねる。記録には、確かめたときの手元の事実(ロックは (repo, ref) ごとの上流のフォルダーの sha、git は HEAD、プラグインは入っている版と `gitCommitSha`)を入れ、今と違えば重ねずに「未確認」へ戻す。24 時間より古い記録は `stale`。
+- **状態**は今の 4 つのまま(`unknown`・`unchecked`・`available`・`latest`)。確かめる手段が無いものは `unchecked` に `canCheck=false` と理由を付ける。
+- **git の探索**: リンク越しに読まれる skill の実体から、`.git` を属性だけで上へ探す(`scan/gitdir.rs`。最大 40 段、ネットワーク上の場所は見ない、フォルダーごとに結果を覚える)。HEAD は `.git/HEAD` → `refs/heads/<b>` → `packed-refs` の順に字面で読む。走査のたびに git は起動しない(`git status` が fsmonitor を動かし index を書くため)。
+- **確認**(`POST /api/updates/check {assetIds?}`): ロックの skill は (repo, ref) ごとに trees を 1 回(5 分以内なら使い回し)。git は作業ツリーごとに 1 回、同時に 4 つまで(版・rev-parse・status・for-each-ref・`ls-remote --get-url`・`ls-remote --exit-code`・cat-file・rev-list。書き込みなし)。プラグインは手元の marketplace の写し(通信なし。写しの版が違えば「違う版があります」で、新しい版とは言わない)。`POST /api/updates/cancel` で、読み取りの合間に止める(確かめ終わった分は残す)。
+- **計画**(`POST /api/update-plans {assetId}`): 仕様の 9 段(条件 → 上流の木 → 以前の木 → 項目の検査 → 木の組み立て直し → 手元との比較(生のバイト列と CRLF を LF に直したものの両方) → 変わる blob だけをコミットに固定して取得(同時に 4 本) → 新しい SKILL.md の name → Change を並べ、最後にロックファイル)。`Plan.kind` は `update`(manifest には `toggle`)、`dir_roots` は正本のフォルダー。
+- **適用**は既存の `POST /api/plans/{id}/apply`。根の下でだけフォルダーを作れ、失敗して巻き戻すときは作ったフォルダーも取り除く。成功したら `updates.json` に記録し、画面に `notes` と `outcome`(版の前後)を返す。
+- **戻す**: `update::restore::plan` が、ファイルは `file`/`absent` で、ロックファイルは 3 つの値だけを書き戻す計画を作る。以前の版の acm は、項目が `file`・`absent`・`Config` だけなので、ロックファイルを丸ごと戻す(既存の「その後の変更も消えます」の注意が出る)。
+
+### 互換(変わった文)
+
+- 出所の欄(`sourceType` の無いロックの項目、または github.com の `sourceUrl` があっても `sourceType` が `github` でない項目): 「owner/repo」から「手動で配置」/ Placed manually(`source.manual`)に変わります。状態も「未確認」から「更新元不明」に変わります。
+- 出所の欄(`~/.agents/skills` より下の入れ子の skill。例: `~/.agents/skills/x/y`): 名前が同じロックの項目の「owner/repo」を拾わなくなり、「手動で配置」/ Placed manually に変わります。
+- 出所の欄(リンク越しに読まれ、実体が git の作業ツリーにある skill): 「手動で配置」/ Placed manually から「git: <host>/<path>」(訳さない)に変わります。
+- 出所の欄(小文字にすると重なるキーがロックファイルにある skill): 片方の項目の「owner/repo」から「手動で配置」に変わります。新しい注意も出ます: 「ロックファイル({p})に、大文字と小文字だけが違う名前の記録が複数あるため、どの記録の skill か分かりません」/ “The lock file ({p}) has several entries whose names differ only in case, so acm cannot tell which one is this skill”
+- fixture のスナップショットでは、以前からある文は 1 つも変わっていません。足したのは `updateInfo`・`updates` の欄と、新しい資産だけです。
+- `help.stUpdate`: 「新しい版がある(更新の操作は次の版で使えます)」→「新しい版がある」/ “A newer version exists (updating arrives in the next version)” → “A newer version is available”
+- `detail.updateNotYet` を消した: 「更新の操作は、次の版で使えるようになります。」/ “Updating arrives in the next version.”
+- `detail.unchecked` を消した: 「更新はまだ確認していません」/ “Updates not checked yet”。代わりに「確認」の段の「未確認」/ “Not checked”。
+- `detail.latestChecked` を消した: 「最新({date} に確認)」/ “Up to date (checked {date})”。代わりに「最新」/ “Up to date” と、「確認」の段の日時。
+- 詳細の「更新を確認」/ “Check for updates” は、錠の付いた押せないボタンから、押せる普通のボタンになった。
+- git の作業ツリーの skill の出所の列(画面): 「手動で配置」/ “Placed manually” → 「git: host/path」(サーバーが `updateInfo.method` を `git` で送るとき)。
+- バックアップの記録: 更新の `manifest.json` は `kind` を `toggle`、`subject` を `{"type": "update", …}` で書く。以前の版の acm でも一覧に残る(題名は日本語の `title`)。以前の版の acm がロックの skill の更新を戻すと、ロックファイルを丸ごと戻す。以前の版の定義(`PlanKind{Toggle,Restore}`・`Role`・`BackupEntry`・`Subject::Restore`)をテストの中に写して、読めることを確かめている。
+
+### 製品の上限
+
+| 上限 | 値 | 由来 |
+|---|---|---|
+| 更新 1 件で変わるファイル | 300 件 | 自分で決めた値 |
+| 1 ファイル | 5MB | 探索の取得の上限(`market/net.rs`)と同じ |
+| 計画が持つ前と後のバイト列 | 8MiB | 自分で決めた値 |
+| 保持する更新の計画 | 2 件(合わせて 16MiB)。3 件目を作る前に古いものから捨てる | 常駐 30MB の目標から(下の実測) |
+| フォルダーの深さ / パスの長さ | 8 段 / skill のフォルダーから 200 文字 | 推測: MAX_PATH の余裕 |
+| git | 2.40 以上(`check-attr --source` のため。推測) | |
+| 記録の古さ / 取得分の使い回し / 上限の既定の待ち | 24 時間 / 5 分 / 1 分 | 公式(1 分)・自分で決めた値 |
+| `updates.json` | 256KiB を超える・壊れている・版が違うときは空として読む | 自分で決めた値 |
+| 確認の画面の一覧 | `paths` と `kept` は 1 リストあたり 100 件、1 件のパスは 260 文字、文の中の取得元の名前は 160 文字 | 自分で決めた値(実測ではない) |
+| git の確認 | 同時に 4 つ。コマンドごとの時間切れ(20 秒、ls-remote は 60 秒) | 仕様のまま |
+
+### 測った数字(2026-11-29、この PC、実測)
+
+- `GET /api/assets` の大きさ(core の fixture、63 資産): 日本語に射影したもの 34,508 バイト、両言語 38,623 バイト(1.119 倍。上限 1.5 倍)。release の acm.exe をこの fixture の偽 HOME で起動して取っても 38,623 バイト。f1d6030 の記録(元の fixture)は 26,275 / 28,351(1.079 倍)、走査を広げる前の fixture では 28,589 / 31,629(1.106 倍)だった。
+- 走査時間(fixture 63 資産、release、50 回の平均、一時的なテストで測り、テストは消した): 10.72〜11.20 ms(最短 9.74 ms・最長 14.02 ms、3 回)。release の acm.exe で `GET /api/assets` を 30 回取った平均は 14.05〜16.27 ms(走査と HTTP を含む、3 回)。S の単位が変更の前後で測った値は、変更前 25.0 / 18.9 / 19.6 / 16.5 ms、変更後 14.1 / 18.4 / 19.7 / 15.6 ms で、誤差の範囲だった。
+- fixture の全体の確認の回数(スナップショットの `updates`): `githubQueries` は 2(owner/repo@main と owner/repo@HEAD)、`gitRepos` は 0。
+- 常駐メモリ(最適化した build、偽 HOME、2 回測定): 走査の後のワーキングセット 7,766,016〜7,794,688 B。最大の大きさの更新の計画を 2 件保持したとき、ワーキングセット 25,706,496〜25,735,168 B、プライベート 27,340,800〜27,467,776 B、ピーク 27,815,936〜27,820,032 B(2 件の `held_bytes` の合計は 16,720,000 B とロックファイルの分)。3 件目を作ったとき(作る前に 1 件捨てる)ワーキングセット 25,681,920〜25,755,648 B、ピーク 27,815,936〜27,844,608 B。作る前に捨てる処理を入れる前は、3 件目を作っている間のピークのワーキングセットが 37,638,144 B だった。
+- release の acm.exe: 2,924,544 B。exe の中の文字列 `ACM_TEST_GITHUB_BASE` は release で 0 回、debug で 2 回(`grep -c -a`)。
+- 依存: `sha1` 0.11.0 で Cargo.lock に 1 パッケージ(+12 行)。その依存(`cfg-if`・`cpufeatures`・`digest` 0.11.3)は既にあった(`cargo tree -p acm-core -i sha1`)。
+- UI のビルド: `index-*.js` 225.86 kB(gzip 69.63 kB)、css 56.96 kB(gzip 9.47 kB)。画面の辞書は 339 → 455 項目(121 足して 5 消した。check-i18n で数えた)。check-i18n が確かめる開発用の `text()` の組は 79 個、test-problem は 14 → 20 件。
+- テスト: `cargo test --workspace` は 37 個のテスト結果で 551 passed・0 failed・3 ignored。`update_lock.rs` 21 件(1.66〜2.64 秒)、`update_git.rs` 17 件(11〜17 秒。最長は黙るサーバーでの 3 秒の時間切れ)、`update_plugins.rs` 6 件、`update_restore.rs` 10 件、`i18n_update.rs` 10 件、`update_api.rs` 10 passed・1 ignored(常駐メモリの計測)、`english.rs` 7 件。e2e は 25 passed(44.0 秒。更新の 7 件を含む)。
+
+### 残る弱点
+
+| 弱点 | 状態 |
+|---|---|
+| skills ツールとの同時の書き込み | skills ツールはロックファイルを排他なしで書く。acm は置き換えの直前に読み直すが、重なる窓はゼロにならない。確認の画面に「skills CLI を同時に動かさないでください」と出す |
+| 適用の間の新旧の混ざり | ファイル単位で置き換えるので、適用している数ミリ秒〜数百ミリ秒のあいだ、動いているハーネスが新旧の混ざった skill を読みうる。丸ごとの差し替えは、下位フォルダーを監視されると rename が拒まれる(審査の実測)ので採らなかった |
+| 共有違反 | ハーネスやインデクサーがファイルを開いていて置き換えが 1 つでも失敗すると、全部を戻して失敗にする。どのくらいの頻度で起きるかは測っていない |
+| 戻した後の空のフォルダー | 初版では消さない(更新で増えたフォルダーは空のまま残る。補足に出す) |
+| `commit` を消すこと | acm で更新した後のロックには `commit` が無い。skills ツールの `check` が tree の sha で最新と判定するのは推測(公式のソースの読み) |
+| Copilot の CLI と directory の marketplace | Copilot の CLI は、どのコマンドでも directory の marketplace のプラグインの写しを片付ける(実測)。P4b のプラグインの切り替え(`copilot plugin disable|enable`)でも、ほかの directory の marketplace のプラグインが消えうる。段 3 の更新では、実行の後の走査で気づいたら成功のうえで注意を出す予定(失敗にはしない) |
+| GitHub の枠 | 未認証の 60 回/時を探索・更新の確認・skills ツールで分け合う。304 でも減る。残りの回数は、最後の確認で 10 回以下になったときと尽きたときだけ出す |
+| 確認を止める | 止めるのは読み取りの合間。答えを待っている 1 件は、答えか時間切れまで待つ(e2e では 4 秒の遅い答えの後に止まった) |
+| 手元の marketplace の写し | 写しが古いと、プラグインの「違う版」も「同じ版」も外れうる。だから「最新」とは言わない |
+| 英文 | 失敗の文の括弧の中に、別の文(“Could not connect” など)を大文字のまま入れるものがある(例 “acm could not get the file list from GitHub (Could not connect).”)。意味は通るが、通して読んで直す候補 |
+| 実 HOME の 2 つ目のカナリア | 「更新を確認」を押すカナリアは通信して git も起動するので、利用者の許可を得てから別に行う(まだしていない) |
+| 画面の点検 | `/impeccable audit` と web-design-guidelines の照合は、段 1 の後の審査で行う(`impeccable detect` は 0 件) |
+| 段 2 で残ること(予告) | 計画を作るときの fetch の途中で終了すると、`tmp_pack` が残りうる。`cli_timeout` のときは index.lock が残りうる(acm は消さない) |
+
 ## 検証
 
 - `cargo test`:
@@ -514,10 +664,20 @@ P0 と P1 は互いに依存しないので並行して進める。
   - エラーの型ごとの見本(全 variant を 1 つ以上。英語が空でなく、日本語が無いこと)。
   - API の応答を全部たどる英語の検査(`crates/app/tests/english.rs`): fixture のそのままと壊したもので、一覧・中身・全資産の全ハーネスの on と off の計画・適用(成功・計画の後の変更・承認の不一致・代役の CLI の失敗・元に戻せなかった失敗)・バックアップ(以前の版の manifest 3 つ)と戻す計画・探索(通信なし)・守りの拒否・存在しない API・英語のページと text/plain。
   - スナップショット: 日本語に射影した一覧は移行の前と同じ、英語に射影した一覧に日本語が無い。
+- 更新(P5 の段 1。`cargo test`):
+  - `update/gitobj.rs`(単体): 空の blob と空の tree の id、git の tree の並び順(フォルダーは名前の後ろに `/` があるものとして並べる)、隔離した git の `hash-object` と `mktree` との突き合わせ。
+  - `update_lock.rs`(代役の Fetch): 更新あり・最新・フォルダーが無い・truncated・5MB 超え・404・403 と 429(以後は戻る時刻まで問い合わせない)・304・5 分の使い回し。断るもの(リンク・サブモジュール・安全でない名前・予約名・大文字小文字だけの重なりと変更・`.env.example`・LFS のポインター・上限超え)。計画を作らないもの(skillName・copy・ルート・版 2・sourceType 無し・ロックがリンク・正本がリンク・`.git` がある・`/` を含む ref)。blob の不一致、新しい下位フォルダー、`metadata.json`、手元の変更の注意、利用者のファイル、CRLF の写し、ロックファイルの 3 つの値と書式、適用 → 確かめ → 戻すでバイト単位の一致、途中の失敗、計画の後のロックの書き換え。
+  - `update_engine.rs`: `dir_roots`(根がリンクなら拒む)、`Expect::Switch` で P4b の振る舞いがそのままであること、更新の manifest を以前の版の定義で読めること。
+  - `update_git.rs`(本物の git。偽 HOME の中のリポジトリ、空にした環境、git が無ければ飛ばす): 同じ・遅れ・先行・分岐・分離 HEAD・追跡先なし・手元の枝・枝が消えた・未コミット・index.lock・浅いクローン・認証(127.0.0.1 の 401)・接続できない・黙るサーバーの時間切れ・git なし・出力の切れ・停止、確認の前後で `.git` の一覧が変わらないこと、fsmonitor と uploadpack とフックが動かないこと、上へ探さないこと、本物の HOME の形で呼び出し元の変数が届かないこと。
+  - `update_method.rs`: 方法の判定、git の探索が本物のプロフィールに届かないこと(探索した場所を記録して確かめる)、記録の重ね方。`update_plugins.rs`: 写しとの比較。`update_restore.rs`: 3 つの値の戻し・ほかの skill の記録・×2 と ×3。`i18n_update.rs`: 更新のエラーと文の両言語。
+  - app の `update_api.rs`: 確認(1 件・全体・止める)・計画・適用・バックアップと戻す計画・通信なし・回数の上限・計画の数の上限と期限・接続を切ったとき・debug ビルドの代役。`english.rs` に更新の経路を足した。
 - Playwright e2e(偽 HOME):
+  - 更新(`update.spec.ts`。GitHub は 127.0.0.1 の代役で、acm には `ACM_TEST_GITHUB_BASE` で向ける。git の作業ツリーは偽 HOME の中の file:// の bare リポジトリで、準備の git は空にした環境・一時の HOME・`GIT_CONFIG_NOSYSTEM=1`・一時の `GIT_CONFIG_GLOBAL` で動かす。acm が起動した git は、偽 HOME の `.gitconfig` の trace2 で数える): 起動して一覧・詳細・「見方」・確認の画面・バックアップを開いただけでは GitHub にも git にも問い合わせず、CLI も起動せず、`updates.json` も作らない。全体の確認 → 黄色の札と説明 → 詳細の表 → 確認の画面(手元で書き換えたファイルの錆色の注意・残すファイル・ロックの 3 つのキー)→ 適用 → ファイルとロックの中身 → バックアップから戻す(バイト単位)→ 戻す操作を戻す(×2 の題名)。git の作業ツリーの skill の確認(`ls-remote`、`.git` が変わらない、出所の「git: …」、手で実行するコマンド)。1 件の確認(焦点がボタンに残る、Enter と Esc)と、全体の確認を止める。回数の上限(通知・戻る時刻・その時刻まで問い合わせない)。接続できないとき(確認と計画)と、計画のときの上限。acm の子が受け取った `PATH` が「代役・node・Git の cmd」だけで、本物の claude と copilot が見つからないこと(代役が子の環境を書き出す)。
+  - 英語の画面(`english.spec.ts`)にも、同じ更新の流れと、上限・接続の失敗を足した(どの段階でも日本語が出ない)。
   - 日本語の画面(`toggle.spec.ts`): 一覧の表示、無効化の差分確認 → 適用 → 復元、元に戻す、検索で種類を移る、キー操作(数字・R・検索欄と確認の画面では効かない・「見方」、重ねた画面の見出しからの Shift+Tab、背景を押した後の Esc)、代役の CLI の失敗(見出し・サーバーの行・state・写しの場所・CLI の出力・「バックアップを開く」・設定が変わらない)、広い幅(1100px・1280px)で長い名前を 1 行で省き、行の高さが 1 種類であること。
   - 英語の画面(`english.spec.ts`): ASCII だけの偽 HOME で、切り替え・元に戻す・バックアップから戻す・計画の後の変更・代役の CLI のプラグイン(成功と失敗)を通し、`body` の下の文字すべてと title・aria-label・placeholder・alt の値に日本語が出ないこと。読み取りエラーの通知と「How to read」も描かせる。通知のために壊すのは `~/.codex/config.toml`(`~/.copilot` を作ると Copilot が検出されて `~/.claude/skills` を共有として読み、計画とバックアップの題名が変わるので、Copilot のファイルは使わない)。
   - 設定(`prefs.spec.ts`): EN・種類タブ・並べ替えが終了と起動し直しの後も最初の描画から戻る、PATCH の本文は変えたキーだけ、2 つのページで別のキーを消し合わない、変えた直後の終了と再読み込みでも保存される、起動しただけでは PATCH も `prefs.json` も無い、狭い幅(375px)で選んだ種類タブが帯の見える位置に出る(手で送った帯は検索の入力と読み直しで戻らない)、「見方」のスイッチで 1 文字キーの近道を止めると `/`・2・r が何もせず再読み込みの後も止まったまま(入れ直すと効く)、CSP の違反が無い。
 - UI の目視: built-in browser で起動し、各画面を操作して確かめる。mobile 幅、ダーク/ライト、キーボード操作も見る。
 - 実 HOME カナリア: 読み取り系の API を全部叩き、`~/.claude.json` などのハッシュが変わらないことを確認する。
+  - P5 の 2 つ目のカナリア(「更新を確認」を押す): 通信して git も起動するので、利用者の許可を得てから別に行う。設定ファイルとリンク先のリポジトリの `.git` が変わらないこと、書くのが `~/.acm/cache` だけであることを確かめ、GitHub への問い合わせの回数を記録する。
 - 性能: release ビルドで常駐メモリ・exe サイズ・走査時間を実測し、README に記録する。
