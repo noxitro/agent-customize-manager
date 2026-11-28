@@ -170,7 +170,7 @@ export function makePlan(data: AssetsResponse, req: PlanRequest, mode: string | 
   }
   if (mode === 'planfail') {
     return fail(422, 'parse', {
-      lines: [text('~/.copilot/settings.json を読めませんでした(形式が正しくありません)。', 'Could not read ~/.copilot/settings.json (it is not valid JSON).')],
+      lines: [text('~/.copilot/settings.json を読めませんでした(JSON の形式が正しくありません)。', 'Could not read ~/.copilot/settings.json (it is not valid JSON).')],
     });
   }
   const want = (h: HarnessId) => !req.harnesses || req.harnesses.includes(h);
