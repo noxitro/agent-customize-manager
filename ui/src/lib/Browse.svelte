@@ -15,6 +15,7 @@
     type InstalledFilter,
     type MarketSort,
   } from './market.svelte';
+  import { marketSortFor, setMarketSort } from './prefs.svelte';
   import { MARKET_KINDS, type MarketItem, type MarketKind } from './types';
 
   let {
@@ -42,7 +43,8 @@
   let selectedId = $state<string | null>(null);
   let table: MarketTable | undefined = $state();
 
-  // 種類を変えたら、その種類に無い絞り込みと選択を戻す
+  // 種類を変えたら、その種類に無い絞り込みと選択を戻し、並べ替えはその種類で保存したもの
+  // (無いか、その種類に無い並べ替えなら名前順)にする
   let lastKind: MarketKind | '' = '';
   $effect.pre(() => {
     if (kind !== lastKind) {
@@ -50,10 +52,11 @@
       origin = 'all';
       selectedId = null;
       overlayOpen = false;
-      if (kind === 'skill' && sort !== 'name') sort = 'name';
-      if (kind === 'mcp' && sort === 'installs') sort = 'name';
+      sort = marketSortFor(kind);
     }
   });
+  // 選んだ並べ替えを、その種類の分として覚える(戻しただけなら保存済みと同じなので送らない)
+  $effect(() => setMarketSort(kind, sort));
 
   const sources = $derived(sourcesOf(kind));
   /** 先頭のページで打ち切った掲載元(MCP Registry)。件数と該当なしに範囲の注意を出す */

@@ -1,3 +1,4 @@
+import { boot } from './boot';
 import { fill } from './fill';
 
 export type Lang = 'ja' | 'en';
@@ -100,8 +101,8 @@ const ja = {
   'detail.disable': '無効にする',
   'detail.enable': '有効にする',
   'detail.checkUpdate': '更新を確認',
-  'detail.disableNote': '無効にすると {n} つのハーネスから消えます',
-  'detail.disableNoteOne': '無効にすると {name} から消えます',
+  'detail.disableNote': '無効にすると {n} つのハーネスから消えます。',
+  'detail.disableNoteOne': '無効にすると {name} から消えます。',
   'detail.notYet': '有効・無効と更新の操作は、次の版で使えるようになります。',
   'detail.readOnlyScope': 'プロジェクトとローカルの資産は、いまは表示だけです。',
   'detail.notYetShort': '次の版で使えます',
@@ -267,7 +268,8 @@ const ja = {
   'cf.failedTitle': '適用できませんでした',
   'cf.planFailedTitle': 'この切り替えはできません',
   'cf.replan': '確かめ直す',
-  'cf.err.stale': '確かめた後に、ほかのプログラムがファイルを書き換えました。何も書いていません。もう一度確かめてから適用してください。',
+  'cf.err.stale': '確かめた後に、ほかのプログラムがファイルを書き換えました。',
+  'cf.err.staleNothing': '何も書いていません。',
   'cf.err.verify': '書いた後の確認で内容が違ったため、すべて元に戻しました。',
   'cf.err.expired': '確かめた内容の期限が切れました。もう一度確かめてください。',
   'cf.err.network': 'acm.exe に届きませんでした。終了している場合は、もう一度起動してください。',
@@ -459,8 +461,8 @@ const en: Record<Key, string> = {
   'detail.disable': 'Disable',
   'detail.enable': 'Enable',
   'detail.checkUpdate': 'Check for updates',
-  'detail.disableNote': 'Disabling removes it from {n} harnesses',
-  'detail.disableNoteOne': 'Disabling removes it from {name}',
+  'detail.disableNote': 'Disabling removes it from {n} harnesses.',
+  'detail.disableNoteOne': 'Disabling removes it from {name}.',
   'detail.notYet': 'Enable, disable and update arrive in the next version.',
   'detail.readOnlyScope': 'Project and local items are view-only for now.',
   'detail.notYetShort': 'Available in the next version',
@@ -626,7 +628,8 @@ const en: Record<Key, string> = {
   'cf.failedTitle': 'Could not apply',
   'cf.planFailedTitle': 'This cannot be switched',
   'cf.replan': 'Check again',
-  'cf.err.stale': 'Another program changed a file after you checked it. Nothing was written. Check again, then apply.',
+  'cf.err.stale': 'Another program changed a file after you checked it.',
+  'cf.err.staleNothing': 'Nothing was written.',
   'cf.err.verify': 'The files did not match after writing, so everything was put back.',
   'cf.err.expired': 'The check has expired. Check again.',
   'cf.err.network': 'Could not reach acm.exe. If it has stopped, launch it again.',
@@ -720,7 +723,9 @@ const en: Record<Key, string> = {
 
 const dict: Record<Lang, Record<Key, string>> = { ja, en };
 
+/** 起動時の言語: acm.exe が index.html に入れた設定 → このブラウザに残した言語 → ブラウザの言語 */
 function initial(): Lang {
+  if (boot.prefs.lang) return boot.prefs.lang;
   try {
     const saved = localStorage.getItem('acm.lang');
     if (saved === 'ja' || saved === 'en') return saved;
@@ -732,7 +737,11 @@ function initial(): Lang {
 
 export const i18n = $state({ lang: initial() });
 
-export function setLang(lang: Lang) {
+/**
+ * 画面の言語を替える(document の lang とこのブラウザの記録も)。acm.exe への保存はしない。
+ * 利用者が選んだときは prefs.svelte.ts の setLang を使う(保存もする)
+ */
+export function applyLang(lang: Lang) {
   i18n.lang = lang;
   document.documentElement.lang = lang;
   try {

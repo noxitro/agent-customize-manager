@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { i18n, setLang, t, type Lang } from './i18n.svelte';
+  import { i18n, t, type Lang } from './i18n.svelte';
+  import { setLang } from './prefs.svelte';
   import type { QuitState, View } from './filters';
 
   let {
@@ -40,7 +41,7 @@
   }
 
   const langs: { id: Lang; label: string }[] = [
-    { id: 'ja', label: '日本語' },
+    { id: 'ja', label: '日本語' }, // i18n-allow: 言語の自称(どちらの言語でも同じ名前で出す)
     { id: 'en', label: 'EN' },
   ];
 </script>

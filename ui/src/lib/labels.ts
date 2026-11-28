@@ -28,8 +28,8 @@ export function describe(a: Asset): string {
 }
 
 export function mcpLine(m: McpSummary): string {
-  if (m.transport === 'stdio') return m.command ? `stdio ・ ${m.command}` : 'stdio';
-  if (m.url) return `${m.transport} ・ ${m.url}`;
+  if (m.transport === 'stdio') return m.command ? `stdio${t('sep.dot')}${m.command}` : 'stdio';
+  if (m.url) return `${m.transport}${t('sep.dot')}${m.url}`;
   return m.transport;
 }
 

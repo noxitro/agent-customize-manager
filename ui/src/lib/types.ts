@@ -1,3 +1,5 @@
+import type { SortKey } from './filters';
+import type { Lang } from './i18n.svelte';
 import type { TextLike } from './text';
 
 export type Kind = 'skill' | 'mcp' | 'agent' | 'command' | 'plugin';
@@ -345,3 +347,27 @@ export interface MarketDetail {
 }
 
 export const MARKET_KINDS: MarketKind[] = ['mcp', 'plugin', 'skill'];
+
+// ---- 画面の設定(~/.acm/prefs.json。GET・PATCH /api/prefs)----
+
+/** 探索の並べ替え(種類ごと。種類に無い並べ替えは持たない) */
+export interface MarketSorts {
+  mcp?: 'name' | 'updated';
+  plugin?: 'name' | 'updated' | 'installs';
+  skill?: 'name';
+}
+
+/**
+ * 次の起動でも使う画面の設定。保存したキーだけを持つ(無いキーは既定)。
+ * view・検索語・絞り込みは保存しない(起動しただけで通信したり、行が理由も示されずに消えたりするため)
+ */
+export interface Prefs {
+  lang?: Lang;
+  /** 自分のもの: 種類タブ */
+  kind?: Kind;
+  /** 自分のもの: 並べ替え */
+  sort?: SortKey;
+  /** 探索: 種類タブ */
+  marketKind?: MarketKind;
+  marketSort?: MarketSorts;
+}

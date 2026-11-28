@@ -344,7 +344,7 @@ test('計画の後にファイルが変わったら、適用せずに作り直�
   writeFileSync(settings, changed);
   await dialog.getByRole('button', { name: '無効にする', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: '適用できませんでした' })).toBeVisible();
-  await expect(dialog.getByText(/ほかのプログラムがファイルを書き換えました/)).toBeVisible();
+  await expect(dialog.getByText(/計画の後に変わりました/)).toBeVisible();
   expect(readFileSync(settings, 'utf8')).toBe(changed);
   // 確かめ直すと、新しい内容で差分が出る
   await dialog.getByRole('button', { name: '確かめ直す' }).click();
