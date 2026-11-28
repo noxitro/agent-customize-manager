@@ -12,12 +12,14 @@
 //!   which acm never reads, so every copy found is shown (one per name, the
 //!   newest), plus the default `awesome-copilot` and the
 //!   `extraKnownMarketplaces` of `~/.copilot/settings.json`, fetched from GitHub
-//!   only when there is no copy. No Copilot command is run.
+//!   only when there is no copy. No Copilot command is run. Which copy is
+//!   the one of a name is decided in one place for this listing and for the
+//!   update checks ([`crate::update::plugins::copilot_copies`]).
 //! - Codex: `[marketplaces.<name>]` of `config.toml` with `source_type =
 //!   "local"`; the folder holds `.agents/plugins/marketplace.json` and every
 //!   plugin's `.codex-plugin/plugin.json`. Codex needs no network here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
@@ -28,6 +30,7 @@ use super::text::{self, MAX_DESCRIPTION, MAX_NAME};
 use super::{Acc, Ctx, about, item_id, mtime_secs};
 use crate::model::HarnessId;
 use crate::text::{Text, common};
+use crate::update::plugins::{COPILOT_FILES, copilot_copies, is_network_path};
 
 /// Copilot's default marketplace.
 pub const COPILOT_DEFAULT: (&str, &str) = ("awesome-copilot", "github/awesome-copilot");
@@ -38,20 +41,6 @@ fn s<'v>(v: &'v Value, k: &str) -> Option<&'v str> {
 
 fn raw_url(repo: &str, path: &str) -> String {
     format!("https://raw.githubusercontent.com/{repo}/HEAD/{path}")
-}
-
-/// `true` for a location on the network or in the device namespace:
-/// `\\server\share`, `//server/share`, `\\?\UNC\...`, `\\.\...`. acm does not
-/// open these (a disconnected share can stall the listing, a device path can
-/// be a pipe). `\\?\C:\...` (a verbatim local drive, as Codex writes it) is
-/// local.
-pub(crate) fn is_network_path(path: &str) -> bool {
-    let p = path.trim().replace('/', "\\");
-    if let Some(rest) = p.strip_prefix("\\\\?\\") {
-        let b = rest.as_bytes();
-        return !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\');
-    }
-    p.starts_with("\\\\")
 }
 
 fn network_note(shown: &str) -> Text {
@@ -338,11 +327,6 @@ enum Registered {
     Dir(PathBuf),
 }
 
-const COPILOT_FILES: [&str; 2] = [
-    ".github/plugin/marketplace.json",
-    ".claude-plugin/marketplace.json",
-];
-
 pub(super) async fn copilot<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
     const SRC: SourceId = SourceId::CopilotPlugins;
     let mut acc = Acc::new(SRC);
@@ -402,82 +386,30 @@ pub(super) async fn copilot<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
         .collect();
 
     // Copies in Copilot's cache, one per marketplace name (the newest).
-    let mut copies: HashMap<String, (String, Value, PathBuf, Option<u64>)> = HashMap::new();
-    let root = ctx.paths.copilot_marketplaces();
-    let subdirs = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir)
-            .map(|rd| {
-                rd.filter_map(Result::ok)
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                    .map(|e| e.path())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    // `_pinned/<key>/` holds copies too (measured: newer than the plain one).
-    let mut dirs = Vec::new();
-    for d in subdirs(&root) {
-        let n = d
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if n == "_pinned" {
-            dirs.extend(subdirs(&d));
-        } else if !n.starts_with('_') && !n.starts_with('.') {
-            dirs.push(d);
-        }
+    let (copies, notes) = copilot_copies(ctx.paths, &|p: &Path| ctx.local_json(p));
+    for n in notes {
+        acc.note(n);
     }
-    dirs.sort();
-    for dir in dirs {
-        for rel in COPILOT_FILES {
-            let f = dir.join(rel);
-            match ctx.local_json(&f) {
-                Ok(Some(v)) => {
-                    let dir_name = dir
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let name = s(&v, "name").map(str::to_string).unwrap_or(dir_name);
-                    let at = mtime_secs(&f);
-                    let newer = copies
-                        .get(&name.to_lowercase())
-                        .is_none_or(|(_, _, _, t)| at > *t);
-                    if newer {
-                        copies.insert(name.to_lowercase(), (name, v, f, at));
-                    }
-                    break;
-                }
-                Ok(None) => {}
-                Err(m) => {
-                    acc.note(m);
-                    break;
-                }
-            }
-        }
-    }
-
-    let mut names: Vec<String> = copies.keys().cloned().collect();
-    names.sort();
-    for key in names {
-        let (alias, v, f, at) = &copies[&key];
+    let copied: HashSet<String> = copies.iter().map(|c| c.name.to_lowercase()).collect();
+    for c in &copies {
         let m = Market {
             src: SRC,
             harness: HarnessId::Copilot,
-            alias,
-            repo: repo_of.get(&key).map(String::as_str),
+            alias: &c.name,
+            repo: repo_of.get(&c.name.to_lowercase()).map(String::as_str),
         };
-        match parse_marketplace(ctx, v, &m, None) {
+        match parse_marketplace(ctx, &c.json, &m, None) {
             Some(mut items) => {
-                acc.disk(&text::line(alias, MAX_NAME), *at);
+                acc.disk(&text::line(&c.name, MAX_NAME), c.at);
                 acc.items.append(&mut items);
             }
-            None => acc.fail(shape_error(&ctx.display.path(f))),
+            None => acc.fail(shape_error(&ctx.display.path(&c.file))),
         }
     }
 
     // Registered marketplaces without a copy.
     for (alias, reg) in &registered {
-        if copies.contains_key(&alias.to_lowercase()) {
+        if copied.contains(&alias.to_lowercase()) {
             continue;
         }
         let shown = text::line(alias, MAX_NAME);
@@ -686,23 +618,6 @@ pub(super) async fn codex<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn network_paths_are_recognised() {
-        for p in [
-            r"\\server\share\mk",
-            "//server/share/mk",
-            r"\\?\UNC\server\share\mk",
-            r"\\.\pipe\x",
-            r"\\.\C:\x",
-            r"\\?\GLOBALROOT\Device\x",
-        ] {
-            assert!(is_network_path(p), "{p}");
-        }
-        for p in [r"C:\data\.codex\m", r"\\?\C:\data\m", "/srv/data/m", "C:/x"] {
-            assert!(!is_network_path(p), "{p}");
-        }
-    }
 
     #[test]
     fn source_links() {
