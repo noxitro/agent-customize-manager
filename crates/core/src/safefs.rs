@@ -24,17 +24,21 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use crate::paths::Paths;
 
 /// Why a guarded read failed.
+///
+/// Its `Display` is a short technical name and is never shown to the
+/// person: every caller matches the variant and writes its own sentence
+/// with the path (`acm_core::text::common`).
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
     /// The path is on the deny-list (lexically, by the handle's final path or
     /// by file identity). Nothing was read from it.
-    #[error("このファイルは読みません(認証情報の可能性があるため)")]
+    #[error("denied")]
     Denied,
-    #[error("ファイルが見つかりません")]
+    #[error("not found")]
     NotFound,
-    #[error("ファイルが大きすぎます")]
+    #[error("too large")]
     TooLarge,
-    #[error("ファイルを読めませんでした")]
+    #[error("io")]
     Io(#[source] std::io::Error),
 }
 

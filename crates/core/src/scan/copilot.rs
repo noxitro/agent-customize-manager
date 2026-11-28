@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use super::{Ctx, util};
 use crate::model::{HarnessId, McpForm, Scope};
+use crate::text::common;
 
 const H: HarnessId = HarnessId::Copilot;
 
@@ -49,7 +50,7 @@ impl Ctx<'_> {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
             Err(_) => {
-                let msg = format!("{} を読めませんでした", self.display.path(dir));
+                let msg = common::dir_unreadable(&self.display.path(dir));
                 self.error(h, msg);
                 return Vec::new();
             }
@@ -64,7 +65,7 @@ impl Ctx<'_> {
             if p.is_dir() {
                 out.push((name, p));
             } else if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
-                let msg = format!("{} のリンク先が見つかりません", self.display.path(&p));
+                let msg = common::link_broken(&self.display.path(&p));
                 self.error(h, msg);
             }
         }

@@ -15,6 +15,7 @@ use serde_json::Value;
 use super::{Ctx, Extra, Layout, Role, mcp, util};
 use crate::model::{HarnessId, Kind, McpForm, Scope, Source};
 use crate::safefs::normalize;
+use crate::text;
 use crate::text::Text;
 
 const H: HarnessId = HarnessId::Codex;
@@ -162,10 +163,7 @@ impl Ctx<'_> {
             return;
         };
         let Some(map) = servers.as_object() else {
-            let msg = format!(
-                "{} の mcp_servers を読めませんでした(形式が想定と違います)",
-                self.display.path(&path)
-            );
+            let msg = super::unexpected_key(&self.display.path(&path), "mcp_servers");
             self.error(H, msg);
             return;
         };
@@ -210,9 +208,12 @@ impl Ctx<'_> {
                     let (name, market) = match key.rsplit_once('@') {
                         Some((n, m)) if !n.is_empty() && !m.is_empty() => (n, m),
                         _ => {
-                            let msg = format!(
-                                "{} の plugins「{key}」は「名前@marketplace」の形ではありません",
-                                self.display.path(&config)
+                            let p = self.display.path(&config);
+                            let msg = text!(
+                                "{p} の plugins「{key}」は「名前@marketplace」の形ではありません",
+                                "The plugins entry “{key}” in {p} is not of the form “name@marketplace”",
+                                p = p,
+                                key = key,
                             );
                             self.error(H, msg);
                             continue;
@@ -224,10 +225,7 @@ impl Ctx<'_> {
                 }
             }
             Some(_) => {
-                let msg = format!(
-                    "{} の plugins を読めませんでした(形式が想定と違います)",
-                    self.display.path(&config)
-                );
+                let msg = super::unexpected_key(&self.display.path(&config), "plugins");
                 self.error(H, msg);
             }
         }
@@ -238,11 +236,13 @@ impl Ctx<'_> {
                     continue;
                 }
                 let key = format!("{name}@{market}");
-                let note = format!(
-                    "{} に記録がないため、有効かどうか分かりません",
-                    self.display.path(&config)
+                let p = self.display.path(&config);
+                let note = text!(
+                    "{p} に記録がないため、有効かどうか分かりません",
+                    "{p} has no record of it, so acm cannot tell whether it is enabled",
+                    p = p,
                 );
-                self.push_codex_plugin(&name, &market, &key, None, vec![note.into()]);
+                self.push_codex_plugin(&name, &market, &key, None, vec![note]);
             }
         }
     }
@@ -260,10 +260,10 @@ impl Ctx<'_> {
         let dir = if usable {
             self.codex_plugin_dir(market, name)
         } else {
-            warnings.push(
-                "名前か marketplace に区切り文字(/ \\ : ..)が含まれるため、プラグインのファイルを探していません"
-                    .into(),
-            );
+            warnings.push(text!(
+                "名前か marketplace に区切り文字(/ \\ : ..)が含まれるため、プラグインのファイルを探していません",
+                "The name or the marketplace holds a separator (/ \\ : ..), so acm did not look for the plugin's files"
+            ));
             None
         };
         let (manifest, manifest_warnings) = match &dir {
@@ -272,7 +272,10 @@ impl Ctx<'_> {
         };
         warnings.extend(manifest_warnings);
         if dir.is_none() && usable {
-            warnings.push("プラグインのファイル(キャッシュ)が見つかりません".into());
+            warnings.push(text!(
+                "プラグインのファイル(キャッシュ)が見つかりません",
+                "The plugin's files (in the cache) were not found"
+            ));
         }
         let (description, updated_at) = match &manifest {
             Some((d, _, file)) => (d.clone(), util::mtime(file)),

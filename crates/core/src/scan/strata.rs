@@ -17,8 +17,9 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Ctx, Extra, Layout, Role, mcp};
+use super::{Ctx, Extra, Layout, Role, mcp, unexpected_key};
 use crate::model::{HarnessId, Kind, McpForm, Scope};
+use crate::text;
 
 const H: HarnessId = HarnessId::Strata;
 
@@ -117,10 +118,7 @@ impl Ctx<'_> {
         };
         let path = self.paths.strata_state();
         let Some(list) = custom.as_array() else {
-            let msg = format!(
-                "{} の agentTools.custom を読めませんでした(形式が想定と違います)",
-                self.display.path(&path)
-            );
+            let msg = unexpected_key(&self.display.path(&path), "agentTools.custom");
             self.error(H, msg);
             return;
         };
@@ -134,9 +132,11 @@ impl Ctx<'_> {
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
             else {
-                let msg = format!(
-                    "{} に名前のないツールサーバーがあります",
-                    self.display.path(&path)
+                let p = self.display.path(&path);
+                let msg = text!(
+                    "{p} に名前のないツールサーバーがあります",
+                    "{p} has a tool server without a name",
+                    p = p,
                 );
                 self.error(H, msg);
                 continue;
