@@ -18,8 +18,12 @@
 //! separate strings (no shell, so nothing in them is interpreted), with no
 //! window, a time limit (the process and everything it started are ended
 //! through a job object: it is started suspended, put in the job, then
-//! resumed) and a cap on the output it keeps. Its environment is acm's, or
-//! an emptied one ([`ChildEnv`], used for a fake home).
+//! resumed) and a cap on the output it keeps. Its environment is acm's
+//! (less the variables [`ChildEnv`] names), or an emptied one (used for a
+//! fake home); it starts in acm's folder or in [`ChildEnv::cwd`].
+//!
+//! git (P5) always gets [`GIT_SAFE_CONFIG`] through [`git_args`], and the
+//! environment of [`Paths::git_env`].
 
 use std::ffi::OsString;
 use std::fmt;
@@ -519,6 +523,9 @@ pub struct RunLimits {
     pub timeout: Duration,
     /// Bytes kept per stream (the rest is read and dropped).
     pub max_output: usize,
+    /// Keep the end of each stream instead of its start (a CLI that prints
+    /// its result as the last line).
+    pub keep_tail: bool,
 }
 
 impl Default for RunLimits {
@@ -526,6 +533,7 @@ impl Default for RunLimits {
         Self {
             timeout: Duration::from_secs(90),
             max_output: 64 * 1024,
+            keep_tail: false,
         }
     }
 }
@@ -644,6 +652,59 @@ pub struct ChildEnv {
     pub clear: bool,
     /// Set on top (they win over inherited values).
     pub vars: Vec<(String, OsString)>,
+    /// Inherited variables that are not passed on (compared without case,
+    /// as Windows does). `vars` are still set.
+    pub remove: Vec<String>,
+    /// Inherited variables whose names start with one of these are not
+    /// passed on either (`GIT_TRACE`, `GIT_CONFIG_KEY_`).
+    pub remove_prefixes: Vec<String>,
+    /// The folder the command starts in (acm's own when `None`).
+    pub cwd: Option<PathBuf>,
+}
+
+impl ChildEnv {
+    /// `true` when the inherited variable `name` is not passed on
+    /// ([`ChildEnv::remove`], [`ChildEnv::remove_prefixes`]).
+    pub fn removes(&self, name: &std::ffi::OsStr) -> bool {
+        let name = name.to_string_lossy().to_ascii_uppercase();
+        self.remove.iter().any(|r| r.to_ascii_uppercase() == name)
+            || self
+                .remove_prefixes
+                .iter()
+                .any(|p| name.starts_with(&p.to_ascii_uppercase()))
+    }
+}
+
+/// `-c` settings every git command acm starts gets (P5): no hooks, no
+/// fsmonitor program, no prompt for credentials, no `ext::` transport, no
+/// submodules, no background maintenance and no commit-graph written by a
+/// fetch, and a stalled transfer ends.
+pub const GIT_SAFE_CONFIG: &[&str] = &[
+    "core.fsmonitor=false",
+    "core.hooksPath=/dev/null",
+    "credential.interactive=false",
+    "http.lowSpeedLimit=1000",
+    "http.lowSpeedTime=20",
+    "maintenance.auto=false",
+    "gc.auto=0",
+    "protocol.ext.allow=never",
+    "core.askPass=",
+    "submodule.recurse=false",
+    "fetch.writeCommitGraph=false",
+];
+
+/// The arguments of a git command run in the working tree `top`:
+/// `-C <top>`, the [`GIT_SAFE_CONFIG`] settings, then `rest`. `None` when
+/// `top` is not valid Unicode (it could not be passed as it is).
+pub fn git_args(top: &Path, rest: &[&str]) -> Option<Vec<String>> {
+    let top = top.to_str()?;
+    let mut out = vec!["-C".to_string(), top.to_string()];
+    for c in GIT_SAFE_CONFIG {
+        out.push("-c".into());
+        out.push((*c).to_string());
+    }
+    out.extend(rest.iter().map(|s| s.to_string()));
+    Some(out)
 }
 
 #[cfg(windows)]
@@ -781,10 +842,12 @@ mod job {
     }
 }
 
-/// Reads a stream to its end, keeping at most `max` bytes.
+/// Reads a stream to its end, keeping at most `max` bytes: the first ones,
+/// or the last ones with `tail`.
 fn drain<R: Read + Send + 'static>(
     stream: Option<R>,
     max: usize,
+    tail: bool,
 ) -> mpsc::Receiver<(Vec<u8>, bool)> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -795,6 +858,14 @@ fn drain<R: Read + Send + 'static>(
             loop {
                 match s.read(&mut buf) {
                     Ok(0) | Err(_) => break,
+                    Ok(n) if tail => {
+                        kept.extend_from_slice(&buf[..n]);
+                        if kept.len() > max {
+                            let extra = kept.len() - max;
+                            kept.drain(..extra);
+                            cut = true;
+                        }
+                    }
                     Ok(n) => {
                         let room = max.saturating_sub(kept.len());
                         kept.extend_from_slice(&buf[..n.min(room)]);
@@ -856,9 +927,21 @@ pub fn run_spec(
             }
         }
         cmd.env("PATH", &search.path);
+    } else if !env.remove.is_empty() || !env.remove_prefixes.is_empty() {
+        for (k, _) in std::env::vars_os() {
+            if env.removes(&k) {
+                cmd.env_remove(&k);
+            }
+        }
+        for k in &env.remove {
+            cmd.env_remove(k);
+        }
     }
     for (k, v) in &env.vars {
         cmd.env(k, v);
+    }
+    if let Some(dir) = &env.cwd {
+        cmd.current_dir(dir);
     }
     #[cfg(windows)]
     {
@@ -875,8 +958,8 @@ pub fn run_spec(
         return Err(RunError::Job(name.to_string()));
     }
     let job = Some(job);
-    let out = drain(child.stdout.take(), limits.max_output);
-    let err = drain(child.stderr.take(), limits.max_output);
+    let out = drain(child.stdout.take(), limits.max_output, limits.keep_tail);
+    let err = drain(child.stderr.take(), limits.max_output, limits.keep_tail);
     let deadline = Instant::now() + limits.timeout;
     let code = loop {
         match child.try_wait() {

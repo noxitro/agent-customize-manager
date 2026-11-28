@@ -1,4 +1,5 @@
-//! Writing to the harnesses' settings (P4a: switching assets on and off).
+//! Writing to the harnesses' settings (P4a: switching assets on and off;
+//! P5: the updates of [`crate::update`] go through the same plans).
 //!
 //! Every write is a [`engine::Plan`]: made from the files as they are, shown
 //! with its diff ([`display`]), approved by its digest, then applied with a

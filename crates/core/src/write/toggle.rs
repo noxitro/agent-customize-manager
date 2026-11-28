@@ -24,8 +24,8 @@ use serde_json::{Map, Value, json};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike};
 
 use super::engine::{
-    self, Change, CliCommand, Effect, Format, LinkKind, Plan, PlanKind, Role, Skipped, Snap,
-    WriteError,
+    self, Change, CliCommand, Effect, Expect, Format, LinkKind, Plan, PlanKind, Role, Skipped,
+    Snap, WriteError,
 };
 use super::jsonc_edit::{EditError, Seg, path_label};
 use super::ledger::{self, Entry, Item as LedgerItem, Ledger};
@@ -1588,16 +1588,21 @@ fn plan_one(
                 .map_err(|e| PlanError::refused(e.text(paths)))?;
             let (resolved, runner) = CliCommand::launch_shown(paths, &spec);
             b.commands.push(CliCommand {
-                harness: h,
+                harness: Some(h),
                 program: program.into(),
                 args,
                 resolved,
                 runner,
                 launch: CliCommand::launch_of(&spec),
                 asset_id: a.id.clone(),
-                enabled: on,
-                file,
-                key: vec!["enabledPlugins".into(), key.clone()],
+                expect: Expect::Switch {
+                    file,
+                    key: vec!["enabledPlugins".into(), key.clone()],
+                    enabled: on,
+                },
+                cwd: None,
+                cwd_shown: None,
+                timeout: None,
             });
             // The screen says on its own that the command runs without a
             // shell and that a failed run is not undone; this says who

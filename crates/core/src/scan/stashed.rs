@@ -95,6 +95,8 @@ impl Ctx<'_> {
                         source,
                         enabled: Some(false),
                         updated_at: stored.as_deref().and_then(util::mtime),
+                        checked_at: None,
+                        update_info: None,
                         path: Some(self.display.path(path)),
                         shared_real_path: false,
                         project: None,
@@ -104,6 +106,7 @@ impl Ctx<'_> {
                         stashed: true,
                         content_path: stored,
                         origin: Origin::None,
+                        upd: Default::default(),
                     });
                 }
             }

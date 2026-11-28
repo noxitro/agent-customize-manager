@@ -13,6 +13,111 @@ export type Via = 'direct' | 'link' | 'shared' | 'plugin';
  */
 export type UpdateState = 'available' | 'latest' | 'unchecked' | 'unknown';
 
+// ---- 更新(P5)。Rust の acm_core::model・acm_core::update と 1 対 1 ----
+
+/**
+ * 更新の確かめ方。skillLock: skills ツールのロックファイル(GitHub)/ git: リンク先の git の作業ツリー /
+ * claudePlugin・copilotPlugin: 公式の CLI / viaPlugin: プラグインに含まれるもの(プラグインごと更新する)
+ */
+export type UpdateMethod = 'skillLock' | 'git' | 'claudePlugin' | 'copilotPlugin' | 'viaPlugin';
+
+/** 資産の更新の確かめ方と、できない理由。状態そのものは Asset.update */
+export interface UpdateInfo {
+  method?: UpdateMethod;
+  canCheck: boolean;
+  canApply: boolean;
+  /** 確かめられない・更新できない理由 */
+  reason?: Text;
+  /** 手元の版(7 桁のハッシュか版の文字列)。等幅で出す */
+  current?: string;
+  latest?: string;
+  /** 前回の確認ができなかった理由(記録のコードからサーバーが毎回作る) */
+  problem?: Text;
+  /** 24 時間より古い記録 */
+  stale?: boolean;
+  /** 確かめるときの通信の予告 */
+  network?: Text;
+  /** 利用者が自分で打つコマンド(訳さない) */
+  manual?: string;
+  /** 親のプラグインの資産 id(viaPlugin) */
+  parent?: string;
+  /** 出所: owner/repo・git のホスト・name@marketplace */
+  origin?: string;
+  pathInRepo?: string;
+  gitRef?: string;
+}
+
+/** 更新の確認の全体(GET /api/assets の updates) */
+export interface UpdatesSummary {
+  /** ISO 8601。画面の側で日時に書く */
+  checkedAt?: string;
+  stale?: boolean;
+  /** 全体の確認で GitHub に問い合わせる回数 */
+  githubQueries: number;
+  /** 全体の確認で問い合わせる git のリポジトリの数 */
+  gitRepos: number;
+  /** ISO 8601。この時刻までは GitHub に問い合わせない */
+  rateLimitedUntil?: string;
+  failed: { assetId: string; name: string; problem: Text }[];
+}
+
+/** POST /api/updates/check の要求。assetIds を省くと全体 */
+export interface UpdateCheckRequest {
+  assetIds?: string[];
+}
+
+/** POST /api/updates/check の応答。状態そのものは GET /api/assets を読み直して描く */
+export interface UpdateCheckResponse {
+  checkedAt: string;
+  available: number;
+  latest: number;
+  failed: number;
+  /** resetAt は ISO 8601 */
+  github?: { remaining?: number; resetAt?: string };
+  /** 途中で止めたとき true */
+  cancelled?: boolean;
+}
+
+/** POST /api/update-plans の要求 */
+export interface UpdatePlanRequest {
+  assetId: string;
+}
+
+/** 更新の計画の中身(Plan.update) */
+export interface UpdatePlanView {
+  method: UpdateMethod;
+  from: string;
+  to: string;
+  origin: string;
+  readers: HarnessId[];
+  /** 起動し直すと新しい版が使われる */
+  restart?: boolean;
+  /** full: バックアップからバイト単位で戻せる / git: reset --keep で戻せる / none: acm では戻せない */
+  undo: 'full' | 'git' | 'none';
+  /** skill のフォルダーの変わるもの(ロックファイル由来の skill) */
+  folder?: {
+    added: number;
+    modified: number;
+    removed: number;
+    paths: { path: string; action: 'create' | 'edit' | 'delete' }[];
+    /** paths に出しきれなかった数 */
+    more: number;
+    /** 手元で足した・変えたため残すファイル */
+    kept: string[];
+    /** 手元で変えていて上書きするファイル(錆色の注意) */
+    overwrittenLocal: string[];
+    /** 増える・変わる実行できるファイル */
+    executables: string[];
+  };
+  /** git のコミット(題は訳さない) */
+  commits?: { count: number; list: { sha: string; subject: string }[] };
+  network: { host: string; what: Text; count?: number }[];
+  cautions: Text[];
+  affectedAssets?: string[];
+  /** acm が一覧に出していないファイルで、ほかに変わる数(git) */
+  otherFiles?: number;
+}
+
 export interface Reader {
   harness: HarnessId;
   via: Via;
@@ -42,7 +147,10 @@ export interface Asset {
   update: UpdateState;
   /** ISO 8601。不明なら null */
   updatedAt: string | null;
+  /** 更新を最後に確かめた日時(ISO 8601) */
   checkedAt?: string | null;
+  /** 更新の確かめ方(P5)。更新元が分からないものには無い */
+  updateInfo?: UpdateInfo;
   /** 表示用。ホームは ~ に置き換え済み */
   path?: string;
   /** 複数のハーネスが同じ実体を読むとき true */
@@ -94,6 +202,8 @@ export interface AssetsResponse {
   harnesses: Harness[];
   /** どのハーネスにも属さない問題(acm の台帳が読めないなど) */
   errors?: Text[];
+  /** 保存した更新の確認の全体(P5) */
+  updates?: UpdatesSummary;
 }
 
 // ---- 書き込み(P4a)。Rust の acm_core::write::display / engine と 1 対 1 ----
@@ -115,16 +225,22 @@ export interface PlanEffect {
   asset?: { id: string; kind: Kind; name: string };
 }
 
-/** 計画が実行する外部コマンド(P4b: 公式の CLI によるプラグインの切り替え)。シェルを介さず、引数はこのまま渡す */
+/**
+ * 計画が実行する外部コマンド(P4b: 公式の CLI によるプラグインの切り替え、P5: git と公式の CLI による更新)。
+ * シェルを介さず、引数はこのまま渡す
+ */
 export interface CliCommand {
-  harness: HarnessId;
-  /** 許可リストのコマンド名(claude / copilot) */
+  /** どのハーネスの CLI か。git には無い */
+  harness?: HarnessId;
+  /** 許可リストのコマンド名(claude / copilot / git) */
   program: string;
   args: string[];
   /** 計画を作ったときに解決した、実際に起動するファイル(~ 表記) */
   resolved: string;
   /** resolved を動かすプログラム(npm のシムのときの node.exe)。無ければ resolved を直接起動する */
   runner?: string;
+  /** 起動するフォルダー(~ 表記)。無ければ acm のフォルダー */
+  cwd?: string;
 }
 
 export interface PlanSkipped {
@@ -163,7 +279,7 @@ export interface Plan {
   id: string;
   /** 適用のときに送り返す。計画の中身と結びついている */
   digest: string;
-  kind: 'toggle' | 'restore';
+  kind: 'toggle' | 'restore' | 'update';
   title: Text;
   assetId?: string;
   enabled?: boolean;
@@ -178,6 +294,8 @@ export interface Plan {
   masked: boolean;
   /** 実行する外部コマンド(あれば acm は設定ファイルを書かない) */
   commands?: CliCommand[];
+  /** 更新の計画の中身(kind が update のとき) */
+  update?: UpdatePlanView;
 }
 
 /** POST /api/plans/{id}/apply の成功時 */
@@ -185,13 +303,23 @@ export interface ApplyResult {
   ok: true;
   backupId: string;
   backupDir: string;
+  /** 結果についての注意(失敗ではない) */
+  notes?: Text[];
+  /** 更新の結果。upToDate: すでに最新だった / skipped: CLI が飛ばした(理由は notes) */
+  outcome?: { kind: 'updated' | 'upToDate' | 'skipped'; from?: string; to?: string };
 }
 
 /**
  * 失敗の種類(サーバーの error)。stale: 計画の後にファイルが変わった /
  * digest_mismatch / plan_not_found / parse: 設定を読めない / denied: 認証情報のため書かない /
  * link: リンク越しになる / not_switchable / nothing_to_do /
- * verify_failed: 書いた後の確認で違った(元に戻した)/ network: サーバーに届かない
+ * verify_failed: 書いた後の確認で違った(元に戻した)/ network: サーバーに届かない。
+ * 更新(P5)の分は Rust の acm_core::model::UpdateCode と 1 対 1(段 1〜3 のすべて):
+ * not_updatable: acm では更新しない(理由あり)/ not_restorable: 戻せない記録 /
+ * rate_limited: GitHub の回数の上限 / fetch_failed: 取得元へ通信できない(更新の確認の network もこれ)/
+ * too_large / folder_missing: 取得元の一覧に skill のフォルダーが無い / upstream_changed: 取得の間に上流が変わった /
+ * remote_moved: 計画の後にリモートが動いた(作り直せば通る)/ git_*: git の作業ツリーの状態 /
+ * cli_refused_command: marketplace が宣言したコマンドの承認が要る
  */
 export type WriteErrorCode =
   | 'stale'
@@ -215,12 +343,44 @@ export type WriteErrorCode =
   | 'cli_failed'
   | 'cli_unexpected'
   | 'cli_timeout'
-  | 'internal';
+  | 'internal'
+  | 'not_updatable'
+  | 'not_restorable'
+  | 'rate_limited'
+  | 'fetch_failed'
+  | 'too_large'
+  | 'folder_missing'
+  | 'upstream_changed'
+  | 'remote_moved'
+  | 'git_dirty'
+  | 'git_detached'
+  | 'git_no_upstream'
+  | 'git_local_upstream'
+  | 'git_upstream_gone'
+  | 'git_diverged'
+  | 'git_ahead'
+  | 'git_auth'
+  | 'git_timeout'
+  | 'git_unsafe_dir'
+  | 'git_locked'
+  | 'git_missing'
+  | 'git_too_old'
+  | 'git_failed'
+  | 'git_lfs'
+  | 'git_gitlink'
+  | 'git_symlink'
+  | 'git_filter'
+  | 'git_shallow'
+  | 'cli_refused_command';
 
 export interface Backup {
   id: string;
   createdAt: string;
-  kind: 'toggle' | 'restore';
+  kind: 'toggle' | 'restore' | 'update';
+  /** acm で戻せるか。無ければ戻せる(P5 より前のサーバー) */
+  restorable?: boolean;
+  /** 戻せない理由 */
+  reason?: Text;
   title: Text;
   /** applied / rolledBack / failed / pending */
   status: string;

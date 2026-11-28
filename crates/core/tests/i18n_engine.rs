@@ -74,10 +74,11 @@ fn variant_index(e: &WriteError) -> usize {
         WriteError::Cli { .. } => 9,
         WriteError::CliStart { .. } => 10,
         WriteError::RollbackFailed { .. } => 11,
+        WriteError::Refused { .. } => 12,
     }
 }
 
-const VARIANTS: usize = 12;
+const VARIANTS: usize = 13;
 
 /// One or more of each variant, with ASCII arguments.
 fn samples() -> Vec<WriteError> {
@@ -137,6 +138,13 @@ fn samples() -> Vec<WriteError> {
             .lines,
             left: vec!["~/a".into()],
             dir: DIR.into(),
+        },
+        WriteError::Refused {
+            code: "not_restorable",
+            reason: acm_core::text!(
+                "公式の CLI で更新したものは、acm では戻せません(CLI の記録と食い違うため)",
+                "acm cannot restore an update made by the official CLI (it would disagree with the CLI’s own records)"
+            ),
         },
     ]
 }
@@ -497,7 +505,9 @@ fn file_summaries_read_in_english() {
 // ---- backups, titles and manifest.json ------------------------------------------
 
 /// `manifest.json` as the versions before `subject` read it (a copy of their
-/// definitions). A manifest they cannot read drops out of their list.
+/// definitions, frozen: the current `PlanKind` and `Role` would accept what
+/// those versions refuse). A manifest they cannot read drops out of their
+/// list.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
@@ -505,7 +515,7 @@ struct OldManifest {
     version: u32,
     id: String,
     created_at: String,
-    kind: PlanKind,
+    kind: OldPlanKind,
     title: String,
     asset_id: Option<String>,
     status: String,
@@ -519,13 +529,31 @@ struct OldManifest {
 #[allow(dead_code)]
 struct OldEntry {
     path: PathBuf,
-    role: Role,
+    role: OldRole,
     before: String,
     blob: Option<String>,
     link_target: Option<PathBuf>,
     link_kind: Option<LinkKind>,
     before_digest: String,
     after_digest: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[allow(dead_code)]
+enum OldPlanKind {
+    Toggle,
+    Restore,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[allow(dead_code)]
+enum OldRole {
+    Config,
+    File,
+    Stash,
+    Ledger,
 }
 
 fn manifest_value(paths: &Paths, id: &str) -> serde_json::Value {
@@ -595,6 +623,7 @@ fn backups_keep_their_subject_and_title() {
             base: Some(x_off()),
             depth: 1,
             legacy_title: None,
+            update_base: None,
         })
     );
     let w = r.changes[0].warning.as_ref().unwrap();
@@ -753,6 +782,7 @@ fn old_manifests_read_with_english_titles() {
             base: None,
             depth: 1,
             legacy_title: Some("手で書いた題名".into()),
+            update_base: None,
         })
     );
 }

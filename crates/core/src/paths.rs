@@ -21,6 +21,12 @@
 //! | `$STRATA_HOME` (the Strata app's data) | `STRATA_HOME` | `~/.strata` |
 //! | `%LOCALAPPDATA%` (Copilot's marketplace cache) | `LOCALAPPDATA` | `~/AppData/Local` |
 //! | `$COPILOT_CACHE_HOME` (Copilot's cache) | `COPILOT_CACHE_HOME` | `%LOCALAPPDATA%/copilot` |
+//! | `$XDG_STATE_HOME` (the skills tool's lock file) | `XDG_STATE_HOME` | none: `~/.agents/.skill-lock.json` |
+//!
+//! git (P5) gets its own environment ([`Paths::git_env`]): acm's, less the
+//! variables that would point it at another repository or settings, or
+//! loosen its checks, for the real home; an emptied one with the fake home
+//! as `HOME` and no system settings for a fake home.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -45,6 +51,65 @@ pub const XDG_DATA_HOME_ENV: &str = "XDG_DATA_HOME";
 
 /// Environment variable of Copilot's platform cache folder.
 pub const COPILOT_CACHE_HOME_ENV: &str = "COPILOT_CACHE_HOME";
+
+/// Environment variable of the XDG state root (the skills tool keeps its
+/// lock file there when it is set).
+pub const XDG_STATE_HOME_ENV: &str = "XDG_STATE_HOME";
+
+/// Variables of acm's environment that a git command never gets (P5): the
+/// ones that point git at another repository, index or settings, that a
+/// calling session may have added (`GIT_CONFIG_PARAMETERS`,
+/// `GIT_CONFIG_COUNT`), that start programs or prompts, that loosen TLS or
+/// the allowed protocols, that print credentials (`GIT_CURL_VERBOSE`), and
+/// the Git Bash path conversion switches (which break `file://`). The
+/// person's own `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
+/// `GIT_CONFIG_NOSYSTEM`, `GIT_SSH` and `GIT_SSH_COMMAND` are kept.
+pub const GIT_ENV_REMOVED: &[&str] = &[
+    // `git rev-parse --local-env-vars`
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    // The search, the programs and the prompts.
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_EXEC_PATH",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GIT_ASK_YESNO",
+    // Protocols, TLS and what is printed.
+    "GIT_ALLOW_PROTOCOL",
+    "GIT_SSL_NO_VERIFY",
+    "GIT_CURL_VERBOSE",
+    // Git Bash's path conversion.
+    "MSYS_NO_PATHCONV",
+    "MSYS2_ARG_CONV_EXCL",
+];
+
+/// Prefixes of the variables in [`GIT_ENV_REMOVED`]'s sense: the numbered
+/// settings a session adds, and every trace switch.
+pub const GIT_ENV_REMOVED_PREFIXES: &[&str] =
+    &["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_TRACE"];
+
+/// What a git command does (P5), for [`Paths::git_env`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitPhase {
+    /// Reads only (checks and plans): no optional locks either.
+    Read,
+    /// Writes the working tree (the merge of an update, its undo).
+    Write,
+}
 
 /// Environment variable that moves Claude Code's `~/.claude` (acm does not
 /// follow it: plugin switches are refused while it is set).
@@ -95,6 +160,8 @@ pub struct Paths {
     strata_home: PathBuf,
     local_appdata: PathBuf,
     copilot_cache: Option<PathBuf>,
+    /// `$XDG_STATE_HOME`, when set for the real home ([`Paths::skill_lock`]).
+    state_home: Option<PathBuf>,
     /// The home is a fake one (`ACM_HOME`, tests): external CLIs are pointed
     /// at it too ([`Paths::cli_env`]).
     isolated: bool,
@@ -148,6 +215,7 @@ impl Paths {
             paths.local_appdata = d;
         }
         paths.copilot_cache = env_dir(std::env::var_os(COPILOT_CACHE_HOME_ENV));
+        paths.state_home = env_dir(std::env::var_os(XDG_STATE_HOME_ENV));
         for var in [CLAUDE_CONFIG_DIR_ENV, COPILOT_HOME_ENV] {
             if std::env::var_os(var).is_some_and(|v| !v.is_empty()) {
                 paths.cli_moved.push(var);
@@ -188,6 +256,7 @@ impl Paths {
             strata_home: home.join(".strata"),
             local_appdata: home.join("AppData").join("Local"),
             copilot_cache: None,
+            state_home: None,
             isolated: true,
             cli_path: None,
             cli_moved: Vec::new(),
@@ -283,6 +352,7 @@ impl Paths {
         crate::cli::ChildEnv {
             clear: self.isolated,
             vars: v,
+            ..crate::cli::ChildEnv::default()
         }
     }
 
@@ -313,6 +383,81 @@ impl Paths {
     pub fn with_local_appdata(mut self, dir: impl Into<PathBuf>) -> Self {
         self.local_appdata = dir.into();
         self
+    }
+
+    /// Sets the `$XDG_STATE_HOME` root (tests).
+    pub fn with_state_home(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.state_home = Some(dir.into());
+        self
+    }
+
+    /// Environment for git (P5).
+    ///
+    /// For the real home, git runs with acm's environment (it must use the
+    /// person's own settings: line endings, credentials, ssh), less
+    /// [`GIT_ENV_REMOVED`] and [`GIT_ENV_REMOVED_PREFIXES`]. For a fake
+    /// home it starts empty ([`crate::cli::KEPT_VARS`]) with the fake home
+    /// as `HOME`, no system settings and `<fake home>/.gitconfig` as the
+    /// global ones. Either way git never prompts (`GIT_TERMINAL_PROMPT=0`,
+    /// no credential window, no ssh askpass), speaks English on stderr
+    /// (`LC_ALL=C`, so its messages can be told apart) and, while it only
+    /// reads, takes no optional locks.
+    pub fn git_env(&self, phase: GitPhase) -> crate::cli::ChildEnv {
+        let mut vars: Vec<(String, OsString)> = vec![
+            ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+            ("GCM_INTERACTIVE".into(), "never".into()),
+            ("SSH_ASKPASS_REQUIRE".into(), "never".into()),
+            ("LC_ALL".into(), "C".into()),
+        ];
+        if phase == GitPhase::Read {
+            vars.push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
+        }
+        if self.isolated {
+            let h = |p: PathBuf| p.into_os_string();
+            vars.extend([
+                ("USERPROFILE".into(), h(self.home.clone())),
+                ("HOME".into(), h(self.home.clone())),
+                ("APPDATA".into(), h(self.appdata.clone())),
+                ("LOCALAPPDATA".into(), h(self.local_appdata.clone())),
+                ("XDG_CONFIG_HOME".into(), h(self.config_home.clone())),
+                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+                ("GIT_CONFIG_GLOBAL".into(), h(self.home.join(".gitconfig"))),
+            ]);
+            return crate::cli::ChildEnv {
+                clear: true,
+                vars,
+                ..crate::cli::ChildEnv::default()
+            };
+        }
+        crate::cli::ChildEnv {
+            clear: false,
+            vars,
+            remove: GIT_ENV_REMOVED.iter().map(|s| s.to_string()).collect(),
+            remove_prefixes: GIT_ENV_REMOVED_PREFIXES
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            cwd: None,
+        }
+    }
+
+    /// Folders the upward search for `.git` (P5) never reaches: it looks
+    /// at `<folder>/.git` only below all of these, and stops there. The
+    /// home, the OS's own home (always, even for a fake home: a test must
+    /// never look at the real profile's `.git`) and, for a fake home, the
+    /// folder that holds it (a test's temporary folder).
+    pub fn git_search_ceilings(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.home.clone()];
+        if let Some(os) = std::env::home_dir().filter(|p| !p.as_os_str().is_empty()) {
+            out.push(os);
+        }
+        if self.isolated
+            && let Some(parent) = self.home.parent()
+        {
+            out.push(parent.to_path_buf());
+        }
+        out.dedup();
+        out
     }
 
     /// Home root (`~`, or `ACM_HOME`).
@@ -354,6 +499,18 @@ impl Paths {
     /// `~/.acm/cache`: marketplace responses (one folder per source).
     pub fn cache_dir(&self) -> PathBuf {
         self.state_dir().join("cache")
+    }
+
+    /// `~/.acm/cache/updates.json`: the results of the update checks (P5;
+    /// codes and versions only, no sentences).
+    pub fn updates_state(&self) -> PathBuf {
+        self.cache_dir().join("updates.json")
+    }
+
+    /// `~/.acm/run`: the empty folder the official CLIs start in for an
+    /// update (not the home: they would take it as a project).
+    pub fn run_dir(&self) -> PathBuf {
+        self.state_dir().join("run")
     }
 
     /// `~/.acm/backups`: one folder per applied write (`<id>/manifest.json`
@@ -498,9 +655,32 @@ impl Paths {
         self.home.join(".agents").join("skills")
     }
 
-    /// `~/.agents/.skill-lock.json`: install sources of shared skills.
+    /// The skills tool's lock file (install sources of shared skills):
+    /// `$XDG_STATE_HOME/skills/.skill-lock.json` when that variable is set
+    /// for the real home (as the skills tool does), else
+    /// `~/.agents/.skill-lock.json`. A fake home always uses the latter.
     pub fn skill_lock(&self) -> PathBuf {
+        match &self.state_home {
+            Some(s) => s.join("skills").join(".skill-lock.json"),
+            None => self.default_skill_lock(),
+        }
+    }
+
+    /// `~/.agents/.skill-lock.json`, wherever [`Paths::skill_lock`] is.
+    pub fn default_skill_lock(&self) -> PathBuf {
         self.home.join(".agents").join(".skill-lock.json")
+    }
+
+    /// Every place a lock file may be ([`Paths::skill_lock`] first): two
+    /// when `$XDG_STATE_HOME` is set (acm refuses to update when both
+    /// exist, since it cannot tell which one the skills tool uses).
+    pub fn skill_lock_locations(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.skill_lock()];
+        let default = self.default_skill_lock();
+        if crate::safefs::normalize(&out[0]) != crate::safefs::normalize(&default) {
+            out.push(default);
+        }
+        out
     }
 
     // ---- OpenCode ----------------------------------------------------------------

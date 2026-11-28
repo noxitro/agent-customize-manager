@@ -920,6 +920,8 @@ impl<'a> Ctx<'a> {
                 source,
                 enabled,
                 updated_at,
+                checked_at: None,
+                update_info: None,
                 path: Some(shown),
                 shared_real_path: shared,
                 project: None,
@@ -933,6 +935,7 @@ impl<'a> Ctx<'a> {
                     seen,
                     fm_disabled,
                 },
+                upd: Default::default(),
                 readers,
             });
         }
@@ -976,9 +979,11 @@ impl<'a> Ctx<'a> {
             assets,
             harnesses,
             errors: std::mem::take(&mut self.global_errors),
+            updates: None,
             cli: crate::model::CliFound {
                 claude: state("claude"),
                 copilot: state("copilot"),
+                git: state("git"),
             },
         };
         crate::write::toggle::annotate(&mut resp);
@@ -1056,6 +1061,8 @@ impl<'a> Ctx<'a> {
             source,
             enabled,
             updated_at: None,
+            checked_at: None,
+            update_info: None,
             path: Some(config),
             shared_real_path: false,
             project,
@@ -1072,6 +1079,7 @@ impl<'a> Ctx<'a> {
                 approved: enabled == Some(true),
                 blocked: None,
             },
+            upd: Default::default(),
         });
     }
 
@@ -1145,6 +1153,8 @@ impl<'a> Ctx<'a> {
             source,
             enabled,
             updated_at,
+            checked_at: None,
+            update_info: None,
             path: Some(self.display.path(dir)),
             shared_real_path: false,
             project,
@@ -1157,6 +1167,7 @@ impl<'a> Ctx<'a> {
                 key: key.to_string(),
                 config: dir.to_path_buf(),
             },
+            upd: Default::default(),
         });
         self.assets.len() - 1
     }

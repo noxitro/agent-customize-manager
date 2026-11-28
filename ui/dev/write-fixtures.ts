@@ -202,7 +202,8 @@ export function makePlan(data: AssetsResponse, req: PlanRequest, mode: string | 
   }
   const commands = go.map((r) => commandFor(a, r.harness, req.enabled)).filter((c): c is CliCommand => c !== null);
   if (commands.length) {
-    const name = HARNESS_NAME[commands[0].harness];
+    const h = commands[0].harness;
+    const name = h ? HARNESS_NAME[h] : '';
     notes.push(
       text(
         `${name} の公式の CLI で切り替えます。acm は設定ファイルを書かず、実行の後に結果を確かめます`,

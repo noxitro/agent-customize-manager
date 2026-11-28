@@ -21,6 +21,16 @@
 //! hard links included, because the old state is read through it), never
 //! through a link (no folder on the way may be a link, and the path itself
 //! may be one only when the change is about that link).
+//!
+//! Missing folders are made only under `~/.acm`, or strictly under a
+//! folder the plan declares ([`Plan::dir_roots`], P5: the skill folder an
+//! update rewrites), compared part by part. Those made under a root are
+//! taken away again when the write is undone; folders that become empty
+//! are left.
+//!
+//! A plan of commands ([`Plan::commands`]) writes nothing itself: a plugin
+//! switch (P4b) or an update by git or an official CLI (P5) runs, and what
+//! it left is checked against its [`Expect`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -77,6 +87,12 @@ pub enum WriteError {
         code: &'static str,
         reason: Text,
     },
+    /// acm does not do it, for a reason with a code of its own (P5:
+    /// `not_restorable`, `git_dirty`, ...); nothing was written or run.
+    Refused {
+        code: &'static str,
+        reason: Text,
+    },
     /// A write failed and some paths could not be put back.
     RollbackFailed {
         /// The lines of the failure that started it.
@@ -100,7 +116,9 @@ impl WriteError {
             WriteError::Verify(_) => "verify_failed",
             WriteError::Backup(_) => "backup_failed",
             WriteError::RollbackFailed { .. } => "rollback_failed",
-            WriteError::Cli { code, .. } | WriteError::CliStart { code, .. } => code,
+            WriteError::Cli { code, .. }
+            | WriteError::CliStart { code, .. }
+            | WriteError::Refused { code, .. } => code,
         }
     }
 }
@@ -125,7 +143,8 @@ impl Describe for WriteError {
             WriteError::Link(t)
             | WriteError::Unsupported(t)
             | WriteError::Io(t)
-            | WriteError::Backup(t) => Problem::line(t.clone()),
+            | WriteError::Backup(t)
+            | WriteError::Refused { reason: t, .. } => Problem::line(t.clone()),
             WriteError::Stale(p) => Problem {
                 lines: vec![crate::text!(
                     "{p} が計画の後に変わりました。",
@@ -339,13 +358,113 @@ pub struct EffectAsset {
     pub name: String,
 }
 
+/// What a command of a plan must leave behind, checked after it ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expect {
+    /// A plugin switch (P4b): `key` in the settings `file` at `enabled`,
+    /// nothing else of that file changed, and the scan agrees.
+    Switch {
+        file: PathBuf,
+        key: Vec<String>,
+        enabled: bool,
+    },
+    /// A plugin update by its official CLI (P5): its record in `installed`
+    /// says the new version, `settings` is as it was.
+    PluginUpdate {
+        harness: HarnessId,
+        /// `name@marketplace`
+        key: String,
+        installed: PathBuf,
+        settings: PathBuf,
+    },
+    /// `git merge --ff-only` (P5): `HEAD` of `toplevel` moves from `from`
+    /// to `to` on `branch`.
+    GitFastForward {
+        toplevel: PathBuf,
+        branch: String,
+        from: String,
+        to: String,
+    },
+    /// `git reset --keep` (P5, the undo of a fast-forward): `HEAD` goes
+    /// from `from` back to `to` on `branch`.
+    GitResetKeep {
+        toplevel: PathBuf,
+        branch: String,
+        from: String,
+        to: String,
+    },
+}
+
+impl Expect {
+    pub fn is_switch(&self) -> bool {
+        matches!(self, Expect::Switch { .. })
+    }
+
+    /// What the approval of a plan is bound to besides the command line.
+    pub fn digest_material(&self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        let mut put = |s: &[u8]| {
+            out.extend_from_slice(s);
+            out.push(0);
+        };
+        match self {
+            Expect::Switch { file, key, enabled } => {
+                put(b"switch");
+                put(normalize(file).as_bytes());
+                for k in key {
+                    put(k.as_bytes());
+                }
+                put(if *enabled { b"on" } else { b"off" });
+            }
+            Expect::PluginUpdate {
+                harness,
+                key,
+                installed,
+                settings,
+            } => {
+                put(b"plugin-update");
+                put(harness.as_str().as_bytes());
+                put(key.as_bytes());
+                put(normalize(installed).as_bytes());
+                put(normalize(settings).as_bytes());
+            }
+            Expect::GitFastForward {
+                toplevel,
+                branch,
+                from,
+                to,
+            }
+            | Expect::GitResetKeep {
+                toplevel,
+                branch,
+                from,
+                to,
+            } => {
+                put(if matches!(self, Expect::GitFastForward { .. }) {
+                    b"git-ff"
+                } else {
+                    b"git-reset-keep"
+                });
+                put(normalize(toplevel).as_bytes());
+                put(branch.as_bytes());
+                put(from.as_bytes());
+                put(to.as_bytes());
+            }
+        }
+        out
+    }
+}
+
 /// An external command a plan runs (P4b: plugin switches by the official
-/// CLIs). It is started without a shell, each argument as it is here.
+/// CLIs; P5: updates by git and the official CLIs). It is started without
+/// a shell, each argument as it is here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliCommand {
-    pub harness: HarnessId,
-    /// An allow-listed command name (`claude`, `copilot`).
+    /// The harness whose CLI it is (none for git).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness: Option<HarnessId>,
+    /// An allow-listed command name (`claude`, `copilot`, `git`).
     pub program: String,
     pub args: Vec<String>,
     /// The file `program` resolved to when the plan was made, for the
@@ -360,17 +479,21 @@ pub struct CliCommand {
     /// an npm shim). The plan is stale when it resolves differently.
     #[serde(skip)]
     pub launch: Vec<std::ffi::OsString>,
-    /// The asset whose state the run must leave at `enabled`.
+    /// The asset the command is about.
     #[serde(skip)]
     pub asset_id: String,
+    /// What the run must leave behind.
     #[serde(skip)]
-    pub enabled: bool,
-    /// The settings file the CLI is expected to change, and the only key
-    /// it may change there.
+    pub expect: Expect,
+    /// The folder it starts in (acm's own when `None`).
     #[serde(skip)]
-    pub file: PathBuf,
+    pub cwd: Option<PathBuf>,
+    /// [`CliCommand::cwd`] for the person (`~` form).
+    #[serde(rename = "cwd", skip_serializing_if = "Option::is_none")]
+    pub cwd_shown: Option<String>,
+    /// Its own time limit (the default one when `None`).
     #[serde(skip)]
-    pub key: Vec<String>,
+    pub timeout: Option<std::time::Duration>,
 }
 
 impl CliCommand {
@@ -407,6 +530,22 @@ pub struct Skipped {
 pub enum PlanKind {
     Toggle,
     Restore,
+    /// An update (P5). Only in memory and on the screen: a backup records
+    /// it as `toggle` ([`PlanKind::manifest_kind`]), its subject says it is
+    /// an update.
+    Update,
+}
+
+impl PlanKind {
+    /// The kind written to `manifest.json`: `toggle` for an update, since
+    /// older versions of acm read the kind strictly and would drop the
+    /// backup from their list.
+    pub fn manifest_kind(self) -> PlanKind {
+        match self {
+            PlanKind::Update => PlanKind::Toggle,
+            k => k,
+        }
+    }
 }
 
 /// A checked list of changes, waiting for the person's approval.
@@ -432,11 +571,34 @@ pub struct Plan {
     /// External commands to run instead of writing `changes` (whose new
     /// states are then only what the CLI is expected to write).
     pub commands: Vec<CliCommand>,
+    /// Folders under which applying it may make the missing folders of a
+    /// path (P5: the canonical skill folder of an update). Each must be a
+    /// real folder, with no link on the way, and every `Role::File` change
+    /// must lie inside one of them. Without any, folders are made only
+    /// under `~/.acm`.
+    pub dir_roots: Vec<PathBuf>,
+    /// Files copied to the backup but never restored from it (P5: what an
+    /// official CLI may change besides the plugin).
+    pub kept: Vec<PathBuf>,
+    /// What an update plan is about (P5).
+    pub update: Option<crate::update::UpdatePlanInfo>,
 }
 
 /// Digest over the plan id, every command (its name, what it resolved to
 /// and its arguments) and, for every path, its old and new state.
 pub fn plan_digest(id: &str, changes: &[Change], commands: &[CliCommand]) -> String {
+    plan_digest_with(id, changes, commands, &[], &[])
+}
+
+/// [`plan_digest`], with the folders a plan may make folders under and the
+/// files it keeps copies of (neither adds anything when empty).
+pub fn plan_digest_with(
+    id: &str,
+    changes: &[Change],
+    commands: &[CliCommand],
+    dir_roots: &[PathBuf],
+    kept: &[PathBuf],
+) -> String {
     let mut h = Sha256::new();
     h.update(id.as_bytes());
     for c in commands {
@@ -450,6 +612,12 @@ pub fn plan_digest(id: &str, changes: &[Change], commands: &[CliCommand]) -> Str
             h.update([0u8]);
             h.update(a.as_bytes());
         }
+        h.update([3u8]);
+        h.update(c.expect.digest_material());
+        if let Some(cwd) = &c.cwd {
+            h.update([4u8]);
+            h.update(normalize(cwd).as_bytes());
+        }
     }
     for c in changes {
         h.update([0u8]);
@@ -458,6 +626,14 @@ pub fn plan_digest(id: &str, changes: &[Change], commands: &[CliCommand]) -> Str
         h.update(c.before.digest().as_bytes());
         h.update([0u8]);
         h.update(c.after.digest().as_bytes());
+    }
+    for r in dir_roots {
+        h.update([5u8]);
+        h.update(normalize(r).as_bytes());
+    }
+    for k in kept {
+        h.update([6u8]);
+        h.update(normalize(k).as_bytes());
     }
     hex(&h.finalize())
 }
@@ -530,14 +706,58 @@ impl Plan {
             notes,
             backup_id: backup_id(now),
             commands: Vec::new(),
+            dir_roots: Vec::new(),
+            kept: Vec::new(),
+            update: None,
         }
+    }
+
+    /// The digest of the plan as it is now.
+    fn rehash(mut self) -> Self {
+        self.digest = plan_digest_with(
+            &self.id,
+            &self.changes,
+            &self.commands,
+            &self.dir_roots,
+            &self.kept,
+        );
+        self
     }
 
     /// Adds the external commands the plan runs (the digest covers them).
     pub fn with_commands(mut self, commands: Vec<CliCommand>) -> Self {
-        self.digest = plan_digest(&self.id, &self.changes, &commands);
         self.commands = commands;
+        self.rehash()
+    }
+
+    /// Declares the folders under which applying it may make folders (the
+    /// digest covers them).
+    pub fn with_dir_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.dir_roots = roots;
+        self.rehash()
+    }
+
+    /// Adds files copied to the backup only (the digest covers them).
+    pub fn with_kept(mut self, kept: Vec<PathBuf>) -> Self {
+        self.kept = kept;
+        self.rehash()
+    }
+
+    /// Says what the update plan is about.
+    pub fn with_update(mut self, update: crate::update::UpdatePlanInfo) -> Self {
+        self.update = Some(update);
         self
+    }
+
+    /// The bytes the plan holds (old and new states of its files), to cap
+    /// what plans waiting for approval keep in memory.
+    pub fn held_bytes(&self) -> usize {
+        self.changes
+            .iter()
+            .map(|c| {
+                c.before.bytes().map_or(0, <[u8]>::len) + c.after.bytes().map_or(0, <[u8]>::len)
+            })
+            .sum()
     }
 
     /// Says what the plan is about; the title becomes the subject's.
@@ -727,24 +947,112 @@ fn io(paths: &Paths, p: &Path, op: IoOp) -> WriteError {
     })
 }
 
-/// Creates the folder of `path` when it lies under `~/.acm`; elsewhere the
-/// folder must already exist.
-fn ensure_parent(paths: &Paths, path: &Path) -> Result<(), WriteError> {
+/// Where an application may make folders, and the folders it made under
+/// the plan's roots (to take them away again when it is undone).
+struct Dirs<'a> {
+    roots: &'a [PathBuf],
+    made: Vec<PathBuf>,
+}
+
+impl<'a> Dirs<'a> {
+    fn new(roots: &'a [PathBuf]) -> Self {
+        Dirs {
+            roots,
+            made: Vec::new(),
+        }
+    }
+
+    /// Removes the folders it made, newest first, when they are empty
+    /// again (a failed write leaves nothing new behind). A folder that is
+    /// not empty is left.
+    fn take_back(&mut self) {
+        for d in self.made.drain(..).rev() {
+            if is_link(&d) {
+                continue;
+            }
+            let _ = std::fs::remove_dir(&d);
+        }
+    }
+}
+
+/// `The folder of {p} does not exist`.
+fn no_folder(paths: &Paths, path: &Path) -> WriteError {
+    WriteError::Unsupported(crate::text!(
+        "{p} のフォルダーがありません",
+        "The folder of {p} does not exist",
+        p = shown(paths, path),
+    ))
+}
+
+/// Makes the folder of `path` when it is missing and lies under `~/.acm`
+/// or strictly under one of the plan's roots (part by part, never by
+/// comparing strings); elsewhere the folder must already exist. Under a
+/// root, each folder is made on its own and recorded.
+fn ensure_parent(paths: &Paths, path: &Path, dirs: &mut Dirs) -> Result<(), WriteError> {
+    use crate::update::names;
     let Some(parent) = path.parent() else {
         return Err(io(paths, path, IoOp::Write));
     };
     if parent.is_dir() {
         return Ok(());
     }
-    let under_state = normalize(parent).starts_with(&normalize(&paths.state_dir()));
-    if !under_state {
-        return Err(WriteError::Unsupported(crate::text!(
-            "{p} のフォルダーがありません",
-            "The folder of {p} does not exist",
-            p = shown(paths, path),
-        )));
+    if names::contains(&paths.state_dir(), parent) {
+        return std::fs::create_dir_all(parent).map_err(|_| io(paths, parent, IoOp::Create));
     }
-    std::fs::create_dir_all(parent).map_err(|_| io(paths, parent, IoOp::Create))
+    let Some(root) = dirs.roots.iter().find(|r| names::inside(r, parent)) else {
+        return Err(no_folder(paths, path));
+    };
+    // From the deepest missing folder up to the first one that exists,
+    // which must be the root or lie under it.
+    let mut missing: Vec<&Path> = Vec::new();
+    let mut at = parent;
+    loop {
+        if std::fs::symlink_metadata(at).is_ok() {
+            if is_link(at) || !at.is_dir() || !names::contains(root, at) {
+                return Err(no_folder(paths, path));
+            }
+            break;
+        }
+        if !names::inside(root, at) {
+            return Err(no_folder(paths, path));
+        }
+        missing.push(at);
+        at = at.parent().ok_or_else(|| no_folder(paths, path))?;
+    }
+    for d in missing.into_iter().rev() {
+        std::fs::create_dir(d).map_err(|_| io(paths, d, IoOp::Create))?;
+        dirs.made.push(d.to_path_buf());
+    }
+    Ok(())
+}
+
+/// The roots of a plan: real folders, no link on the way, never a denied
+/// path; every `Role::File` change lies strictly inside one of them.
+fn check_roots(paths: &Paths, fs: &SafeFs, plan: &Plan) -> Result<(), WriteError> {
+    use crate::update::names;
+    if plan.dir_roots.is_empty() {
+        return Ok(());
+    }
+    for r in &plan.dir_roots {
+        check_path(paths, fs, r, false)?;
+        if !r.is_dir() {
+            return Err(WriteError::Unsupported(crate::text!(
+                "{p} はフォルダーではありません",
+                "{p} is not a folder",
+                p = shown(paths, r),
+            )));
+        }
+    }
+    for c in plan.changes.iter().filter(|c| c.role == Role::File) {
+        if !plan.dir_roots.iter().any(|r| names::inside(r, &c.path)) {
+            return Err(WriteError::Unsupported(crate::text!(
+                "{p} は書き換えるフォルダーの外にあるため、書き込みません",
+                "acm does not write {p} because it is outside the folder it rewrites",
+                p = shown(paths, &c.path),
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Removes whatever is at `path`: a file, or a link (the link only).
@@ -866,11 +1174,12 @@ fn put(
     from: Option<&Snap>,
     to: &Snap,
     hooks: &Hooks,
+    dirs: &mut Dirs,
 ) -> Result<(), PutError> {
     let failed = || hooks.fail_put.as_ref().is_some_and(|f| f(path));
     match to {
         Snap::File(bytes) => {
-            ensure_parent(paths, path).map_err(untouched)?;
+            ensure_parent(paths, path, dirs).map_err(untouched)?;
             // Like `fsutil::write_atomic`, with one more look before the swap.
             let tmp = crate::fsutil::temp_path(path);
             let written = (|| {
@@ -932,7 +1241,7 @@ fn put(
             remove_existing(paths, path).map_err(untouched)
         }
         Snap::Link { target, kind } => {
-            ensure_parent(paths, path).map_err(untouched)?;
+            ensure_parent(paths, path, dirs).map_err(untouched)?;
             // The last look before replacing it with a link.
             last_look(paths, fs, path, from, to)?;
             remove_existing(paths, path).map_err(untouched)?;
@@ -999,6 +1308,53 @@ pub struct Manifest {
     /// when it was a plugin switch by the official CLIs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<String>,
+    /// Files copied for the record only ([`Plan::kept`]): never restored.
+    /// Older versions of acm do not read it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<KeptEntry>,
+}
+
+/// A file copied for the record only (`k<i>.bin`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptEntry {
+    pub path: PathBuf,
+    /// The copy's file name; none when the file was absent or a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
+    /// [`Snap::digest`] of what was there.
+    pub digest: String,
+}
+
+/// The kind of a backup as the screen shows it: `update` when its subject
+/// is an update (its manifest says `toggle`, see [`PlanKind::manifest_kind`]).
+pub fn backup_kind(m: &Manifest) -> PlanKind {
+    match &m.subject {
+        Some(Subject::Update(_)) => PlanKind::Update,
+        _ => m.kind,
+    }
+}
+
+/// Copies `bytes` to `<dir>/<name>` and reads the copy back.
+fn copy_blob(
+    paths: &Paths,
+    dir: &Path,
+    name: &str,
+    of: &Path,
+    bytes: &[u8],
+) -> Result<(), WriteError> {
+    let blob = dir.join(name);
+    std::fs::write(&blob, bytes).map_err(|_| io(paths, &blob, IoOp::Backup))?;
+    // Read the copy back: a backup that is not there is no backup.
+    let back = std::fs::read(&blob).map_err(|_| io(paths, &blob, IoOp::Backup))?;
+    if back != bytes {
+        return Err(WriteError::Backup(crate::text!(
+            "{p} のバックアップが元と一致しません",
+            "The backup of {p} does not match the original",
+            p = shown(paths, of),
+        )));
+    }
+    Ok(())
 }
 
 /// Writes `manifest.json` whole or not at all ([`crate::fsutil::write_atomic`]):
@@ -1037,17 +1393,7 @@ fn backup(paths: &Paths, plan: &Plan) -> Result<(PathBuf, Manifest), WriteError>
             Snap::Absent => {}
             Snap::File(bytes) => {
                 let name = format!("{i}.bin");
-                let blob = dir.join(&name);
-                std::fs::write(&blob, bytes).map_err(|_| io(paths, &blob, IoOp::Backup))?;
-                // Read the copy back: a backup that is not there is no backup.
-                let back = std::fs::read(&blob).map_err(|_| io(paths, &blob, IoOp::Backup))?;
-                if &back != bytes {
-                    return Err(WriteError::Backup(crate::text!(
-                        "{p} のバックアップが元と一致しません",
-                        "The backup of {p} does not match the original",
-                        p = shown(paths, &c.path),
-                    )));
-                }
+                copy_blob(paths, &dir, &name, &c.path, bytes)?;
                 e.before = "file".into();
                 e.blob = Some(name);
             }
@@ -1059,17 +1405,34 @@ fn backup(paths: &Paths, plan: &Plan) -> Result<(PathBuf, Manifest), WriteError>
         }
         entries.push(e);
     }
+    let fs = SafeFs::new(paths);
+    let mut kept = Vec::new();
+    for (i, p) in plan.kept.iter().enumerate() {
+        let snap = snap_of(paths, &fs, p)?;
+        let mut e = KeptEntry {
+            path: p.clone(),
+            blob: None,
+            digest: snap.digest(),
+        };
+        if let Snap::File(bytes) = &snap {
+            let name = format!("k{i}.bin");
+            copy_blob(paths, &dir, &name, p, bytes)?;
+            e.blob = Some(name);
+        }
+        kept.push(e);
+    }
     let m = Manifest {
         version: 1,
         id: plan.backup_id.clone(),
         created_at: plan.created_at.clone(),
-        kind: plan.kind,
+        kind: plan.kind.manifest_kind(),
         title: plan.title.ja().to_owned(),
         subject: plan.subject.clone(),
         asset_id: plan.asset_id.clone(),
         status: "pending".into(),
         entries,
         commands: plan.commands.iter().map(|c| c.program.clone()).collect(),
+        kept,
     };
     write_manifest(paths, &dir, &m)?;
     Ok((dir, m))
@@ -1167,10 +1530,21 @@ pub fn format_of(path: &Path) -> Format {
 }
 
 /// Plan that puts every path of backup `id` back to its state before that
-/// write. Paths that changed since acm wrote them carry a warning.
+/// write. Paths that changed since acm wrote them carry a warning. The
+/// backup of an update, or of a restore of one, is restored the way its
+/// method needs ([`crate::update::restore::plan`]).
 pub fn plan_restore(paths: &Paths, id: &str) -> Result<Plan, WriteError> {
     let m = read_backup(paths, id)
         .ok_or_else(|| WriteError::Backup(text::common::backup_not_found()))?;
+    if crate::update::restore::update_subject(&m).is_some() {
+        return crate::update::restore::plan(paths, id, &m);
+    }
+    restore_entries(paths, id, &m)
+}
+
+/// Plan that puts every entry of the backup `m` (whose id is `id`) back
+/// whole, as [`plan_restore`] does for a switch.
+pub fn restore_entries(paths: &Paths, id: &str, m: &Manifest) -> Result<Plan, WriteError> {
     let fs = SafeFs::new(paths);
     let mut changes = Vec::new();
     for e in &m.entries {
@@ -1344,7 +1718,8 @@ pub struct Hooks {
     /// Runs while putting a path back, after it was read again and before
     /// it is written.
     pub before_restore: Option<AfterWrite>,
-    /// Time limit of external commands (the default is long).
+    /// Time limit of external commands that have none of their own
+    /// ([`CliCommand::timeout`] comes first; the default is long).
     pub cli_timeout: Option<std::time::Duration>,
 }
 
@@ -1353,6 +1728,10 @@ pub struct Hooks {
 pub struct Applied {
     pub backup_id: String,
     pub backup_dir: PathBuf,
+    /// Cautions about the result (P5: what an update's check noticed).
+    pub notes: Vec<Text>,
+    /// How an update ended (P5).
+    pub outcome: Option<crate::update::UpdateOutcome>,
 }
 
 fn verify(paths: &Paths, fs: &SafeFs, c: &Change) -> Result<(), WriteError> {
@@ -1384,21 +1763,34 @@ pub fn apply(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
         return apply_cli(paths, plan, hooks);
     }
     let fs = SafeFs::new(paths);
+    check_roots(paths, &fs, plan)?;
     for c in &plan.changes {
         let link_ok = matches!(c.before, Snap::Link { .. }) || matches!(c.after, Snap::Link { .. });
         check_path(paths, &fs, &c.path, link_ok)?;
         ensure_unchanged(paths, &fs, c)?;
+    }
+    for k in &plan.kept {
+        check_path(paths, &fs, k, false)?;
     }
     let (dir, mut manifest) = backup(paths, plan)?;
 
     // Paths acm changed, and whether "absent" is a state acm left there.
     let mut done: Vec<(&Change, bool)> = Vec::new();
     let mut failure: Option<WriteError> = None;
+    let mut dirs = Dirs::new(&plan.dir_roots);
     for c in &plan.changes {
         if let Some(h) = &hooks.before_put {
             h(&c.path);
         }
-        match put(paths, &fs, &c.path, Some(&c.before), &c.after, hooks) {
+        match put(
+            paths,
+            &fs,
+            &c.path,
+            Some(&c.before),
+            &c.after,
+            hooks,
+            &mut dirs,
+        ) {
             Ok(()) => {
                 done.push((c, false));
                 if let Some(h) = &hooks.after_write {
@@ -1455,10 +1847,12 @@ pub fn apply(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
                 h(&c.path);
             }
             // `now` is checked once more right before the write.
-            if !ours || put(paths, &fs, &c.path, Some(&now), &c.before, hooks).is_err() {
+            if !ours || put(paths, &fs, &c.path, Some(&now), &c.before, hooks, &mut dirs).is_err() {
                 left.push(shown(paths, &c.path));
             }
         }
+        // The folders it made, when they are empty again.
+        dirs.take_back();
         let restored = left.is_empty();
         manifest.status = if restored { "rolledBack" } else { "failed" }.into();
         let _ = write_manifest(paths, &dir, &manifest);
@@ -1489,6 +1883,8 @@ pub fn apply(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
     Ok(Applied {
         backup_id: plan.backup_id.clone(),
         backup_dir: dir,
+        notes: Vec::new(),
+        outcome: plan.update.as_ref().map(|u| u.updated()),
     })
 }
 
@@ -1530,25 +1926,63 @@ fn output_summary(paths: &Paths, out: &str) -> String {
 }
 
 /// A plan that runs commands writes nothing itself ([`apply_cli`]): each
-/// of its changes must be the predicted change of a command's settings
-/// file. A plan that also edits other files is refused.
+/// of its changes must be the predicted change of a switch's settings
+/// file, and the commands of an update come with no changes at all. A plan
+/// that also edits other files, or mixes switches with updates, is refused.
 pub fn check_mixed(changes: &[Change], commands: &[CliCommand]) -> Result<(), WriteError> {
     if commands.is_empty() {
         return Ok(());
     }
+    let mixes_files = || {
+        WriteError::Unsupported(crate::text!(
+            "CLI の実行とファイルの書き換えが 1 つの計画に混ざっているため、適用しません",
+            "acm does not apply this plan because it mixes running a CLI with rewriting files"
+        ))
+    };
+    let switches = commands.iter().filter(|c| c.expect.is_switch()).count();
+    if switches == 0 {
+        return if changes.is_empty() {
+            Ok(())
+        } else {
+            Err(mixes_files())
+        };
+    }
+    if switches != commands.len() {
+        return Err(WriteError::Unsupported(crate::text!(
+            "種類の違うコマンドが 1 つの計画に混ざっているため、適用しません",
+            "acm does not apply this plan because it mixes commands of different kinds"
+        )));
+    }
     let predicted = |c: &Change| {
         c.role == Role::Config
-            && commands
-                .iter()
-                .any(|m| normalize(&m.file) == normalize(&c.path))
+            && commands.iter().any(|m| match &m.expect {
+                Expect::Switch { file, .. } => normalize(file) == normalize(&c.path),
+                _ => false,
+            })
     };
     if changes.iter().all(predicted) {
         Ok(())
     } else {
-        Err(WriteError::Unsupported(crate::text!(
-            "CLI の実行とファイルの書き換えが 1 つの計画に混ざっているため、適用しません",
-            "acm does not apply this plan because it mixes running a CLI with rewriting files"
-        )))
+        Err(mixes_files())
+    }
+}
+
+/// `e` with the backup folder and the command's output, when the check
+/// after an update's command left them out.
+fn with_backup(e: WriteError, dir: &str, summary: &str) -> WriteError {
+    match e {
+        WriteError::Cli {
+            code,
+            reason,
+            output,
+            dir: d,
+        } => WriteError::Cli {
+            code,
+            reason,
+            output: output.or_else(|| (!summary.is_empty()).then(|| summary.to_string())),
+            dir: if d.is_empty() { dir.to_string() } else { d },
+        },
+        e => e,
     }
 }
 
@@ -1588,16 +2022,21 @@ fn without(mut v: serde_json::Value, key: &[String]) -> serde_json::Value {
 }
 
 /// Applies a plan of external commands: backs the settings up, runs each
-/// command, then checks the result the way the scan reads it. A run that
-/// does not reach the requested state, or that changed other keys, fails
-/// without putting anything back (the CLI may also have changed state acm
-/// does not read); the error says where the backup is.
+/// command, then checks the result. A switch is checked the way the scan
+/// reads it; an update by [`crate::update::verify`], after
+/// [`crate::update::precheck`] found its starting state unchanged. A run
+/// that does not reach the expected state fails without putting anything
+/// back (the command may also have changed state acm does not read); the
+/// error says where the backup is.
 fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, WriteError> {
     check_mixed(&plan.changes, &plan.commands)?;
     let fs = SafeFs::new(paths);
     for c in &plan.changes {
         check_path(paths, &fs, &c.path, false)?;
         ensure_unchanged(paths, &fs, c)?;
+    }
+    for k in &plan.kept {
+        check_path(paths, &fs, k, false)?;
     }
     // The command must still be the one the person saw.
     let search = paths.cli_search();
@@ -1613,6 +2052,15 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
         }
         specs.push(spec);
     }
+    // An update's starting state (nothing is started when it changed).
+    let mut befores = Vec::new();
+    for cmd in &plan.commands {
+        befores.push(if cmd.expect.is_switch() {
+            None
+        } else {
+            Some(crate::update::precheck(paths, cmd)?)
+        });
+    }
     let (dir, mut manifest) = backup(paths, plan)?;
     let shown_dir = shown(paths, &dir);
     let fail = |manifest: &mut Manifest, code: &'static str, reason: Text, output: String| {
@@ -1626,17 +2074,49 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             dir: shown_dir.clone(),
         }
     };
-    let limits = crate::cli::RunLimits {
-        timeout: hooks
-            .cli_timeout
-            .unwrap_or(crate::cli::RunLimits::default().timeout),
-        ..crate::cli::RunLimits::default()
-    };
-    for (cmd, spec) in plan.commands.iter().zip(&specs) {
+    let mut notes: Vec<Text> = Vec::new();
+    let mut outcome = None;
+    for ((cmd, spec), before_update) in plan.commands.iter().zip(&specs).zip(&befores) {
+        let limits = crate::update::limits_for(cmd, hooks.cli_timeout);
+        let Expect::Switch {
+            file: cmd_file,
+            key: cmd_key,
+            enabled: cmd_enabled,
+        } = &cmd.expect
+        else {
+            // An update: its own environment and folder, its own check.
+            let Some(before_update) = before_update else {
+                unreachable!("an update's starting state is checked before the backup");
+            };
+            let env = crate::update::env_for(paths, cmd);
+            let out =
+                match crate::cli::run_spec(&cmd.program, spec, &cmd.args, &search, &env, limits) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        let code = e.code();
+                        return Err(fail(&mut manifest, code, e.text(paths), String::new()));
+                    }
+                };
+            log::info!("{} を実行しました(終了コード {:?})", cmd.program, out.code);
+            match crate::update::verify(paths, cmd, &out, before_update) {
+                Ok(v) => {
+                    notes.extend(v.notes);
+                    outcome = v.outcome.or(outcome);
+                }
+                Err(e) => {
+                    manifest.status = "failed".into();
+                    let _ = write_manifest(paths, &dir, &manifest);
+                    log::warn!("外部コマンドでの更新に失敗しました({})", e.code());
+                    let summary = output_summary(paths, &format!("{}\n{}", out.stdout, out.stderr));
+                    return Err(with_backup(e, &shown_dir, &summary));
+                }
+            }
+            continue;
+        };
         let before = plan
             .changes
             .iter()
-            .find(|c| normalize(&c.path) == normalize(&cmd.file))
+            .find(|c| normalize(&c.path) == normalize(cmd_file))
             .map(|c| c.before.clone())
             .unwrap_or(Snap::Absent);
         let run = crate::cli::run_spec(
@@ -1656,10 +2136,10 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
         };
         let summary = output_summary(paths, &format!("{}\n{}", out.stdout, out.stderr));
         log::info!("{} を実行しました(終了コード {:?})", cmd.program, out.code);
-        let (prog, file, key) = (&cmd.program, shown(paths, &cmd.file), cmd.key.join("."));
+        let (prog, file, key) = (&cmd.program, shown(paths, cmd_file), cmd_key.join("."));
         // The settings file: the key at the requested state, nothing else
         // changed.
-        let now = snap_of(paths, &fs, &cmd.file);
+        let now = snap_of(paths, &fs, cmd_file);
         let (Some(old), Some(new)) = (
             settings_value(&before),
             now.as_ref().ok().and_then(settings_value),
@@ -1677,10 +2157,10 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             ));
         };
         let mut at = &new;
-        for k in &cmd.key {
+        for k in cmd_key {
             at = at.get(k).unwrap_or(&serde_json::Value::Null);
         }
-        if at.as_bool() != Some(cmd.enabled) {
+        if at.as_bool() != Some(*cmd_enabled) {
             let reason = match out.code {
                 Some(0) => crate::text!(
                     "{prog} を実行しましたが、{file} の {key} が求めた状態になっていません",
@@ -1707,7 +2187,7 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             };
             return Err(fail(&mut manifest, "cli_failed", reason, summary));
         }
-        if without(old, &cmd.key) != without(new, &cmd.key) {
+        if without(old, cmd_key) != without(new, cmd_key) {
             return Err(fail(
                 &mut manifest,
                 "cli_unexpected",
@@ -1727,9 +2207,9 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             .assets
             .iter()
             .find(|a| a.id == cmd.asset_id)
-            .and_then(|a| a.readers.iter().find(|r| r.harness == cmd.harness))
+            .and_then(|a| a.readers.iter().find(|r| Some(r.harness) == cmd.harness))
             .and_then(|r| r.enabled);
-        if state != Some(cmd.enabled) {
+        if state != Some(*cmd_enabled) {
             return Err(fail(
                 &mut manifest,
                 "cli_failed",
@@ -1750,10 +2230,16 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
     }
     manifest.status = "applied".into();
     write_manifest(paths, &dir, &manifest)?;
-    log::info!("外部コマンドで切り替えました({} 件)", plan.commands.len());
+    if plan.kind == PlanKind::Update {
+        log::info!("外部コマンドで更新しました({} 件)", plan.commands.len());
+    } else {
+        log::info!("外部コマンドで切り替えました({} 件)", plan.commands.len());
+    }
     Ok(Applied {
         backup_id: plan.backup_id.clone(),
         backup_dir: dir,
+        notes,
+        outcome,
     })
 }
 
@@ -1946,7 +2432,42 @@ mod tests {
         );
     }
 
-    /// `manifest.json` as the version before `subject` read it.
+    // `manifest.json` as the versions before P5 read it: copies of their
+    // definitions, frozen here (the current types would accept what those
+    // versions refuse, such as the kind `update`).
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    #[allow(dead_code)]
+    enum OldPlanKind {
+        Toggle,
+        Restore,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    #[allow(dead_code)]
+    enum OldRole {
+        Config,
+        File,
+        Stash,
+        Ledger,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    #[allow(dead_code)]
+    struct OldEntry {
+        path: PathBuf,
+        role: OldRole,
+        before: String,
+        blob: Option<String>,
+        link_target: Option<PathBuf>,
+        link_kind: Option<LinkKind>,
+        before_digest: String,
+        after_digest: String,
+    }
+
     #[derive(Debug, Deserialize)]
     #[serde(rename_all = "camelCase")]
     #[allow(dead_code)]
@@ -1954,12 +2475,11 @@ mod tests {
         version: u32,
         id: String,
         created_at: String,
-        kind: PlanKind,
+        kind: OldPlanKind,
         title: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
         asset_id: Option<String>,
         status: String,
-        entries: Vec<BackupEntry>,
+        entries: Vec<OldEntry>,
         #[serde(default)]
         commands: Vec<String>,
     }
@@ -1976,7 +2496,26 @@ mod tests {
             status: "applied".into(),
             entries: Vec::new(),
             commands: Vec::new(),
+            kept: Vec::new(),
         }
+    }
+
+    /// The kind an update writes is one the versions before P5 read; the
+    /// kind it has in memory is not (the frozen copy catches it).
+    #[test]
+    fn an_update_is_recorded_as_a_switch() {
+        assert_eq!(PlanKind::Update.manifest_kind(), PlanKind::Toggle);
+        assert_eq!(PlanKind::Restore.manifest_kind(), PlanKind::Restore);
+        let mut m = manifest(None);
+        m.kind = PlanKind::Update.manifest_kind();
+        let text = serde_json::to_string(&m).unwrap();
+        assert!(serde_json::from_str::<OldManifest>(&text).is_ok(), "{text}");
+        m.kind = PlanKind::Update;
+        let text = serde_json::to_string(&m).unwrap();
+        assert!(
+            serde_json::from_str::<OldManifest>(&text).is_err(),
+            "{text}"
+        );
     }
 
     #[test]

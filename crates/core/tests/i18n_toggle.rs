@@ -425,7 +425,7 @@ fn plugin_plans_through_the_cli_have_english() {
     assert!(!cli.is_empty(), "a plan runs a CLI");
     for p in cli {
         check_title(p);
-        let h = p.commands[0].harness;
+        let h = p.commands[0].harness.expect("a switch names its harness");
         let want = format!(
             "The official {} CLI switches it. acm does not write the settings file itself; it checks the result after the run",
             h.name()
