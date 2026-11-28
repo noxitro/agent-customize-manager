@@ -341,7 +341,8 @@ const ja = {
   'help.key.kind': '種類を切り替える(探索は 1–3)',
   'help.key.reload': '再読み込み(自分のもの)',
   'help.key.close': '詳細や確認の画面を閉じる',
-  'help.keyScope': '1–5 と R は、一覧・詳細・タブに焦点があるときだけ効きます。',
+  'help.keyScope': '1–5 と R は、一覧・絞り込み・詳細・種類タブに焦点があるときだけ効きます。「1 文字キーの近道を使う」を切ると、/・1–5・R はどこでも効かなくなります。',
+  'help.shortcuts': '1 文字キーの近道を使う',
 } as const;
 
 export type Key = keyof typeof ja;
@@ -684,7 +685,8 @@ const en: Record<Key, string> = {
   'help.key.kind': 'Switch kind (1–3 in Explore)',
   'help.key.reload': 'Reload (Installed)',
   'help.key.close': 'Close details or a dialog',
-  'help.keyScope': '1–5 and R work only while the focus is on the list, the details or the tabs.',
+  'help.keyScope': '1–5 and R work only while the focus is on the list, the filters, the details or the kind tabs. Turn off “Use single-key shortcuts” to stop /, 1–5 and R everywhere.',
+  'help.shortcuts': 'Use single-key shortcuts',
 };
 
 const dict: Record<Lang, Record<Key, string>> = { ja, en };

@@ -1,8 +1,9 @@
 //! `~/.acm/prefs.json`: what the screen remembers between runs (the
-//! language, the kind tab and the sort orders).
+//! language, the kind tab, the sort orders and whether the single-key
+//! shortcuts work).
 //!
 //! ```json
-//! {"version":1,"lang":"en","kind":"mcp","sort":"name","marketKind":"plugin","marketSort":{"plugin":"installs","mcp":"name"}}
+//! {"version":1,"lang":"en","kind":"mcp","sort":"name","marketKind":"plugin","marketSort":{"plugin":"installs","mcp":"name"},"shortcuts":false}
 //! ```
 //!
 //! Every value is one of a fixed set ([`Prefs`]): no free text, so a value
@@ -114,6 +115,10 @@ pub struct Prefs {
     pub market_kind: Option<MarketKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub market_sort: Option<MarketSorts>,
+    /// Whether the single-key shortcuts (`/`, the digits, `R`) work; not
+    /// saved is on. The way to turn them off (WCAG 2.1.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcuts: Option<bool>,
 }
 
 /// The file: the preferences and the keys this version does not know.
@@ -144,6 +149,7 @@ pub fn parse(bytes: &[u8]) -> PrefsFile {
         sort: take(&mut m, "sort"),
         market_kind: take(&mut m, "marketKind"),
         market_sort: m.shift_remove("marketSort").and_then(market_sorts),
+        shortcuts: take(&mut m, "shortcuts"),
     };
     PrefsFile { prefs, extra: m }
 }
@@ -235,12 +241,14 @@ pub struct Patch {
     /// [`Change::Set`] merges kind by kind; [`Change::Remove`] drops every
     /// kind's order.
     pub market_sort: Change<SortsPatch>,
+    pub shortcuts: Change<bool>,
 }
 
 /// The change in `v` (a JSON object of known keys; `null` removes a key).
 /// `None` when anything in it is unknown or does not fit: another key, a
-/// value outside the key's set, an order the kind does not offer (a
-/// skill's `installs`), or not an object.
+/// value outside the key's set (`shortcuts` takes `true` or `false` only),
+/// an order the kind does not offer (a skill's `installs`), or not an
+/// object.
 pub fn parse_patch(v: &Value) -> Option<Patch> {
     let mut p = Patch::default();
     for (k, v) in v.as_object()? {
@@ -256,6 +264,7 @@ pub fn parse_patch(v: &Value) -> Option<Patch> {
                     _ => return None,
                 }
             }
+            "shortcuts" => p.shortcuts = change(v)?,
             _ => return None,
         }
     }
@@ -289,6 +298,7 @@ impl Prefs {
         p.kind.apply_to(&mut self.kind);
         p.sort.apply_to(&mut self.sort);
         p.market_kind.apply_to(&mut self.market_kind);
+        p.shortcuts.apply_to(&mut self.shortcuts);
         match p.market_sort {
             Change::Keep => {}
             Change::Remove => self.market_sort = None,
@@ -322,7 +332,7 @@ mod tests {
         std::fs::create_dir_all(paths.state_dir()).unwrap();
         std::fs::write(
             paths.prefs_json(),
-            r#"{"version":1,"lang":"en","kind":"mcp","sort":"name","marketKind":"plugin","marketSort":{"plugin":"installs","mcp":"name"}}"#,
+            r#"{"version":1,"lang":"en","kind":"mcp","sort":"name","marketKind":"plugin","marketSort":{"plugin":"installs","mcp":"name"},"shortcuts":false}"#,
         )
         .unwrap();
         let f = load(&paths);
@@ -338,20 +348,21 @@ mod tests {
                     plugin: Some(PluginSort::Installs),
                     skill: None,
                 }),
+                shortcuts: Some(false),
             }
         );
         assert!(f.extra.is_empty());
         // Saved keys only, in the file's names.
         assert_eq!(
             serde_json::to_value(f.prefs).unwrap(),
-            serde_json::json!({"lang":"en","kind":"mcp","sort":"name","marketKind":"plugin","marketSort":{"mcp":"name","plugin":"installs"}})
+            serde_json::json!({"lang":"en","kind":"mcp","sort":"name","marketKind":"plugin","marketSort":{"mcp":"name","plugin":"installs"},"shortcuts":false})
         );
     }
 
     #[test]
     fn values_that_do_not_fit_are_dropped_one_by_one() {
         let f = parse(
-            br#"{"lang":"<script>","kind":"skill","sort":7,"marketKind":"tools","marketSort":{"skill":"installs","mcp":"updated"}}"#,
+            br#"{"lang":"<script>","kind":"skill","sort":7,"marketKind":"tools","marketSort":{"skill":"installs","mcp":"updated"},"shortcuts":"off"}"#,
         );
         assert_eq!(
             f.prefs,
@@ -367,6 +378,11 @@ mod tests {
         assert!(f.extra.is_empty());
         let f = parse(br#"{"marketSort":{"skill":"installs"}}"#);
         assert_eq!(f.prefs.market_sort, None);
+        for bad in [r#""false""#, "0", "null", "[]"] {
+            let f = parse(format!(r#"{{"shortcuts":{bad}}}"#).as_bytes());
+            assert_eq!(f.prefs.shortcuts, None, "{bad}");
+        }
+        assert_eq!(parse(br#"{"shortcuts":true}"#).prefs.shortcuts, Some(true));
     }
 
     #[test]
@@ -412,6 +428,16 @@ mod tests {
         assert_eq!(p.market_sort, saved.market_sort);
         // Nothing sent, nothing changed.
         assert_eq!(patched(saved, serde_json::json!({})), saved);
+        // The shortcuts: off, on, then back to not saved.
+        let p = patched(saved, serde_json::json!({"shortcuts": false}));
+        assert_eq!(p.shortcuts, Some(false));
+        assert_eq!(p.lang, Some(Lang::En));
+        let p = patched(p, serde_json::json!({"shortcuts": true}));
+        assert_eq!(p.shortcuts, Some(true));
+        assert_eq!(
+            patched(p, serde_json::json!({"shortcuts": null})).shortcuts,
+            None
+        );
     }
 
     #[test]
@@ -453,6 +479,9 @@ mod tests {
             serde_json::json!({"marketSort": {"mcp": "installs"}}),
             serde_json::json!({"marketSort": {"agent": "name"}}),
             serde_json::json!({"marketSort": "name"}),
+            serde_json::json!({"shortcuts": "off"}),
+            serde_json::json!({"shortcuts": 0}),
+            serde_json::json!({"shortcuts": [true]}),
             serde_json::json!(["lang"]),
             serde_json::json!("en"),
             serde_json::json!(null),

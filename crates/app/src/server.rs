@@ -103,7 +103,8 @@ pub struct AppState {
     /// Plans waiting for approval, by id.
     plans: Mutex<HashMap<String, (Instant, Arc<Plan>)>>,
     /// Held while a plan is applied: one write at a time, and shutdown
-    /// (by the button or the idle timer) waits for it.
+    /// (by the button or the idle timer) waits for it. Held until the
+    /// write is over even when the client hangs up ([`apply_locked`]).
     write_lock: tokio::sync::Mutex<()>,
     /// Test seam passed to every application.
     hooks: Arc<Hooks>,
@@ -1014,25 +1015,37 @@ async fn apply_plan(
             ),
         );
     }
-    let _writing = state.write_lock.lock().await;
-    let paths = state.paths.clone();
-    let hooks = state.hooks.clone();
-    let applied = {
-        let plan = plan.clone();
-        tokio::task::spawn_blocking(move || engine::apply(&paths, &plan, &hooks)).await
-    };
-    state.forget_scan();
-    state.touch();
-    match applied {
-        Ok(Ok(done)) => Json(json!({
+    // A client that hangs up drops this handler and the handle it awaits,
+    // not the task: the lock stays held until the write is over.
+    match tokio::spawn(apply_locked(state.clone(), plan)).await.ok().flatten() {
+        Some(Ok(done)) => Json(json!({
             "ok": true,
             "backupId": done.backup_id,
             "backupDir": acm_core::scan::util::Display::new(state.paths.home()).path(&done.backup_dir),
         }))
         .into_response(),
-        Ok(Err(e)) => describe_error(&e),
-        Err(_) => internal(),
+        Some(Err(e)) => describe_error(&e),
+        None => internal(),
     }
+}
+
+/// Applies `plan` under the write lock (off the async thread), then marks
+/// the scan as old and the server as active. Runs as a task of its own
+/// ([`apply_plan`]), so the lock, the write and what follows it are one
+/// step that a client hanging up does not cut short: the next write and
+/// the shutdown wait for the end of this one. `None` when the write
+/// stopped (a panic).
+async fn apply_locked(
+    state: Arc<AppState>,
+    plan: Arc<Plan>,
+) -> Option<Result<engine::Applied, engine::WriteError>> {
+    let _writing = state.write_lock.lock().await;
+    let paths = state.paths.clone();
+    let hooks = state.hooks.clone();
+    let applied = tokio::task::spawn_blocking(move || engine::apply(&paths, &plan, &hooks)).await;
+    state.forget_scan();
+    state.touch();
+    applied.ok()
 }
 
 /// `GET /api/backups`: newest first.

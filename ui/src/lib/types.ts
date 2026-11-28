@@ -370,4 +370,6 @@ export interface Prefs {
   /** 探索: 種類タブ */
   marketKind?: MarketKind;
   marketSort?: MarketSorts;
+  /** 1 文字キーの近道(/・数字・R)を使うか。無ければ使う(「見方」のスイッチで止める。WCAG 2.1.4) */
+  shortcuts?: boolean;
 }

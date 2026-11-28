@@ -391,6 +391,105 @@ async fn idle_shutdown_waits_for_the_write() {
         .unwrap();
 }
 
+/// A client that hangs up while its plan is being applied (the browser
+/// closing mid-write) does not let go of the write lock early: the
+/// shutdown, which waits on the same lock as every write, waits for the
+/// end of the write, and the write runs to its end.
+#[tokio::test]
+async fn a_write_from_a_client_that_hangs_up_keeps_the_lock_to_its_end() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, mpsc};
+    use tokio::io::AsyncWriteExt;
+
+    let fx = fixture::build();
+    let settings = fx.paths.copilot_settings();
+    let original = read(&settings);
+    // The first path waits (off the async thread) until the client is gone
+    // and the shutdown has been asked for.
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let first = AtomicBool::new(true);
+    let hooks = Hooks {
+        before_put: Some(Box::new(move |_: &Path| {
+            if first.swap(false, Ordering::SeqCst) {
+                let _ = started_tx.send(());
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10));
+            }
+        })),
+        ..Hooks::default()
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let srv = server::start_with_hooks(
+        listener,
+        RELAUNCH_SECRET.into(),
+        LONG,
+        fx.paths.clone(),
+        Policy::deny_all(),
+        hooks,
+    )
+    .await
+    .unwrap();
+    let port = srv.port;
+    let cookie = login(port, &srv.initial_code).await;
+    let c = Client {
+        port,
+        cookie: cookie.clone(),
+    };
+    let plan = c.plan("skill", "cop-only", false).await;
+
+    let body = serde_json::to_vec(&j!({"digest": plan["digest"]})).unwrap();
+    let head = format!(
+        "POST /api/plans/{id}/apply HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\n\r\n",
+        id = plan["id"].as_str().unwrap(),
+        len = body.len(),
+    );
+    let mut out = head.into_bytes();
+    out.extend_from_slice(&body);
+    let mut s = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    s.write_all(&out).await.unwrap();
+    tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap()
+        .expect("the write starts");
+    // Half-closes and goes away without reading the answer; the server
+    // drops the request on the end of the input.
+    s.shutdown().await.unwrap();
+    drop(s);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let mut stop = tokio::spawn(async move {
+        let c = Client { port, cookie };
+        c.post_empty("/api/shutdown").await
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut stop)
+            .await
+            .is_err(),
+        "the shutdown waits for the write of the client that hung up"
+    );
+    assert!(!*srv.state.subscribe_shutdown().borrow());
+    release_tx.send(()).unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(10), stop)
+        .await
+        .expect("the shutdown goes on after the write")
+        .unwrap();
+    assert_eq!(res.status, 200, "{}", res.text());
+    tokio::time::timeout(Duration::from_secs(10), srv.wait())
+        .await
+        .expect("stops after the write")
+        .unwrap();
+    // The write ran to its end: the file changed and its backup is there.
+    assert_ne!(read(&settings), original, "the write ran to its end");
+    let backups: Vec<_> = std::fs::read_dir(fx.paths.backups_dir()).unwrap().collect();
+    assert_eq!(backups.len(), 1, "one backup");
+}
+
 /// A plan waits for its approval for a limited time.
 #[tokio::test]
 async fn plans_expire() {

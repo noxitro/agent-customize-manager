@@ -140,7 +140,7 @@
       onkeydown={(e) => move(e, i)}
       onfocus={() => a.id !== selectedId && onselect(a.id)}
     >
-      <span role="gridcell" class="c-name" translate="no">{a.name}</span>
+      <span role="gridcell" class="c-name" translate="no" title={a.name}>{a.name}</span>
       <span role="gridcell" class="c-desc">{describe(a)}</span>
       <span role="gridcell" class="c-src" title={sourceLabel(a)}>{sourceLabel(a)}</span>
       <span role="gridcell" class="c-read">
@@ -325,8 +325,14 @@
   .c-meta {
     display: none;
   }
-  /* 広い幅では「有効」はスイッチが示すので、状態の欄には片付ける対象だけを出す(読み上げには残す) */
   @media (min-width: 1024px) {
+    /* 名前は 1 行で「…」で省き、行の高さを 1 種類に保つ(全文は title と詳細の見出し) */
+    .c-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    /* 「有効」はスイッチが示すので、状態の欄には片付ける対象だけを出す(読み上げには残す) */
     .st.en {
       position: absolute;
       width: 1px;

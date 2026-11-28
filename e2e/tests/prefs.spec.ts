@@ -1,10 +1,11 @@
-// 画面の設定(言語・種類タブ・並べ替え)の保存: acm.exe が ~/.acm/prefs.json に書き、次の起動では
+// 画面の設定(言語・種類タブ・並べ替え・1 文字キーの近道)の保存: acm.exe が ~/.acm/prefs.json に書き、次の起動では
 // index.html に入れて返すので、最初の描画から保存した言語で出る。
 // - 起動しただけでは PATCH を送らず、prefs.json も作らない
 // - PATCH の本文は、変えたキーだけ(ほかのページで変えたキーを上書きしない)
 // - 変えた直後に「終了」しても、送り切ってから止まる
 // - 変えた直後に再読み込みしても、新しいページは変えた値で描き、見えている値と違う方を選べば保存される
 // - 狭い幅でも、保存した種類タブ(と行の上の数字キーで選んだタブ)は、横にあふれた帯の見える位置に出る
+// - 「見方」のスイッチで 1 文字キーの近道を止めると、/・数字・R は何もせず、再読み込みの後も止まったまま
 // どの段階でも CSP の違反(securitypolicyviolation)が無いこと。
 import { expect, test, type Browser, type Page, type Request } from '@playwright/test';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
@@ -272,6 +273,91 @@ test('狭い幅(375px): 保存した種類タブと、行の上の数字キー�
   await expect(tab(/Plugins/)).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('[role="row"]:focus')).toContainText('demo');
   await expect.poll(() => selectedTabShown(page)).toEqual({ overflow: true, inside: true });
+  expect(await cspViolations(page)).toEqual([]);
+  await stopAcm(page, acm.proc);
+});
+
+test('1 文字キーの近道: 「見方」のスイッチで止めると 2・r・/ は何もせず、再読み込みの後も止まったまま。入れ直すと効く', async ({ page }) => {
+  await watch(page);
+  const bodies = patchBodies(page);
+  // 一覧の読み直し(GET /api/assets)の回数。R が効いたか・効かなかったかを確かめる
+  const isList = (url: string) => new URL(url).pathname === '/api/assets';
+  let lists = 0;
+  page.on('request', (r) => {
+    if (isList(r.url())) lists++;
+  });
+  const acm = await launch();
+  await page.goto(acm.url);
+  const row = page.getByRole('row', { name: /e2e-skill/ });
+  await expect(row).toBeVisible();
+  const tab = (name: RegExp) => page.getByRole('tab', { name });
+  const search = page.getByRole('searchbox');
+  const reload = page.getByRole('button', { name: '再読み込み' });
+  const help = page.getByRole('button', { name: '見方' });
+  const sheet = page.getByRole('dialog', { name: '画面の見方' });
+  const sw = sheet.getByRole('switch', { name: '1 文字キーの近道を使う' });
+  await expect(tab(/MCP/)).toHaveAttribute('aria-keyshortcuts', '2');
+  await expect(reload).toHaveAttribute('aria-keyshortcuts', 'R');
+
+  /** 行の上で 2・r・/ を押し、どれも何もしなかったことを確かめる */
+  async function nothingHappens() {
+    await row.click();
+    const before = lists;
+    await page.keyboard.press('2');
+    await page.keyboard.press('r');
+    await page.keyboard.press('/');
+    await page.waitForTimeout(400);
+    await expect(tab(/Skills/)).toHaveAttribute('aria-selected', 'true');
+    expect(lists).toBe(before);
+    await expect(search).not.toBeFocused();
+    await expect(row).toBeFocused();
+    // 効かないキーは読み上げさせず、検索欄の / の印も出さない
+    await expect(tab(/MCP/)).not.toHaveAttribute('aria-keyshortcuts');
+    await expect(reload).not.toHaveAttribute('aria-keyshortcuts');
+    await expect(page.locator('.search kbd')).toHaveCount(0);
+  }
+
+  // 「見方」のキー操作の段で、見える名前を押して止める。本文は shortcuts だけ
+  await help.click();
+  await expect(sw).toHaveAttribute('aria-checked', 'true');
+  const off = page.waitForResponse((r) => isPrefsPatch(r.request()));
+  await sheet.getByText('1 文字キーの近道を使う', { exact: true }).click();
+  await expect(sw).toHaveAttribute('aria-checked', 'false');
+  expect((await off).request().postDataJSON()).toEqual({ shortcuts: false });
+  expect(readPrefs()).toEqual({ version: 1, shortcuts: false });
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await nothingHappens();
+
+  // 再読み込みの後も止まったまま(acm.exe が meta に入れて返す)
+  await page.reload();
+  await expect(row).toBeVisible();
+  const meta = await page.evaluate(() => document.querySelector('meta[name="acm-prefs"]')?.getAttribute('content') ?? null);
+  expect(JSON.parse(meta ?? '{}')).toEqual({ shortcuts: false });
+  await nothingHappens();
+
+  // 入れ直すと効く: 行の上の 2 で MCP へ、r で読み直し、/ で検索欄へ
+  await help.click();
+  await expect(sw).toHaveAttribute('aria-checked', 'false');
+  const on = page.waitForResponse((r) => isPrefsPatch(r.request()));
+  await sw.click();
+  await expect(sw).toHaveAttribute('aria-checked', 'true');
+  expect((await on).request().postDataJSON()).toEqual({ shortcuts: true });
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(tab(/MCP/)).toHaveAttribute('aria-keyshortcuts', '2');
+  await expect(reload).toHaveAttribute('aria-keyshortcuts', 'R');
+  await row.click();
+  await page.keyboard.press('2');
+  await expect(tab(/MCP/)).toHaveAttribute('aria-selected', 'true');
+  const reread = page.waitForRequest((r) => isList(r.url()));
+  await page.keyboard.press('r');
+  await reread;
+  await page.keyboard.press('/');
+  await expect(search).toBeFocused();
+  expect(readPrefs()).toMatchObject({ version: 1, shortcuts: true });
+  // どの PATCH も shortcuts だけ(種類タブを MCP にした分は kind だけ)
+  for (const b of bodies) expect(Object.keys(b).length === 1 && ('shortcuts' in b || 'kind' in b), JSON.stringify(b)).toBe(true);
   expect(await cspViolations(page)).toEqual([]);
   await stopAcm(page, acm.proc);
 });

@@ -169,8 +169,14 @@ export function makePlan(data: AssetsResponse, req: PlanRequest, mode: string | 
     });
   }
   if (mode === 'planfail') {
+    // 壊れた OpenCode の opencode.jsonc を読んだときのサーバーの文(toggle.rs の a_broken_file_is_named_by_its_format と同じ組)
     return fail(422, 'parse', {
-      lines: [text('~/.copilot/settings.json を読めませんでした(JSON の形式が正しくありません)。', 'Could not read ~/.copilot/settings.json (it is not valid JSON).')],
+      lines: [
+        text(
+          '~/.config/opencode/opencode.jsonc を読めませんでした(JSONC の形式が正しくありません)。',
+          'Could not read ~/.config/opencode/opencode.jsonc (it is not valid JSONC).',
+        ),
+      ],
     });
   }
   const want = (h: HarnessId) => !req.harnesses || req.harnesses.includes(h);

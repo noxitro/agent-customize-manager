@@ -2,9 +2,14 @@
   import { onMount, tick } from 'svelte';
   import Mark from './Mark.svelte';
   import Modal from './Modal.svelte';
+  import Switch from './Switch.svelte';
   import { t, type Key } from './i18n.svelte';
+  import { keyboard, setShortcuts } from './prefs.svelte';
 
-  /** 「見方」: 画面の言葉(ハーネス・範囲・実体・記号・状態・スイッチ・キー操作)の短い説明 */
+  /**
+   * 「見方」: 画面の言葉(ハーネス・範囲・実体・記号・状態・スイッチ・キー操作)の短い説明。
+   * キー操作の段に、1 文字キーの近道(/・数字・R)を止めるスイッチを置く(WCAG 2.1.4 の止める手段)
+   */
   let { onclose }: { onclose: () => void } = $props();
 
   let headingEl: HTMLHeadingElement | undefined = $state();
@@ -105,6 +110,15 @@
           {/each}
         </tbody>
       </table>
+      <div class="pref">
+        <Switch
+          id="help-shortcuts"
+          state={keyboard.shortcuts ? 'on' : 'off'}
+          label={t('help.shortcuts')}
+          onchange={() => setShortcuts(!keyboard.shortcuts)}
+        />
+        <label for="help-shortcuts">{t('help.shortcuts')}</label>
+      </div>
       <p class="note">{t('help.keyScope')}</p>
     </dd>
   </dl>
@@ -228,6 +242,17 @@
   }
   .to {
     margin-right: 4px;
+  }
+  /* 近道のスイッチ: 一覧と同じ形のスイッチに、見える名前を添える(名前を押しても切り替わる) */
+  .pref {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .pref label {
+    font-weight: 700;
+    cursor: pointer;
   }
   .note {
     margin-top: 6px;

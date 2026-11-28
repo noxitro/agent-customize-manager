@@ -3,6 +3,7 @@
   import type { SwitchState } from './labels';
 
   let {
+    id,
     state,
     label,
     disabled = false,
@@ -10,6 +11,8 @@
     tabindex = 0,
     onchange,
   }: {
+    /** 見える名前の <label for> から指すとき */
+    id?: string;
     state: SwitchState;
     /** 読み上げる名前(状態は aria-checked と合わせて伝わる) */
     label: string;
@@ -39,6 +42,7 @@
 </script>
 
 <button
+  {id}
   type="button"
   role="switch"
   class="sw {state}"

@@ -1,10 +1,11 @@
 // 偽 HOME の acm.exe で、無効化の差分確認 → 適用 → バックアップから戻す、を画面で行う(日本語の画面)。
 // 代役の CLI が失敗したときの表示(サーバーが分けて返した行・state・写しの場所・CLI の出力)も確かめる。
+// 広い幅の一覧で、長い名前が 1 行で省かれ、行の高さが 1 種類であることも確かめる。
 // 偽 HOME と acm.exe の起動・終了は support.ts(実 HOME には触れない。CLI は既定で代役)。
 import { expect, test } from '@playwright/test';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { REAL_CLI, SECRET, addPlugin, makeHome, onPath, startAcm, stopAcm, type Acm } from './support';
+import { REAL_CLI, SECRET, addPlugin, makeHome, onPath, startAcm, stopAcm, write, type Acm } from './support';
 
 let home = '';
 let acm: Acm | null = null;
@@ -211,10 +212,15 @@ test('キー操作: 数字で種類を開き、R で読み直す。検索欄と�
   const sheet = page.getByRole('dialog', { name: '画面の見方' });
   await expect(sheet.getByRole('heading', { name: '画面の見方' })).toBeFocused();
   await expect(sheet.getByRole('rowheader', { name: 'R', exact: true })).toBeVisible();
+  // 操作は近道のスイッチと「閉じる」の 2 つ。Tab は 2 つの間を回る
+  const keysSwitch = sheet.getByRole('switch', { name: '1 文字キーの近道を使う' });
+  await page.keyboard.press('Tab');
+  await expect(keysSwitch).toBeFocused();
+  await expect(keysSwitch).toHaveAttribute('aria-checked', 'true');
   await page.keyboard.press('Tab');
   await expect(sheet.getByRole('button', { name: '閉じる' })).toBeFocused();
   await page.keyboard.press('Tab');
-  await expect(sheet.getByRole('button', { name: '閉じる' })).toBeFocused();
+  await expect(keysSwitch).toBeFocused();
   await page.keyboard.press('2');
   await expect(tab(/Skills/)).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('Escape');
@@ -237,6 +243,31 @@ test('キー操作: 数字で種類を開き、R で読み直す。検索欄と�
   await expect(sheet).toBeHidden();
   await expect(help).toBeFocused();
 
+  await stopAcm(page, acm!.proc);
+});
+
+test('広い幅(1100px・1280px)の一覧: 長い名前は 1 行で「…」で省き、全文は title に出す。行の高さは 1 種類', async ({ page }) => {
+  // 名前の列が最も狭くなる幅(130px)で、1 行に入らない名前の skill を足す
+  const long = 'a-skill-with-a-rather-long-name-for-the-list';
+  const skill = (name: string, description: string) =>
+    write(join(home, `.claude/skills/${name}/SKILL.md`), `---\nname: ${name}\ndescription: ${description}\n---\nbody\n`);
+  skill(long, 'Long name');
+  skill('tiny', 'Short name');
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.goto(acm!.url);
+  for (const width of [1100, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const cell = page.getByRole('row', { name: new RegExp(long) }).getByRole('gridcell').first();
+    await expect(cell).toHaveText(long);
+    await expect(cell).toHaveAttribute('title', long);
+    const heights = await page
+      .locator('[role="row"]:not(.head)')
+      .evaluateAll((rows) => rows.map((r) => Math.round(r.getBoundingClientRect().height * 10) / 10));
+    expect(heights.length, `${width}px`).toBe(3);
+    expect(new Set(heights).size, `${width}px: ${heights.join(', ')}`).toBe(1);
+    // 名前は本当に列に入りきらず、省いている(比べた高さに意味がある)
+    expect(await cell.evaluate((el) => el.scrollWidth > el.clientWidth), `${width}px`).toBe(true);
+  }
   await stopAcm(page, acm!.proc);
 });
 

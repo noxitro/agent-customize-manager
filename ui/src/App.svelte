@@ -25,7 +25,7 @@
   } from './lib/filters';
   import { fmtCount, fmtDateTime, i18n, t } from './lib/i18n.svelte';
   import { market, matchesMarket } from './lib/market.svelte';
-  import { current as currentPrefs, flushPrefs, loaded, setPref } from './lib/prefs.svelte';
+  import { current as currentPrefs, flushPrefs, keyboard, loaded, setPref } from './lib/prefs.svelte';
   import { hasUpdate, isDisabled, isUnknownState } from './lib/labels';
   import { tx } from './lib/text';
   import {
@@ -313,11 +313,14 @@
 
   /**
    * 数字で種類を開き(自分のものは 1–5、探索は 1–3)、R で読み直す(自分のものだけ)。
-   * 一覧・絞り込み・詳細・種類タブに焦点があるときだけ効かせる(WCAG 2.1.4。body や上部の帯では効かない)。
+   * 一覧・絞り込み・詳細・種類タブに焦点があるときだけ効かせる(body や上部の帯では効かない)。
+   * 1 文字キーの近道(/ を含む)は「見方」のスイッチで止められ、止めている間は何もしない
+   * (WCAG 2.1.4 には、この止める手段で応える。設定の shortcuts)。
    * 探索の R は、ネットワークに出て GitHub の未認証の上限も減らすので、割り当てない。
    * 処理したキーのときだけ true を返す。
    */
   function shortcut(e: KeyboardEvent, target: Element): boolean {
+    if (!keyboard.shortcuts) return false;
     // Ctrl+数字はブラウザのタブ移動なので奪わない
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.repeat) return false;
     const onTabs = !!target.closest('[role="tablist"]');
@@ -362,7 +365,7 @@
     }
     const target = e.target;
     if (!(target instanceof Element) || anyOverlay || isTextEntry(target)) return;
-    if (e.key === '/') {
+    if (e.key === '/' && keyboard.shortcuts) {
       e.preventDefault();
       searchEl?.focus();
       return;
@@ -444,7 +447,7 @@
             : null}
           idPrefix="tab"
           controls="work"
-          keys
+          keys={keyboard.shortcuts}
           onreload={load === 'ready' ? refresh : undefined}
           reloading={refreshing}
         />
@@ -461,7 +464,7 @@
             : null}
           idPrefix="mtab"
           controls="mwork"
-          keys
+          keys={keyboard.shortcuts}
         />
       {/if}
     </header>

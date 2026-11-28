@@ -30,7 +30,10 @@
     /** 一覧を読み直す(渡したときだけ右端にボタンを出す) */
     onreload?: () => void;
     reloading?: boolean;
-    /** 数字キーで種類を開ける(App の近道)。各タブに aria-keyshortcuts を付ける */
+    /**
+     * 数字キーで種類を開ける(App の近道)。各タブと再読み込みのボタンに aria-keyshortcuts を付ける。
+     * 1 文字キーの近道を止めている間は false(効かないキーを読み上げさせない)
+     */
     keys?: boolean;
   } = $props();
 
@@ -112,7 +115,7 @@
         type="button"
         class="reload"
         title={t('list.reloadHint')}
-        aria-keyshortcuts="R"
+        aria-keyshortcuts={keys ? 'R' : undefined}
         aria-disabled={reloading}
         aria-busy={reloading}
         onclick={() => !reloading && onreload()}

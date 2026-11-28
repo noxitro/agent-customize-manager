@@ -99,6 +99,7 @@ test('英語の画面: 切り替え・元に戻す・バックアップ・計画
   await page.getByRole('button', { name: 'How to read' }).click();
   const sheet = page.getByRole('dialog', { name: 'How to read this screen' });
   await expect(sheet.getByRole('heading', { name: 'How to read this screen' })).toBeFocused();
+  await expect(sheet.getByRole('switch', { name: 'Use single-key shortcuts' })).toHaveAttribute('aria-checked', 'true');
   await noJapanese(page, 'how to read');
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();

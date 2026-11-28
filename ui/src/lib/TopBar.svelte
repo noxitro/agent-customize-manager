@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import { i18n, t, type Lang } from './i18n.svelte';
-  import { setLang } from './prefs.svelte';
+  import { keyboard, setLang } from './prefs.svelte';
   import type { QuitState, View } from './filters';
 
   let {
@@ -69,7 +69,8 @@
       spellcheck="false"
       onkeydown={searchKey}
     />
-    <kbd aria-hidden="true">/</kbd>
+    <!-- 1 文字キーの近道を止めている間は、効かない / の印を出さない -->
+    {#if keyboard.shortcuts}<kbd aria-hidden="true">/</kbd>{/if}
   </label>
 
   <div class="end">

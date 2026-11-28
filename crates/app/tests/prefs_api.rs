@@ -235,6 +235,61 @@ async fn changes_that_do_not_fit_are_refused() {
     assert_eq!(std::fs::read(paths.prefs_json()).unwrap(), before);
 }
 
+/// The switch of the single-key shortcuts: `false` turns them off, `true`
+/// on, `null` back to not saved (on); nothing but a boolean is taken. The
+/// saved value reaches `GET` and the page's meta.
+#[tokio::test]
+async fn the_shortcuts_switch_is_saved_as_a_boolean() {
+    let (_tmp, paths) = temp_home();
+    let (_srv, c) = client(paths.clone()).await;
+    let res = c.patch(&j!({"shortcuts": false})).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    assert_eq!(json(&res), j!({"shortcuts": false}));
+    assert_eq!(c.prefs().await, j!({"shortcuts": false}));
+    assert_eq!(file(&paths), j!({"version": 1, "shortcuts": false}));
+    let page = c.get("/").await.text();
+    assert!(
+        page.contains("<meta name=\"acm-prefs\" content=\"{&quot;shortcuts&quot;:false}\">"),
+        "{page}"
+    );
+
+    for bad in [
+        j!({"shortcuts": "false"}),
+        j!({"shortcuts": 0}),
+        j!({"shortcuts": 1}),
+        j!({"shortcuts": {}}),
+        j!({"shortcuts": [false]}),
+        j!({"shortcuts": true, "keys": false}),
+    ] {
+        let res = c.patch(&bad).await;
+        assert_eq!(res.status, 422, "{bad}: {}", res.text());
+        assert_eq!(json(&res)["error"], "bad_request", "{bad}");
+    }
+    assert_eq!(c.prefs().await, j!({"shortcuts": false}), "refused whole");
+
+    let res = c.patch(&j!({"shortcuts": true, "lang": "en"})).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    assert_eq!(json(&res), j!({"lang": "en", "shortcuts": true}));
+    assert_eq!(file(&paths)["shortcuts"], true);
+
+    let res = c.patch(&j!({"shortcuts": null})).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    assert_eq!(json(&res), j!({"lang": "en"}));
+    assert_eq!(c.prefs().await, j!({"lang": "en"}));
+    assert_eq!(file(&paths), j!({"version": 1, "lang": "en"}));
+    let page = c.get("/").await.text();
+    assert!(
+        page.contains("<meta name=\"acm-prefs\" content=\"{&quot;lang&quot;:&quot;en&quot;}\">"),
+        "not saved: not in the meta: {page}"
+    );
+
+    // The next start reads a saved `false`.
+    let res = c.patch(&j!({"shortcuts": false})).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let (_srv, c) = client(paths.clone()).await;
+    assert_eq!(c.prefs().await, j!({"lang": "en", "shortcuts": false}));
+}
+
 /// The change sits behind the same guard as every other API.
 #[tokio::test]
 async fn changes_sit_behind_the_guard() {

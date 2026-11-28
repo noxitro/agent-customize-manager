@@ -1,4 +1,5 @@
-// 画面の設定(言語・種類タブ・並べ替え)を acm.exe に保存し(~/.acm/prefs.json)、次の起動でも使う。
+// 画面の設定(言語・種類タブ・並べ替え・1 文字キーの近道を使うか)を acm.exe に保存し(~/.acm/prefs.json)、
+// 次の起動でも使う。
 // - 送るのは、最後に保存できた状態から変わったキーだけ(PATCH。サーバーはキーごとにマージする。
 //   全部のキーを送ると、ほかのタブで変えたキーまで上書きしてしまう)。
 // - 値が保存済みと同じなら送らない。起動しただけでは 1 件も送らない(prefs.json も作らせない)。
@@ -32,6 +33,8 @@ const DEFAULTS = { kind: 'skill', sort: 'updated', marketKind: 'mcp' } as const 
 type ListKey = keyof typeof DEFAULTS;
 /** 探索の並べ替えの既定(どの種類にもある) */
 const MARKET_SORT_DEFAULT = 'name';
+/** 1 文字キーの近道の既定(保存していなければ使う) */
+const SHORTCUTS_DEFAULT = true;
 
 /** 最後に保存できた状態(サーバーが返した全体) */
 let saved: Prefs = boot.prefs;
@@ -47,6 +50,8 @@ let inflight: Promise<void> | null = null;
 let unavailable = false;
 /** この画面で利用者が言語を選んだ(後から読んだ設定で上書きしない。持ち越した言語も利用者が選んだもの) */
 let langChosen = carried.lang !== undefined;
+/** この画面で利用者が近道のスイッチを押した(同じく、後から読んだ設定で上書きしない) */
+let shortcutsChosen = carried.shortcuts !== undefined;
 
 function merge(a: Prefs, b: Prefs): Prefs {
   const out: Prefs = { ...a, ...b };
@@ -68,6 +73,7 @@ function changedFrom(was: Prefs, p: Prefs): Prefs {
     if (v && v !== (was.marketSort?.[k as MarketKind] ?? MARKET_SORT_DEFAULT)) ms[k] = v;
   }
   if (Object.keys(ms).length) out.marketSort = ms as MarketSorts;
+  if (p.shortcuts !== undefined && p.shortcuts !== (was.shortcuts ?? SHORTCUTS_DEFAULT)) out.shortcuts = p.shortcuts;
   return out;
 }
 
@@ -75,7 +81,7 @@ function changedFrom(was: Prefs, p: Prefs): Prefs {
 const base = (): Prefs => (sending ? merge(saved, sending) : saved);
 
 /** value が比べる相手(was)と同じなら差分から外し、違えば差分に入れる */
-function put<K extends 'lang' | ListKey>(key: K, value: NonNullable<Prefs[K]>, was: Prefs[K]) {
+function put<K extends 'lang' | 'shortcuts' | ListKey>(key: K, value: NonNullable<Prefs[K]>, was: Prefs[K]) {
   if (value === was) delete pending[key];
   else pending[key] = value;
   schedule();
@@ -166,6 +172,7 @@ async function loadOnce(): Promise<Prefs | null> {
   if (!r.prefs) return null;
   saved = r.prefs;
   if (saved.lang && !langChosen && saved.lang !== i18n.lang) applyLang(saved.lang);
+  if (!shortcutsChosen) keyboard.shortcuts = saved.shortcuts ?? SHORTCUTS_DEFAULT;
   return saved;
 }
 
@@ -174,6 +181,19 @@ async function loadOnce(): Promise<Prefs | null> {
 if (!isEmpty(carried)) {
   sending = carried;
   inflight = send(carried);
+}
+
+/**
+ * 1 文字キーの近道(/・数字・R)を使うか。App の近道・タブの aria-keyshortcuts・検索欄の / の印が読む。
+ * 止める手段があることで WCAG 2.1.4 に応える(「見方」のキー操作の段のスイッチ)
+ */
+export const keyboard = $state({ shortcuts: merge(base(), pending).shortcuts ?? SHORTCUTS_DEFAULT });
+
+/** 「見方」のスイッチ: 1 文字キーの近道を使うかを替え、acm.exe にも保存する */
+export function setShortcuts(on: boolean) {
+  shortcutsChosen = true;
+  keyboard.shortcuts = on;
+  put('shortcuts', on, base().shortcuts ?? SHORTCUTS_DEFAULT);
 }
 
 /**

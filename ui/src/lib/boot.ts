@@ -17,7 +17,7 @@ export const MARKET_SORTS = {
   skill: ['name'],
 } as const satisfies Record<MarketKind, readonly string[]>;
 /** 設定のキー(これ以外は受けない) */
-export const PREF_KEYS = ['lang', 'kind', 'sort', 'marketKind', 'marketSort'] as const;
+export const PREF_KEYS = ['lang', 'kind', 'sort', 'marketKind', 'marketSort', 'shortcuts'] as const;
 
 function pick<T extends string>(v: unknown, allowed: readonly T[]): T | undefined {
   return typeof v === 'string' && (allowed as readonly string[]).includes(v) ? (v as T) : undefined;
@@ -47,6 +47,7 @@ export function readPrefs(v: unknown): Prefs {
     if (skill) ms.skill = skill;
     if (Object.keys(ms).length) out.marketSort = ms;
   }
+  if (typeof v.shortcuts === 'boolean') out.shortcuts = v.shortcuts;
   return out;
 }
 
