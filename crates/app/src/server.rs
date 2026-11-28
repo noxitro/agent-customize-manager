@@ -19,6 +19,18 @@
 //! from the files as they are and returns its diff; `POST /api/plans/{id}/apply`
 //! with the plan's digest applies it (one at a time, with a backup). The
 //! server stops only after a write in progress has finished.
+//!
+//! What the screen remembers between runs (`~/.acm/prefs.json`, see
+//! [`crate::prefs`]) is read once at start-up and kept in memory:
+//! `GET /api/prefs` answers from memory (it never touches the disk) and
+//! `PATCH /api/prefs` merges the keys sent, writes the file, then updates
+//! the memory. The index page carries the saved language and preferences
+//! (`inject_prefs`), so the first paint is already in the saved language.
+//!
+//! Sentences of the API are in both languages (the screen picks one). The
+//! few answers outside it (the pages without a session and the plain-text
+//! errors) are in one language: the saved one, else the browser's
+//! (`Accept-Language`), else Japanese (`page_lang`).
 
 use std::collections::HashMap;
 
@@ -44,12 +56,14 @@ use acm_core::model::AssetsResponse;
 use acm_core::paths::Paths;
 use acm_core::safefs::ReadError;
 use acm_core::scan::{self, util::is_asset_id};
-use acm_core::text::{Describe, Problem, Text};
+use acm_core::text;
+use acm_core::text::{Describe, Lang, Problem, Text};
 use acm_core::write::display::{self, PlanView};
 use acm_core::write::engine::{self, Hooks, Plan};
 use acm_core::write::toggle::{self, PlanError, Request as ToggleRequest};
 
 use crate::auth::{Auth, RandomError, ct_eq};
+use crate::prefs::{self, Prefs, PrefsFile};
 
 /// Name of the session cookie.
 pub const SESSION_COOKIE: &str = "acm_session";
@@ -95,6 +109,10 @@ pub struct AppState {
     hooks: Arc<Hooks>,
     /// How long a plan waits for its approval ([`PLAN_TTL`]).
     plan_ttl: Duration,
+    /// `~/.acm/prefs.json` as last read or saved. Held while a change is
+    /// saved, so changes go to the disk one at a time (not `write_lock`:
+    /// the idle shutdown waits for that one).
+    prefs: tokio::sync::Mutex<PrefsFile>,
     relaunch_secret: String,
     auth: Mutex<Auth>,
     last_activity: Mutex<Instant>,
@@ -304,15 +322,25 @@ pub async fn start_with_options(
 ) -> std::io::Result<RunningServer> {
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() {
-        return Err(std::io::Error::other("127.0.0.1 以外では待ち受けません"));
+        // The detail of a start failure, next to the OS's own error texts
+        // (the start-up shows its heading in the user's language).
+        return Err(std::io::Error::other(
+            text!(
+                "127.0.0.1 以外では待ち受けません",
+                "acm listens on 127.0.0.1 only"
+            )
+            .ja(),
+        ));
     }
     let port = addr.port();
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let fetcher = HttpFetcher::new(policy)
         .inspect_err(|e| log::error!("マーケットの通信の準備に失敗しました: {e}"))
         .ok();
+    let saved = prefs::load(&paths);
     let state = Arc::new(AppState {
         port,
+        prefs: tokio::sync::Mutex::new(saved),
         paths,
         last_scan: Mutex::new(None),
         fetcher,
@@ -395,6 +423,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/plans/{id}/apply", post(apply_plan))
         .route("/api/backups", get(backups))
         .route("/api/backups/{id}/restore-plan", post(restore_plan))
+        .route("/api/prefs", get(get_prefs).patch(patch_prefs))
         .route("/api/shutdown", post(shutdown))
         .route(LAUNCH_CODE_PATH, post(launch_code))
         .route("/api", any(api_not_found))
@@ -460,9 +489,25 @@ fn valid_host(req: &Request, port: u16) -> Option<String> {
     Some(host)
 }
 
+fn foreign_origin() -> Response {
+    json_error(
+        StatusCode::FORBIDDEN,
+        "forbidden_origin",
+        text!(
+            "別のサイトからの要求は受け付けません",
+            "acm does not accept requests from another site"
+        ),
+    )
+}
+
 async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
     let Some(host) = valid_host(&req, state.port) else {
-        return (StatusCode::MISDIRECTED_REQUEST, "Host ヘッダーが不正です").into_response();
+        let lang = page_lang(&state, req.headers()).await;
+        return plain(
+            StatusCode::MISDIRECTED_REQUEST,
+            lang,
+            text!("Host ヘッダーが不正です", "The Host header is not valid"),
+        );
     };
     let path = req.uri().path();
     if !is_api(path) {
@@ -473,21 +518,13 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
     if let Some(origin) = headers.get(header::ORIGIN) {
         let expected = format!("http://{host}");
         if origin.as_bytes() != expected.as_bytes() {
-            return json_error(
-                StatusCode::FORBIDDEN,
-                "forbidden_origin",
-                "別のサイトからの要求は受け付けません".into(),
-            );
+            return foreign_origin();
         }
     }
     if let Some(site) = headers.get("sec-fetch-site") {
         let site = site.as_bytes();
         if site != b"same-origin" && site != b"none" {
-            return json_error(
-                StatusCode::FORBIDDEN,
-                "forbidden_origin",
-                "別のサイトからの要求は受け付けません".into(),
-            );
+            return foreign_origin();
         }
     }
 
@@ -497,7 +534,10 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
             return json_error(
                 StatusCode::FORBIDDEN,
                 "forbidden",
-                "受け付けられない要求です".into(),
+                text!(
+                    "受け付けられない要求です",
+                    "acm does not accept this request"
+                ),
             );
         }
         let ok = headers
@@ -508,14 +548,17 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
             return json_error(
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
-                "認証に失敗しました".into(),
+                text!("認証に失敗しました", "Authentication failed"),
             );
         }
     } else if !state.has_session(headers) {
         return json_error(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
-            "セッションがありません。acm をもう一度起動してください".into(),
+            text!(
+                "セッションがありません。acm をもう一度起動してください",
+                "There is no session. Launch acm again"
+            ),
         );
     }
     state.touch();
@@ -568,20 +611,27 @@ async fn assets(State(state): State<Arc<AppState>>) -> Response {
         Ok(result) => Json(&*result).into_response(),
         Err(e) => {
             log::error!("資産の走査が異常終了しました: {e}");
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal",
-                "資産を読み取れませんでした".into(),
-            )
+            scan_failed()
         }
     }
+}
+
+fn scan_failed() -> Response {
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        text!("資産を読み取れませんでした", "Could not read the assets"),
+    )
 }
 
 fn content_not_found() -> Response {
     json_error(
         StatusCode::NOT_FOUND,
         "not_found",
-        "この資産には表示できる中身がありません".into(),
+        text!(
+            "この資産には表示できる中身がありません",
+            "This asset has no content to show"
+        ),
     )
 }
 
@@ -616,14 +666,28 @@ async fn asset_content(
         Ok(Err(ReadError::Denied)) => json_error(
             StatusCode::FORBIDDEN,
             "forbidden",
-            "このファイルは読みません(認証情報の可能性があるため)".into(),
+            text!(
+                "このファイルは読みません(認証情報の可能性があるため)",
+                "acm does not read this file (it may hold credentials)"
+            ),
         ),
         Ok(Err(_)) | Err(_) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
-            "ファイルを読めませんでした".into(),
+            text!("ファイルを読めませんでした", "Could not read the file"),
         ),
     }
+}
+
+fn no_network() -> Response {
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        text!(
+            "通信の準備ができなかったため、マーケットを読めません",
+            "acm cannot read the marketplaces because it could not set up the network"
+        ),
+    )
 }
 
 /// Loads the listings (`force`: ignore the 24-hour reuse) and remembers them.
@@ -634,19 +698,11 @@ async fn market_load(
     held: &mut Option<Arc<MarketResponse>>,
 ) -> Result<Arc<MarketResponse>, Box<Response>> {
     let Some(fetcher) = &state.fetcher else {
-        return Err(Box::new(json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "通信の準備ができなかったため、マーケットを読めません".into(),
-        )));
+        return Err(Box::new(no_network()));
     };
     let scan = state.scan().await.map_err(|e| {
         log::error!("資産の走査が異常終了しました: {e}");
-        Box::new(json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "資産を読み取れませんでした".into(),
-        ))
+        Box::new(scan_failed())
     })?;
     let started = Instant::now();
     let res = Arc::new(market::load(&state.paths, fetcher, &scan, SystemTime::now(), force).await);
@@ -684,7 +740,10 @@ fn market_not_found() -> Response {
     json_error(
         StatusCode::NOT_FOUND,
         "not_found",
-        "この掲載は見つかりません。一覧を更新してください".into(),
+        text!(
+            "この掲載は見つかりません。一覧を更新してください",
+            "acm cannot find this listing. Reload the list"
+        ),
     )
 }
 
@@ -709,11 +768,7 @@ async fn market_item(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<St
         return market_not_found();
     };
     let Some(fetcher) = &state.fetcher else {
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "通信の準備ができなかったため、マーケットを読めません".into(),
-        );
+        return no_network();
     };
     Json(market::detail(&state.paths, fetcher, &item, SystemTime::now()).await).into_response()
 }
@@ -737,10 +792,84 @@ async fn launch_code(State(state): State<Arc<AppState>>) -> Response {
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",
-                "起動コードを発行できませんでした".into(),
+                text!(
+                    "起動コードを発行できませんでした",
+                    "Could not issue a launch code"
+                ),
             )
         }
     }
+}
+
+// ---- preferences -----------------------------------------------------------
+
+/// `GET /api/prefs`: the saved preferences (only the keys that are saved;
+/// `{}` when nothing is). From memory: no disk, no folder.
+async fn get_prefs(State(state): State<Arc<AppState>>) -> Response {
+    let saved: Prefs = state.prefs.lock().await.prefs;
+    Json(saved).into_response()
+}
+
+/// `true` when the request says its body is JSON.
+fn is_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+}
+
+/// `PATCH /api/prefs` `{"lang": "en", "sort": null, …}`: merges the keys
+/// sent into the saved preferences ([`prefs::parse_patch`]; `null` removes
+/// a key) and answers with all of them. Anything this version does not
+/// know refuses the whole change (422). The file is written before the
+/// memory changes, so a failed write (500) changes nothing; a change that
+/// changes nothing writes nothing.
+async fn patch_prefs(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    // The whole body is read (even a large one) before answering: a body
+    // left unread makes Windows reset the connection.
+    if !is_json(&headers) || body.len() > prefs::MAX_PATCH_BYTES {
+        return bad_request();
+    }
+    let Some(patch) = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .as_ref()
+        .and_then(prefs::parse_patch)
+    else {
+        return bad_request();
+    };
+    let mut held = state.prefs.lock().await;
+    let mut next = held.clone();
+    next.prefs.apply(&patch);
+    if next.prefs != held.prefs {
+        let paths = state.paths.clone();
+        let file = next.clone();
+        match tokio::task::spawn_blocking(move || prefs::save(&paths, &file)).await {
+            Ok(Ok(())) => {
+                log::info!("画面の設定を保存しました");
+                *held = next;
+            }
+            Ok(Err(e)) => {
+                log::error!("画面の設定を保存できませんでした: {e}");
+                let home = acm_core::scan::util::Display::new(state.paths.home());
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "io",
+                    text!(
+                        "画面の設定を {p} に保存できませんでした",
+                        "Could not save the screen's settings to {p}",
+                        p = home.path(&state.paths.prefs_json()),
+                    ),
+                );
+            }
+            Err(_) => return internal(),
+        }
+    }
+    Json(held.prefs).into_response()
 }
 
 // ---- writes ----------------------------------------------------------------
@@ -761,7 +890,7 @@ fn bad_request() -> Response {
     json_error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "bad_request",
-        "要求の形式が正しくありません".into(),
+        text!("要求の形式が正しくありません", "The request is not valid"),
     )
 }
 
@@ -769,7 +898,10 @@ fn internal() -> Response {
     json_error(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
-        "処理が異常終了しました".into(),
+        text!(
+            "処理が異常終了しました",
+            "The operation stopped unexpectedly"
+        ),
     )
 }
 
@@ -823,14 +955,20 @@ async fn apply_plan(
         return json_error(
             StatusCode::NOT_FOUND,
             "plan_not_found",
-            "計画の期限が切れたか、すでに使われました。作り直してください".into(),
+            text!(
+                "計画の期限が切れたか、すでに使われました。作り直してください",
+                "The plan has expired or was already used. Check again"
+            ),
         );
     };
     if !ct_eq(&body.digest, &plan.digest) {
         return json_error(
             StatusCode::CONFLICT,
             "digest_mismatch",
-            "確認した内容と計画が一致しません。作り直してください".into(),
+            text!(
+                "確認した内容と計画が一致しません。作り直してください",
+                "The plan does not match what was checked. Check again"
+            ),
         );
     }
     let _writing = state.write_lock.lock().await;
@@ -885,11 +1023,7 @@ async fn restore_plan(
     UrlPath(id): UrlPath<String>,
 ) -> Response {
     if !engine::is_backup_id(&id) {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "このバックアップは見つかりません".into(),
-        );
+        return backup_not_found();
     }
     let paths = state.paths.clone();
     let made = tokio::task::spawn_blocking(move || {
@@ -898,13 +1032,7 @@ async fn restore_plan(
     .await;
     let made = match made {
         Ok(Some(r)) => Ok(r),
-        Ok(None) => {
-            return json_error(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "このバックアップは見つかりません".into(),
-            );
-        }
+        Ok(None) => return backup_not_found(),
         Err(e) => Err(e),
     };
     match made {
@@ -914,17 +1042,57 @@ async fn restore_plan(
     }
 }
 
+fn backup_not_found() -> Response {
+    json_error(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        text!(
+            "このバックアップは見つかりません",
+            "acm cannot find this backup"
+        ),
+    )
+}
+
 async fn api_not_found() -> Response {
     json_error(
         StatusCode::NOT_FOUND,
         "not_found",
-        "存在しない API です".into(),
+        text!("存在しない API です", "There is no such API"),
     )
 }
 
-fn html_page(status: StatusCode, title: &str, message: &str) -> Response {
+/// The language of an answer outside the API (a page without a session, a
+/// plain-text error): the saved one, else the browser's first
+/// (`Accept-Language`), else Japanese.
+async fn page_lang(state: &AppState, headers: &HeaderMap) -> Lang {
+    if let Some(l) = state.prefs.lock().await.prefs.lang {
+        return l;
+    }
+    headers
+        .get(header::ACCEPT_LANGUAGE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.trim().is_empty())
+        .map(Lang::from_accept_language)
+        .unwrap_or_default()
+}
+
+/// A plain-text answer in `lang`.
+fn plain(status: StatusCode, lang: Lang, t: Text) -> Response {
+    (status, t.pick(lang).to_owned()).into_response()
+}
+
+fn not_found_plain(lang: Lang) -> Response {
+    plain(
+        StatusCode::NOT_FOUND,
+        lang,
+        text!("見つかりません", "Not found"),
+    )
+}
+
+fn html_page(status: StatusCode, lang: Lang, title: Text, message: Text) -> Response {
+    let (l, title, message) = (lang.as_str(), title.pick(lang), message.pick(lang));
     let body = format!(
-        "<!doctype html>\n<html lang=\"ja\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>acm</title></head>\
+        "<!doctype html>\n<html lang=\"{l}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>acm</title></head>\
 <body style=\"font-family: 'Yu Gothic UI', 'Segoe UI', sans-serif; margin: 2rem;\"><h1 style=\"font-size: 1.25rem;\">{title}</h1><p>{message}</p></body></html>\n"
     );
     (
@@ -938,12 +1106,70 @@ fn html_page(status: StatusCode, title: &str, message: &str) -> Response {
         .into_response()
 }
 
-fn launch_again_page(status: StatusCode) -> Response {
+fn launch_again_page(status: StatusCode, lang: Lang) -> Response {
     html_page(
         status,
-        "acm に接続できません",
-        "このページを開くには、acm.exe をもう一度起動してください。",
+        lang,
+        text!("acm に接続できません", "Cannot connect to acm"),
+        text!(
+            "このページを開くには、acm.exe をもう一度起動してください。",
+            "To open this page, launch acm.exe again."
+        ),
     )
+}
+
+/// `index.html` with the saved preferences, so the first paint already
+/// follows them:
+///
+/// - with a saved language, the first `<html lang="ja">` becomes
+///   `<html lang="en" data-acm-lang="en">` (without that tag, the attribute
+///   goes right after `<html`); without one, nothing changes (the screen
+///   then follows the browser, not the OS);
+/// - `<meta name="acm-prefs" content="{…}">` goes right after `<head>` (when
+///   there is one) with the saved preferences only (never the unknown keys
+///   of the file), escaped for an attribute. Its presence tells the screen
+///   that the preferences came with the page.
+///
+/// Every value is one of a fixed set, so nothing else can reach the page.
+fn inject_prefs(html: &str, saved: &Prefs) -> String {
+    let mut out = html.to_owned();
+    if let Some(lang) = saved.lang {
+        let l = lang.as_str();
+        const DEFAULT_TAG: &str = "<html lang=\"ja\">";
+        if let Some(at) = out.find(DEFAULT_TAG) {
+            out.replace_range(
+                at..at + DEFAULT_TAG.len(),
+                &format!("<html lang=\"{l}\" data-acm-lang=\"{l}\">"),
+            );
+        } else if let Some(at) = out.find("<html") {
+            out.insert_str(at + "<html".len(), &format!(" data-acm-lang=\"{l}\""));
+        }
+    }
+    if let Some(at) = out.find("<head>") {
+        let json = serde_json::to_string(saved).unwrap_or_else(|_| "{}".into());
+        let meta = format!(
+            "<meta name=\"acm-prefs\" content=\"{}\">",
+            attr_escape(&json)
+        );
+        out.insert_str(at + "<head>".len(), &meta);
+    }
+    out
+}
+
+/// `s` safe inside a double-quoted HTML attribute.
+fn attr_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Value of the `code` query parameter (codes are hex, so no decoding is needed).
@@ -991,18 +1217,18 @@ fn serve_embedded(name: &str, data: Vec<u8>, no_store: bool) -> Response {
 
 async fn static_handler(State(state): State<Arc<AppState>>, req: Request) -> Response {
     if req.method() != Method::GET && req.method() != Method::HEAD {
-        return (
+        return plain(
             StatusCode::METHOD_NOT_ALLOWED,
-            "許可されていないメソッドです",
-        )
-            .into_response();
+            page_lang(&state, req.headers()).await,
+            text!("許可されていないメソッドです", "Method not allowed"),
+        );
     }
     let path = req.uri().path();
     let is_index = path == "/" || path == "/index.html";
 
     if !is_index {
         let Some(name) = embedded_name(path) else {
-            return (StatusCode::NOT_FOUND, "見つかりません").into_response();
+            return not_found_plain(page_lang(&state, req.headers()).await);
         };
         if let Some(file) = Ui::get(name) {
             return serve_embedded(name, file.data.into_owned(), false);
@@ -1010,7 +1236,7 @@ async fn static_handler(State(state): State<Arc<AppState>>, req: Request) -> Res
         // Missing files with an extension are real 404s; other paths are SPA routes.
         let last = name.rsplit('/').next().unwrap_or(name);
         if last.contains('.') {
-            return (StatusCode::NOT_FOUND, "見つかりません").into_response();
+            return not_found_plain(page_lang(&state, req.headers()).await);
         }
     }
 
@@ -1045,8 +1271,15 @@ async fn static_handler(State(state): State<Arc<AppState>>, req: Request) -> Res
                 log::error!("{e}");
                 html_page(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "セッションを開始できませんでした",
-                    "acm.exe をもう一度起動してください。",
+                    page_lang(&state, req.headers()).await,
+                    text!(
+                        "セッションを開始できませんでした",
+                        "Could not start a session"
+                    ),
+                    text!(
+                        "acm.exe をもう一度起動してください。",
+                        "Launch acm.exe again."
+                    ),
                 )
             }
             None if state.has_session(req.headers()) => {
@@ -1061,21 +1294,35 @@ async fn static_handler(State(state): State<Arc<AppState>>, req: Request) -> Res
             }
             None => {
                 log::warn!("無効または使用済みの起動コードを受け取りました");
-                launch_again_page(StatusCode::FORBIDDEN)
+                launch_again_page(
+                    StatusCode::FORBIDDEN,
+                    page_lang(&state, req.headers()).await,
+                )
             }
         };
     }
 
     if !state.has_session(req.headers()) {
-        return launch_again_page(StatusCode::UNAUTHORIZED);
+        return launch_again_page(
+            StatusCode::UNAUTHORIZED,
+            page_lang(&state, req.headers()).await,
+        );
     }
     state.touch();
     match Ui::get("index.html") {
-        Some(file) => serve_embedded("index.html", file.data.into_owned(), true),
+        Some(file) => {
+            let saved = state.prefs.lock().await.prefs;
+            let data = match std::str::from_utf8(&file.data) {
+                Ok(html) => inject_prefs(html, &saved).into_bytes(),
+                Err(_) => file.data.into_owned(),
+            };
+            serve_embedded("index.html", data, true)
+        }
         None => html_page(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "画面が見つかりません",
-            "acm を作り直してください。",
+            page_lang(&state, req.headers()).await,
+            text!("画面が見つかりません", "The screen was not found"),
+            text!("acm を作り直してください。", "Build acm again."),
         ),
     }
 }
@@ -1099,7 +1346,10 @@ mod tests {
         let dir = "~/.acm/backups/20261127-101500-1a2b3c";
         let res = describe_error(&WriteError::Cli {
             code: "cli_failed",
-            reason: "claude を実行しましたが、一覧での状態が求めた状態になっていません".into(),
+            reason: text!(
+                "claude を実行しましたが、一覧での状態が求めた状態になっていません",
+                "Ran claude, but the state in its list is not the requested one"
+            ),
             output: Some("out".into()),
             dir: dir.into(),
         });
@@ -1121,7 +1371,10 @@ mod tests {
         assert!(v.get("left").is_none());
 
         let res = describe_error(&WriteError::RollbackFailed {
-            cause: vec!["~/a を置き換えできませんでした".into()],
+            cause: vec![text!(
+                "~/a を置き換えできませんでした",
+                "Could not replace ~/a"
+            )],
             left: vec!["~/a".into()],
             dir: dir.into(),
         });
@@ -1142,6 +1395,57 @@ mod tests {
         assert_eq!(v["error"], "bad_request");
         assert_eq!(v["lines"][0]["ja"], "要求の形式が正しくありません。");
         assert_eq!(v["message"]["ja"], "要求の形式が正しくありません。");
+        assert_eq!(v["message"]["en"], "The request is not valid.");
+    }
+
+    const INDEX: &str = "<!doctype html>\n<html lang=\"ja\">\n  <head>\n    <meta charset=\"utf-8\" />\n  </head>\n  <body></body>\n</html>\n";
+
+    #[test]
+    fn the_index_carries_the_saved_language_and_preferences() {
+        let saved = prefs::parse(br#"{"lang":"en","kind":"mcp","zeta":"<b>"}"#).prefs;
+        let html = inject_prefs(INDEX, &saved);
+        assert!(
+            html.contains("<html lang=\"en\" data-acm-lang=\"en\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                "<head><meta name=\"acm-prefs\" content=\"{&quot;lang&quot;:&quot;en&quot;,&quot;kind&quot;:&quot;mcp&quot;}\">"
+            ),
+            "{html}"
+        );
+        // The unknown keys of the file never reach the page.
+        assert!(!html.contains("zeta"), "{html}");
+        assert!(html.starts_with("<!doctype html>\n<html"));
+    }
+
+    #[test]
+    fn without_a_saved_language_the_tag_stays() {
+        let html = inject_prefs(INDEX, &Prefs::default());
+        assert!(html.contains("<html lang=\"ja\">\n"), "{html}");
+        assert!(!html.contains("data-acm-lang"), "{html}");
+        assert!(html.contains("<meta name=\"acm-prefs\" content=\"{}\">"));
+    }
+
+    #[test]
+    fn other_index_shapes_get_what_fits() {
+        let en = prefs::parse(br#"{"lang":"en"}"#).prefs;
+        // Another `<html>` tag: only the attribute is added.
+        let html = inject_prefs("<html class=\"x\"><head></head></html>", &en);
+        assert_eq!(
+            html,
+            "<html data-acm-lang=\"en\" class=\"x\"><head><meta name=\"acm-prefs\" content=\"{&quot;lang&quot;:&quot;en&quot;}\"></head></html>"
+        );
+        // No `<head>`: no meta.
+        assert_eq!(inject_prefs("<p>x</p>", &en), "<p>x</p>");
+    }
+
+    #[test]
+    fn attributes_are_escaped() {
+        assert_eq!(
+            attr_escape(r#"<a href="x">'&'</a>"#),
+            "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;"
+        );
     }
 
     #[test]
