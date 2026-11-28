@@ -243,14 +243,17 @@
   .to {
     margin-right: 4px;
   }
-  /* 近道のスイッチ: 一覧と同じ形のスイッチに、見える名前を添える(名前を押しても切り替わる) */
+  /*
+   * 近道のスイッチ: 一覧と同じ形のスイッチに、見える名前を添える(名前を押しても切り替わる)。
+   * スイッチとの間の空きと上下の余りは名前の padding で取り、押しても何も起きない所を作らない
+   */
   .pref {
     display: flex;
     align-items: center;
-    gap: 6px;
     margin-top: 8px;
   }
   .pref label {
+    padding: 2px 0 2px 6px;
     font-weight: 700;
     cursor: pointer;
   }

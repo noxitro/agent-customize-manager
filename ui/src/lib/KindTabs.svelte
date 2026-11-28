@@ -1,4 +1,5 @@
 <script lang="ts" generics="Id extends string">
+  import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import { t } from './i18n.svelte';
 
@@ -46,25 +47,59 @@
   let strip: HTMLDivElement | undefined = $state();
 
   /**
+   * 選んでから利用者が帯を手で動かしていなければ true。タブの幅が変わったとき(件数が描かれた・検索で
+   * 件数が変わった)に見せ直すのは、この間だけ(手で送って読んでいるほかの種類の件数を、打つたびに戻さない)
+   */
+  let auto = true;
+  /** reveal() が最後に見た帯の位置。scroll の出来事がこの位置と違えば、手で動かしたとみなす */
+  let lastSet = 0;
+  /** 帯の幅(窓を狭めたかを、タブの幅の変化と分けて知る) */
+  let stripWidth = -1;
+
+  /**
    * 選んだタブを帯の見える位置へ送る。帯だけを横に動かす(scrollIntoView は文書まで動かす)。
    * 位置は矩形の差で測る(.tabs は position:static なので、offsetLeft の基準が帯にならない)
    */
   function reveal() {
+    if (!strip) return;
     const el = els[tabs.findIndex((tab) => tab.id === selected)];
-    if (!el || !strip) return;
-    const s = strip.getBoundingClientRect();
-    const r = el.getBoundingClientRect();
-    if (r.left < s.left) strip.scrollLeft += r.left - s.left;
-    else if (r.right > s.right) strip.scrollLeft += r.right - s.right;
+    if (el) {
+      const s = strip.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      if (r.left < s.left) strip.scrollLeft += r.left - s.left;
+      else if (r.right > s.right) strip.scrollLeft += r.right - s.right;
+    }
+    // 動かさなかったときも記録する(タブに焦点を当てたときにブラウザが送った分を、手の操作と取り違えない)
+    lastSet = strip.scrollLeft;
   }
 
-  // 焦点を当てずに選んだとき(保存した設定から戻した・行の上で数字キーを押した)も、選んだタブを見せる
-  $effect(() => reveal());
+  function onscroll() {
+    if (strip && Math.abs(strip.scrollLeft - lastSet) > 1) auto = false;
+  }
 
-  // 帯やタブの幅が変わったとき(窓を狭めた・件数や文字が描かれた)も見せ直す
+  // 選んだときに見せる。焦点を当てずに選んだとき(保存した設定から戻した・行の上で数字キーを押した)も含む。
+  // 依存は選んだタブだけ: タブの配列は検索の 1 文字や読み直しのたびに作り直されるので、それでは動かさない
+  $effect(() => {
+    void selected;
+    if (!strip) return;
+    auto = true;
+    untrack(reveal);
+  });
+
+  // 帯の幅が変わったとき(窓を狭めた)は見せ直す。タブの幅が変わったとき(件数や文字が描かれた)は、
+  // 選んでから手で動かしていない間だけ見せ直す
   $effect(() => {
     if (!strip) return;
-    const ro = new ResizeObserver(() => reveal());
+    const ro = new ResizeObserver((entries) => {
+      let resized = false;
+      for (const e of entries) {
+        if (e.target !== strip) continue;
+        // 最初の通知(observe した直後)は幅の変化に数えない
+        if (stripWidth >= 0 && e.contentRect.width !== stripWidth) resized = true;
+        stripWidth = e.contentRect.width;
+      }
+      if (resized || auto) reveal();
+    });
     ro.observe(strip);
     for (const el of els) if (el) ro.observe(el);
     return () => ro.disconnect();
@@ -85,7 +120,7 @@
 </script>
 
 <div class="row">
-  <div class="tabs" role="tablist" aria-label={label} bind:this={strip}>
+  <div class="tabs" role="tablist" aria-label={label} bind:this={strip} {onscroll}>
     {#each tabs as tab, i (tab.id)}
       <button
         bind:this={els[i]}

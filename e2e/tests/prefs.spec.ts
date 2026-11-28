@@ -4,7 +4,8 @@
 // - PATCH の本文は、変えたキーだけ(ほかのページで変えたキーを上書きしない)
 // - 変えた直後に「終了」しても、送り切ってから止まる
 // - 変えた直後に再読み込みしても、新しいページは変えた値で描き、見えている値と違う方を選べば保存される
-// - 狭い幅でも、保存した種類タブ(と行の上の数字キーで選んだタブ)は、横にあふれた帯の見える位置に出る
+// - 狭い幅でも、保存した種類タブ(と行の上の数字キーで選んだタブ)は、横にあふれた帯の見える位置に出る。
+//   手で送った帯は、検索の入力や戻ってきたときの読み直しでは戻さない
 // - 「見方」のスイッチで 1 文字キーの近道を止めると、/・数字・R は何もせず、再読み込みの後も止まったまま
 // どの段階でも CSP の違反(securitypolicyviolation)が無いこと。
 import { expect, test, type Browser, type Page, type Request } from '@playwright/test';
@@ -272,6 +273,62 @@ test('狭い幅(375px): 保存した種類タブと、行の上の数字キー�
   await page.keyboard.press('5');
   await expect(tab(/Plugins/)).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('[role="row"]:focus')).toContainText('demo');
+  await expect.poll(() => selectedTabShown(page)).toEqual({ overflow: true, inside: true });
+  expect(await cspViolations(page)).toEqual([]);
+  await stopAcm(page, acm.proc);
+});
+
+/** タブの帯の横の位置(left)と、送れる右端(max) */
+function stripScroll(page: Page): Promise<{ left: number; max: number }> {
+  return page
+    .getByRole('tablist')
+    .evaluate((s) => ({ left: Math.round(s.scrollLeft), max: s.scrollWidth - s.clientWidth }));
+}
+
+test('狭い幅(375px): 手で送った種類タブの帯は、検索の入力でも、戻ってきたときの読み直しでも戻らない', async ({ page }) => {
+  addPlugin(home, 'E2E plugin');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await watch(page);
+  const isList = (url: string) => new URL(url).pathname === '/api/assets';
+  const acm = await launch();
+  await page.goto(acm.url);
+  const tab = (name: RegExp) => page.getByRole('tab', { name });
+  await expect(page.getByRole('row', { name: /e2e-skill/ })).toBeVisible();
+  // 件数が描かれて帯の幅が決まってから、ホイールで右端まで送る(選んでいる Skills は左に隠れる)
+  await expect(tab(/Plugins/)).toHaveAttribute('aria-label', /^Plugins 1/);
+  const { max } = await stripScroll(page);
+  expect(max).toBeGreaterThan(0);
+  await page.getByRole('tablist').hover();
+  await page.mouse.wheel(max + 200, 0);
+  await expect.poll(() => stripScroll(page)).toEqual({ left: max, max });
+
+  // 検索で打つ: タブの件数が変わっても(配列が作り直されても)帯は動かない
+  const search = page.getByRole('searchbox');
+  await search.click();
+  await page.keyboard.type('e2e-skill', { delay: 30 });
+  await expect(tab(/Plugins/)).toHaveAttribute('aria-label', /^Plugins 0/);
+  await page.waitForTimeout(300);
+  expect(await stripScroll(page)).toEqual({ left: max, max });
+  await page.keyboard.press('Backspace');
+  await search.fill('');
+  await expect(tab(/Plugins/)).toHaveAttribute('aria-label', /^Plugins 1/);
+  await page.waitForTimeout(300);
+  expect(await stripScroll(page)).toEqual({ left: max, max });
+
+  // タブに戻ってきたときの読み直し(前の読み込みから 5 秒より後だけ走る)でも動かない
+  await page.waitForTimeout(5200);
+  const reread = page.waitForResponse((r) => isList(r.url()));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await reread;
+  await page.waitForTimeout(300);
+  expect(await stripScroll(page)).toEqual({ left: max, max });
+
+  // 選び直したときは、手で送った後でも選んだタブを見せる
+  await page.getByRole('row', { name: /e2e-skill/ }).focus();
+  await page.keyboard.press('5');
+  await expect(tab(/Plugins/)).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('1');
+  await expect(tab(/Skills/)).toHaveAttribute('aria-selected', 'true');
   await expect.poll(() => selectedTabShown(page)).toEqual({ overflow: true, inside: true });
   expect(await cspViolations(page)).toEqual([]);
   await stopAcm(page, acm.proc);
