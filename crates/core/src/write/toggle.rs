@@ -27,8 +27,9 @@ use super::engine::{
     self, Change, CliCommand, Effect, Format, LinkKind, Plan, PlanKind, Role, Skipped, Snap,
     WriteError,
 };
-use super::jsonc_edit::{EditError, Seg};
+use super::jsonc_edit::{EditError, Seg, path_label};
 use super::ledger::{self, Entry, Item as LedgerItem, Ledger};
+use super::subject::{Subject, ToggleSubject};
 use super::value_ops::JsonWork;
 use crate::model::{
     Asset, AssetsResponse, CliFound, CliState, HarnessId, Kind, McpForm, Origin, Reader, Scope, Via,
@@ -37,6 +38,7 @@ use crate::paths::Paths;
 use crate::safefs::{SafeFs, normalize, real_path};
 use crate::scan::util::{Display, iso8601};
 use crate::scan::{claude::denied_agent, codex, opencode, parse_toml};
+use crate::text;
 use crate::text::{Describe, Problem, Text};
 
 /// `POST /api/plans`
@@ -93,8 +95,8 @@ impl Describe for PlanError {
         match self {
             PlanError::NotFound => Problem {
                 lines: vec![
-                    crate::text!("この資産は見つかりません。", "acm cannot find this asset."),
-                    crate::text!("一覧を読み直してください。", "Reload the list."),
+                    text!("この資産は見つかりません。", "acm cannot find this asset."),
+                    text!("一覧を読み直してください。", "Reload the list."),
                 ],
                 ..Problem::default()
             },
@@ -117,9 +119,101 @@ impl std::fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
-const STRATA: &str = "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)";
-const PLUGIN_CLI: &str = "プラグインの切り替えは次の版で使えます(公式の CLI に任せます)";
-const VIA_PLUGIN: &str = "プラグインに含まれるものは、プラグインごと切り替えます(次の版)";
+// ---- sentences used in more than one place -----------------------------------------
+
+fn strata() -> Text {
+    text!(
+        "Strata ではまだ切り替えられません(アプリが動いている間に設定を書き戻すため)",
+        "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+    )
+}
+
+fn plugin_cli() -> Text {
+    text!(
+        "プラグインの切り替えは次の版で使えます(公式の CLI に任せます)",
+        "Switching plugins arrives in the next version (through the official CLI)"
+    )
+}
+
+fn via_plugin() -> Text {
+    text!(
+        "プラグインに含まれるものは、プラグインごと切り替えます(次の版)",
+        "Part of a plugin: it is switched with the whole plugin (next version)"
+    )
+}
+
+fn bad_plugin_name() -> Text {
+    text!(
+        "プラグインの名前に使えない文字が含まれるため、CLI に渡しません",
+        "The plugin's name holds characters acm does not pass to the CLI"
+    )
+}
+
+fn already_on() -> Text {
+    text!("すでに有効です", "Already enabled")
+}
+
+fn already_off() -> Text {
+    text!("すでに無効です", "Already disabled")
+}
+
+/// `p` (`~` form) is not there.
+fn missing(p: &str) -> Text {
+    text!("{p} がありません", "{p} does not exist", p = p)
+}
+
+/// The work for a file is JSON where TOML was expected, or the other way.
+fn wrong_format() -> PlanError {
+    PlanError::refused(text!(
+        "形式が違います",
+        "The file is not in the expected format"
+    ))
+}
+
+/// Rewriting `p` (`~` form) would change more than the switched keys.
+fn not_kept(p: &str) -> PlanError {
+    PlanError::refused(text!(
+        "{p} を書き換えると、変えるキー以外まで変わってしまいます(コメントや書式の位置のため)。安全に書き換えられないので、書き換えません",
+        "Rewriting {p} would change more than the keys being switched (because of where its comments or formatting sit). It cannot be rewritten safely, so acm does not rewrite it",
+        p = p,
+    ))
+}
+
+fn config_file_unknown() -> PlanError {
+    PlanError::refused(text!(
+        "設定ファイルが分かりません",
+        "acm cannot tell which settings file holds it"
+    ))
+}
+
+fn config_unknown() -> PlanError {
+    PlanError::refused(text!("設定が分かりません", "acm cannot find its settings"))
+}
+
+/// The second sentence of an edit refused for a missing place.
+fn no_place() -> Text {
+    text!(
+        "書き換える場所が無いため、書き換えません。",
+        "There is no place for the change, so acm does not rewrite the file."
+    )
+}
+
+/// The second sentence of a JSON edit refused for the file's shape.
+fn json_shape() -> Text {
+    text!(
+        "acm が印を書く場所が想定と違う形(1 つの値など)で書かれているため、書き換えません。",
+        "The place acm writes its mark to has a shape it does not expect (such as a single value), so acm does not rewrite the file."
+    )
+}
+
+/// The MCP server `server` is not among the settings any more.
+fn server_gone(server: &str) -> PlanError {
+    PlanError::refused(text!(
+        "「{server}」が設定にありません",
+        "“{server}” is not in the settings",
+        server = server,
+    ))
+}
 
 /// How one harness's switch is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,15 +282,18 @@ pub fn valid_plugin_key(key: &str) -> bool {
 fn method(a: &Asset, r: &Reader, cli: CliFound) -> Result<Method, Text> {
     if let Origin::Stashed { clash, .. } = &a.origin {
         if *clash {
-            return Err("同じものが元の場所にもあるため、有効にできません".into());
+            return Err(text!(
+                "同じものが元の場所にもあるため、有効にできません",
+                "The same item is in its original place too, so acm cannot enable it"
+            ));
         }
         return Ok(Method::Unstash);
     }
     if r.harness == HarnessId::Strata {
-        return Err(STRATA.into());
+        return Err(strata());
     }
     if r.via == Via::Plugin {
-        return Err(VIA_PLUGIN.into());
+        return Err(via_plugin());
     }
     let h = r.harness;
     match a.kind {
@@ -204,20 +301,30 @@ fn method(a: &Asset, r: &Reader, cli: CliFound) -> Result<Method, Text> {
             (HarnessId::Codex, Origin::Plugin { .. }) if r.enabled.is_some() => {
                 Ok(Method::CodexPlugin)
             }
-            (HarnessId::Codex, _) => {
-                Err("config.toml に記録が無いプラグインのため、切り替えられません".into())
-            }
-            (HarnessId::Opencode, _) => Err("OpenCode のプラグインには無効の印がありません".into()),
+            (HarnessId::Codex, _) => Err(text!(
+                "config.toml に記録が無いプラグインのため、切り替えられません",
+                "config.toml has no record of this plugin, so acm cannot switch it"
+            )),
+            (HarnessId::Opencode, _) => Err(text!(
+                "OpenCode のプラグインには無効の印がありません",
+                "OpenCode has no setting that disables a plugin"
+            )),
             (HarnessId::Claude | HarnessId::Copilot, Origin::Plugin { key, .. }) => {
                 let claude = h == HarnessId::Claude;
                 if a.scope != Scope::User {
-                    return Err("プロジェクト単位のプラグインは、まだ切り替えられません".into());
+                    return Err(text!(
+                        "プロジェクト単位のプラグインは、まだ切り替えられません",
+                        "acm cannot switch a project's plugins yet"
+                    ));
                 }
                 if !claude && !key.contains('@') {
-                    return Err("marketplace を通さずに入れたプラグインは、状態が config.json(acm は読まない)に記録されるため、切り替えた結果を確かめられません".into());
+                    return Err(text!(
+                        "marketplace を通さずに入れたプラグインは、状態が config.json(acm は読まない)に記録されるため、切り替えた結果を確かめられません",
+                        "A plugin installed without a marketplace keeps its state in config.json (which acm does not read), so acm cannot check the result of a switch"
+                    ));
                 }
                 if !valid_plugin_key(key) {
-                    return Err("プラグインの名前に使えない文字が含まれるため、CLI に渡しません".into());
+                    return Err(bad_plugin_name());
                 }
                 let (state, label, program, dir) = if claude {
                     (cli.claude, "Claude Code", "claude", "~/.claude")
@@ -227,50 +334,64 @@ fn method(a: &Asset, r: &Reader, cli: CliFound) -> Result<Method, Text> {
                 match state {
                     CliState::Ready if claude => Ok(Method::ClaudePlugin),
                     CliState::Ready => Ok(Method::CopilotPlugin),
-                    CliState::Missing => Err(Text::from(format!(
-                        "{label} の CLI({program})が見つかりません"
-                    ))),
-                    CliState::Moved(var) => Err(Text::from(format!(
-                        "環境変数 {var} が設定されているため、CLI({program})が書く場所と acm が読む場所({dir})が食い違います。切り替えられません"
-                    ))),
+                    CliState::Missing => Err(text!(
+                        "{label} の CLI({program})が見つかりません",
+                        "The {label} CLI ({program}) was not found",
+                        label = label,
+                        program = program,
+                    )),
+                    CliState::Moved(var) => Err(text!(
+                        "環境変数 {var} が設定されているため、CLI({program})が書く場所と acm が読む場所({dir})が食い違います。切り替えられません",
+                        "The environment variable {var} is set, so the CLI ({program}) writes somewhere other than where acm reads ({dir}). acm cannot switch it",
+                        var = var,
+                        program = program,
+                        dir = dir,
+                    )),
                 }
             }
-            _ => Err(PLUGIN_CLI.into()),
+            _ => Err(plugin_cli()),
         },
-        _ if a.scope != Scope::User && a.kind != Kind::Mcp => {
-            Err("プロジェクト単位の資産は、まだ切り替えられません".into())
-        }
+        _ if a.scope != Scope::User && a.kind != Kind::Mcp => Err(text!(
+            "プロジェクト単位の資産は、まだ切り替えられません",
+            "acm cannot switch a project's assets yet"
+        )),
         Kind::Skill => Ok(match h {
             HarnessId::Claude => Method::ClaudeSkill,
             HarnessId::Copilot => Method::CopilotSkill,
             HarnessId::Opencode => Method::OpencodeSkill,
             HarnessId::Codex => Method::CodexSkill,
-            HarnessId::Strata => return Err(STRATA.into()),
+            HarnessId::Strata => return Err(strata()),
         }),
         Kind::Command => match h {
             HarnessId::Claude => {
                 if seen_for(a, h).is_some_and(|p| top_level_command(p)) {
                     Ok(Method::ClaudeSkill)
                 } else {
-                    Err("フォルダーの中のコマンドは、名前の付け方を確かめていないため、まだ切り替えられません".into())
+                    Err(text!(
+                        "フォルダーの中のコマンドは、名前の付け方を確かめていないため、まだ切り替えられません",
+                        "acm cannot switch a command in a subfolder yet (it has not checked how those are named)"
+                    ))
                 }
             }
             HarnessId::Opencode | HarnessId::Codex => Ok(Method::StashFile),
-            _ => Err("このハーネスのコマンドは、まだ切り替えられません".into()),
+            _ => Err(text!(
+                "このハーネスのコマンドは、まだ切り替えられません",
+                "acm cannot switch this harness's commands yet"
+            )),
         },
         Kind::Agent => match h {
             HarnessId::Claude => Ok(Method::ClaudeAgent),
             HarnessId::Opencode => match &a.origin {
                 Origin::Files {
                     fm_disabled: true, ..
-                } => Err(
-                    "ファイルの frontmatter(disable: true)で無効になっているため、acm では切り替えません"
-                        .into(),
-                ),
+                } => Err(text!(
+                    "ファイルの frontmatter(disable: true)で無効になっているため、acm では切り替えません",
+                    "The file's frontmatter (disable: true) disables it, so acm does not switch it"
+                )),
                 _ => Ok(Method::OpencodeAgent),
             },
             HarnessId::Copilot | HarnessId::Codex => Ok(Method::StashFile),
-            HarnessId::Strata => Err(STRATA.into()),
+            HarnessId::Strata => Err(strata()),
         },
         Kind::Mcp => match &a.origin {
             Origin::Mcp {
@@ -282,10 +403,16 @@ fn method(a: &Asset, r: &Reader, cli: CliFound) -> Result<Method, Text> {
                 McpForm::ClaudeMcpJson => Ok(Method::ClaudeMcpJson),
                 McpForm::OpencodeV1 | McpForm::OpencodeV2 => Ok(Method::OpencodeMcp),
                 McpForm::Codex => Ok(Method::CodexMcp),
-                McpForm::VsCode => Err("VS Code の mcp.json は、まだ切り替えられません".into()),
-                McpForm::Strata => Err(STRATA.into()),
+                McpForm::VsCode => Err(text!(
+                    "VS Code の mcp.json は、まだ切り替えられません",
+                    "acm cannot switch VS Code's mcp.json yet"
+                )),
+                McpForm::Strata => Err(strata()),
             },
-            _ => Err("切り替え方が分かりません".into()),
+            _ => Err(text!(
+                "切り替え方が分かりません",
+                "acm does not know how to switch it"
+            )),
         },
     }
 }
@@ -375,27 +502,58 @@ impl<'a> Builder<'a> {
         self.display.path(p)
     }
 
+    /// An edit of `path` that could not be made: what is in the file, then
+    /// why acm leaves it (two sentences).
     fn edit_err(&self, path: &Path, e: EditError) -> PlanError {
-        match e {
-            EditError::Parse => PlanError::Write(WriteError::Parse(
-                self.shown(path),
-                "形式が正しくありません".into(),
-            )),
-            EditError::Duplicate(_) => PlanError::refused(Text::from(format!(
-                "{} の {e}。どちらが使われているか決められないため、書き換えません",
-                self.shown(path)
-            ))),
-            EditError::NotFound(_) => PlanError::refused(Text::from(format!(
-                "{} の {e}。書き換える場所が無いため、書き換えません",
-                self.shown(path)
-            ))),
-            EditError::NotObject(_) | EditError::NotArray(_) => {
-                PlanError::refused(Text::from(format!(
-                    "{} の {e}。acm が印を書く場所が想定と違う形(1 つの値など)で書かれているため、書き換えません",
-                    self.shown(path)
-                )))
+        let p = self.shown(path);
+        let (fact, why) = match e {
+            EditError::Parse => {
+                return PlanError::Write(WriteError::Parse(
+                    p,
+                    text!("形式が正しくありません", "not valid JSON"),
+                ));
             }
-        }
+            EditError::Duplicate(at) => (
+                text!(
+                    "{p} の {at} に同じキーが 2 つ以上あります。",
+                    "{at} appears more than once in {p}.",
+                    p = p,
+                    at = at,
+                ),
+                text!(
+                    "どちらが使われているか決められないため、書き換えません。",
+                    "acm cannot tell which one is used, so it does not rewrite the file."
+                ),
+            ),
+            EditError::NotFound(at) => (
+                text!(
+                    "{p} の {at} が見つかりません。",
+                    "{at} was not found in {p}.",
+                    p = p,
+                    at = at,
+                ),
+                no_place(),
+            ),
+            EditError::NotObject(at) => (
+                text!(
+                    "{p} の {at} がオブジェクトではありません。",
+                    "{at} in {p} is not an object.",
+                    p = p,
+                    at = at,
+                ),
+                json_shape(),
+            ),
+            EditError::NotArray(at) => (
+                text!(
+                    "{p} の {at} が配列ではありません。",
+                    "{at} in {p} is not an array.",
+                    p = p,
+                    at = at,
+                ),
+                json_shape(),
+            ),
+        };
+        PlanError::Refused(vec![fact, why])
     }
 
     /// Index of the work for `path`, loading it on first use.
@@ -411,25 +569,23 @@ impl<'a> Builder<'a> {
                 String::from_utf8(b.clone()).map_err(|_| {
                     PlanError::Write(WriteError::Parse(
                         self.shown(path),
-                        "UTF-8 ではありません".into(),
+                        text!("UTF-8 ではありません", "not UTF-8"),
                     ))
                 })?,
                 false,
             ),
             Snap::Absent if create_ok => (if toml { String::new() } else { "{}".into() }, true),
             Snap::Absent => {
-                return Err(PlanError::refused(Text::from(format!(
-                    "{} がありません",
-                    self.shown(path)
-                ))));
+                return Err(PlanError::refused(missing(&self.shown(path))));
             }
             // `check_path` refuses links; a link that appeared since is
             // refused here too (never written through).
             Snap::Link { .. } => {
-                return Err(PlanError::Write(WriteError::Link(Text::from(format!(
-                    "{} はリンクのため書き込みません(リンク先を書き換えることになるため)",
-                    self.shown(path)
-                )))));
+                return Err(PlanError::Write(WriteError::Link(text!(
+                    "{p} はリンクのため書き込みません(リンク先を書き換えることになるため)",
+                    "{p} is a link, so acm does not write it (that would rewrite what it points to)",
+                    p = self.shown(path),
+                ))));
             }
         };
         let body = if toml {
@@ -440,10 +596,11 @@ impl<'a> Builder<'a> {
             let mixed = body.matches('\r').count() != crlf_count
                 || (crlf && body.matches('\n').count() != crlf_count);
             if mixed {
-                return Err(PlanError::refused(Text::from(format!(
-                    "{} は改行コード(CRLF と LF)が混ざっているため、書式を保てません。書き換えません",
-                    self.shown(path)
-                ))));
+                return Err(PlanError::refused(text!(
+                    "{p} は改行コード(CRLF と LF)が混ざっているため、書式を保てません。書き換えません",
+                    "{p} mixes line ends (CRLF and LF), so acm cannot keep its format. acm does not rewrite it",
+                    p = self.shown(path),
+                )));
             }
             let normalized = if crlf {
                 body.replace("\r\n", "\n")
@@ -453,7 +610,7 @@ impl<'a> Builder<'a> {
             let doc: DocumentMut = normalized.parse().map_err(|_| {
                 PlanError::Write(WriteError::Parse(
                     self.shown(path),
-                    "TOML の形式が正しくありません".into(),
+                    text!("TOML の形式が正しくありません", "not valid TOML"),
                 ))
             })?;
             let value = parse_toml(text.as_bytes()).unwrap_or_else(|| json!({}));
@@ -477,8 +634,10 @@ impl<'a> Builder<'a> {
             if !jsonc_file && !created && serde_json::from_str::<Value>(&text).is_err() {
                 return Err(PlanError::Write(WriteError::Parse(
                     self.shown(path),
-                    "JSON として読めないので切り替えません。先頭の BOM やコメントも読めません"
-                        .into(),
+                    text!(
+                        "JSON として読めないので切り替えません。先頭の BOM やコメントも読めません",
+                        "it cannot be read as JSON, so acm does not switch it. A byte order mark at the start or a comment cannot be read either"
+                    ),
                 )));
             }
             let w = JsonWork::parse(&text).map_err(|e| self.edit_err(path, e))?;
@@ -499,7 +658,7 @@ impl<'a> Builder<'a> {
         let i = self.load(path, create_ok, false)?;
         match self.works[i].body {
             Body::Json { .. } => Ok(i),
-            Body::Toml { .. } => Err(PlanError::refused("形式が違います".into())),
+            Body::Toml { .. } => Err(wrong_format()),
         }
     }
 
@@ -511,7 +670,7 @@ impl<'a> Builder<'a> {
     ) -> Result<T, PlanError> {
         let path = self.works[i].path.clone();
         let Body::Json { w, .. } = &mut self.works[i].body else {
-            return Err(PlanError::refused("形式が違います".into()));
+            return Err(wrong_format());
         };
         f(w).map_err(|e| self.edit_err(&path, e))
     }
@@ -527,21 +686,18 @@ impl<'a> Builder<'a> {
         self.load(path, false, true)
     }
 
+    /// Runs `f` on the TOML work `i`, mapping a shape it does not expect to
+    /// a refusal of two sentences (what is in the file, why acm leaves it).
     fn with_toml<T>(
         &mut self,
         i: usize,
-        f: impl FnOnce(&mut DocumentMut, &mut Value) -> Result<T, String>,
+        f: impl FnOnce(&mut DocumentMut, &mut Value) -> Result<T, TomlShape>,
     ) -> Result<T, PlanError> {
         let path = self.works[i].path.clone();
         let Body::Toml { doc, value, .. } = &mut self.works[i].body else {
-            return Err(PlanError::refused("形式が違います".into()));
+            return Err(wrong_format());
         };
-        f(doc, value).map_err(|e| {
-            PlanError::refused(Text::from(format!(
-                "{} の {e}。acm が印を書く場所が想定と違う形で書かれているため、書き換えません",
-                self.display.path(&path)
-            )))
-        })
+        f(doc, value).map_err(|e| e.refusal(&self.display.path(&path)))
     }
 
     fn ledger(&mut self) -> Result<&mut Ledger, PlanError> {
@@ -561,11 +717,7 @@ impl<'a> Builder<'a> {
             let shown = self.display.path(&w.path);
             let (after, format) = match &w.body {
                 Body::Json { w: work, strict } => {
-                    work.check(*strict).map_err(|_| {
-                        PlanError::refused(Text::from(format!(
-                            "{shown} を書き換えると、変えるキー以外まで変わってしまいます(コメントや書式の位置のため)。安全に書き換えられないので、書き換えません"
-                        )))
-                    })?;
+                    work.check(*strict).map_err(|_| not_kept(&shown))?;
                     let empty = work.value().as_object().is_some_and(Map::is_empty);
                     let after = if w.created && empty {
                         Snap::Absent
@@ -588,9 +740,7 @@ impl<'a> Builder<'a> {
                         text.insert(0, '\u{feff}');
                     }
                     if parse_toml(text.as_bytes()).as_ref() != Some(value) {
-                        return Err(PlanError::refused(Text::from(format!(
-                            "{shown} を書き換えると、変えるキー以外まで変わってしまいます(コメントや書式の位置のため)。安全に書き換えられないので、書き換えません"
-                        ))));
+                        return Err(not_kept(&shown));
                     }
                     (Snap::File(text.into_bytes()), Format::Toml)
                 }
@@ -625,16 +775,27 @@ impl<'a> Builder<'a> {
         {
             let after = Snap::File(ledger::to_bytes(&book));
             if after != before {
+                let n = book.entries.len();
+                let summary = if n == 1 {
+                    text!(
+                        "台帳を更新します({n} 件を記録)",
+                        "Updates the ledger ({n} entry recorded)",
+                        n = n,
+                    )
+                } else {
+                    text!(
+                        "台帳を更新します({n} 件を記録)",
+                        "Updates the ledger ({n} entries recorded)",
+                        n = n,
+                    )
+                };
                 out.push(Change {
                     path: self.paths.ledger_file(),
                     before,
                     after,
                     format: Format::Json,
                     role: Role::Ledger,
-                    summary: Some(Text::from(format!(
-                        "台帳を更新します({} 件を記録)",
-                        book.entries.len()
-                    ))),
+                    summary: Some(summary),
                     warning: None,
                 });
             }
@@ -645,29 +806,92 @@ impl<'a> Builder<'a> {
 
 // ---- TOML helpers -------------------------------------------------------------
 
+/// How a TOML file is not shaped the way acm writes its mark. The keys are
+/// dotted (`skills.config`) and the file's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TomlShape {
+    /// Not there (or not a table where one is needed).
+    Missing(String),
+    NotTable(String),
+    TopNotTable,
+    /// Not an array of tables (`[[key]]`).
+    NotArrayOfTables(String),
+    NotArray(String),
+}
+
+impl TomlShape {
+    /// The refusal for the file `p` (`~` form): what is in it, then why
+    /// acm leaves it.
+    fn refusal(&self, p: &str) -> PlanError {
+        let fact = match self {
+            TomlShape::Missing(key) => text!(
+                "{p} の {key} が見つかりません。",
+                "{key} was not found in {p}.",
+                p = p,
+                key = key,
+            ),
+            TomlShape::NotTable(key) => text!(
+                "{p} の {key} が表ではありません。",
+                "{key} in {p} is not a table.",
+                p = p,
+                key = key,
+            ),
+            TomlShape::TopNotTable => text!(
+                "{p} の最上位が表ではありません。",
+                "The top level of {p} is not a table.",
+                p = p,
+            ),
+            TomlShape::NotArrayOfTables(key) => text!(
+                "{p} の {key} が [[{key}]] の形ではありません。",
+                "{key} in {p} is not written as [[{key}]].",
+                p = p,
+                key = key,
+            ),
+            TomlShape::NotArray(key) => text!(
+                "{p} の {key} が配列ではありません。",
+                "{key} in {p} is not an array.",
+                p = p,
+                key = key,
+            ),
+        };
+        PlanError::Refused(vec![
+            fact,
+            text!(
+                "acm が印を書く場所が想定と違う形で書かれているため、書き換えません。",
+                "The place acm writes its mark to has a shape it does not expect, so acm does not rewrite the file."
+            ),
+        ])
+    }
+}
+
 fn toml_table<'d>(
     doc: &'d mut DocumentMut,
     path: &[&str],
-) -> Result<&'d mut dyn TableLike, String> {
+) -> Result<&'d mut dyn TableLike, TomlShape> {
     let mut t: &mut dyn TableLike = doc.as_table_mut();
     for (i, key) in path.iter().enumerate() {
         t = t
             .get_mut(key)
             .and_then(Item::as_table_like_mut)
-            .ok_or_else(|| format!("{} が見つかりません", path[..=i].join(".")))?;
+            .ok_or_else(|| TomlShape::Missing(path[..=i].join(".")))?;
     }
     Ok(t)
 }
 
-fn value_table<'v>(v: &'v mut Value, path: &[&str]) -> Result<&'v mut Map<String, Value>, String> {
+fn value_table<'v>(
+    v: &'v mut Value,
+    path: &[&str],
+) -> Result<&'v mut Map<String, Value>, TomlShape> {
     let mut cur = v;
-    for key in path {
+    for (i, key) in path.iter().enumerate() {
         cur = cur
             .get_mut(*key)
-            .ok_or_else(|| format!("{key} が見つかりません"))?;
+            .ok_or_else(|| TomlShape::Missing(path[..=i].join(".")))?;
     }
-    cur.as_object_mut()
-        .ok_or_else(|| "表ではありません".to_string())
+    cur.as_object_mut().ok_or_else(|| match path {
+        [] => TomlShape::TopNotTable,
+        _ => TomlShape::NotTable(path.join(".")),
+    })
 }
 
 /// Sets a boolean, keeping the old value's spacing and comment.
@@ -686,18 +910,27 @@ fn toml_set_bool(t: &mut dyn TableLike, key: &str, b: bool) {
 
 const SKILL_RULE_KEYS: [&str; 2] = ["name", "enabled"];
 
-fn codex_rules(doc: &mut DocumentMut) -> Result<Option<&mut ArrayOfTables>, String> {
+/// `skills`, `skills.config`: the keys of Codex's skill rules.
+const SKILLS: &str = "skills";
+const SKILLS_CONFIG: &str = "skills.config";
+
+fn codex_rules(doc: &mut DocumentMut) -> Result<Option<&mut ArrayOfTables>, TomlShape> {
     let Some(skills) = doc.get_mut("skills") else {
         return Ok(None);
     };
     let skills = skills
         .as_table_like_mut()
-        .ok_or("skills が表ではありません")?;
+        .ok_or_else(|| TomlShape::NotTable(SKILLS.into()))?;
     match skills.get_mut("config") {
         None => Ok(None),
         Some(Item::ArrayOfTables(a)) => Ok(Some(a)),
-        Some(_) => Err("skills.config が [[skills.config]] の形ではありません".into()),
+        Some(_) => Err(TomlShape::NotArrayOfTables(SKILLS_CONFIG.into())),
     }
+}
+
+/// `[[skills.config]]` of `doc`, which must be there.
+fn codex_rules_there(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables, TomlShape> {
+    codex_rules(doc)?.ok_or_else(|| TomlShape::Missing(SKILLS_CONFIG.into()))
 }
 
 fn codex_push_rule(
@@ -705,7 +938,7 @@ fn codex_push_rule(
     value: &mut Value,
     name: &str,
     enabled: bool,
-) -> Result<(), String> {
+) -> Result<(), TomlShape> {
     if doc.get("skills").is_none() {
         let mut t = Table::new();
         t.set_implicit(true);
@@ -714,35 +947,35 @@ fn codex_push_rule(
     let skills = doc
         .get_mut("skills")
         .and_then(Item::as_table_like_mut)
-        .ok_or("skills が表ではありません")?;
+        .ok_or_else(|| TomlShape::NotTable(SKILLS.into()))?;
     if skills.get("config").is_none() {
         skills.insert("config", Item::ArrayOfTables(ArrayOfTables::new()));
     }
     let Some(Item::ArrayOfTables(rules)) = skills.get_mut("config") else {
-        return Err("skills.config が [[skills.config]] の形ではありません".into());
+        return Err(TomlShape::NotArrayOfTables(SKILLS_CONFIG.into()));
     };
     let mut t = Table::new();
     t.insert("name", toml_edit::value(name));
     t.insert("enabled", toml_edit::value(enabled));
     rules.push(t);
 
-    let obj = value.as_object_mut().ok_or("最上位が表ではありません")?;
+    let obj = value.as_object_mut().ok_or(TomlShape::TopNotTable)?;
     let skills = obj
         .entry("skills")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or("skills が表ではありません")?;
+        .ok_or_else(|| TomlShape::NotTable(SKILLS.into()))?;
     skills
         .entry("config")
         .or_insert_with(|| json!([]))
         .as_array_mut()
-        .ok_or("skills.config が配列ではありません")?
+        .ok_or_else(|| TomlShape::NotArray(SKILLS_CONFIG.into()))?
         .push(json!({"name": name, "enabled": enabled}));
     Ok(())
 }
 
-fn codex_remove_rule(doc: &mut DocumentMut, value: &mut Value, ix: usize) -> Result<(), String> {
-    let rules = codex_rules(doc)?.ok_or("skills.config が見つかりません")?;
+fn codex_remove_rule(doc: &mut DocumentMut, value: &mut Value, ix: usize) -> Result<(), TomlShape> {
+    let rules = codex_rules_there(doc)?;
     rules.remove(ix);
     let now_empty = rules.is_empty();
     if now_empty {
@@ -756,14 +989,14 @@ fn codex_remove_rule(doc: &mut DocumentMut, value: &mut Value, ix: usize) -> Res
     let arr = skills
         .get_mut("config")
         .and_then(Value::as_array_mut)
-        .ok_or("skills.config が配列ではありません")?;
+        .ok_or_else(|| TomlShape::NotArray(SKILLS_CONFIG.into()))?;
     arr.remove(ix);
     if arr.is_empty() {
         skills.shift_remove("config");
         if skills.is_empty() {
             value
                 .as_object_mut()
-                .ok_or("最上位が表ではありません")?
+                .ok_or(TomlShape::TopNotTable)?
                 .shift_remove("skills");
         }
     }
@@ -788,9 +1021,11 @@ fn toml_key_commented(t: &dyn TableLike, key: &str) -> bool {
 
 /// Rule `ix` of `[[skills.config]]` carries a comment (above its header, or
 /// on one of its lines).
-fn codex_rule_commented(doc: &mut DocumentMut, ix: usize) -> Result<bool, String> {
-    let rules = codex_rules(doc)?.ok_or("skills.config が見つかりません")?;
-    let t = rules.get(ix).ok_or("skills.config が見つかりません")?;
+fn codex_rule_commented(doc: &mut DocumentMut, ix: usize) -> Result<bool, TomlShape> {
+    let rules = codex_rules_there(doc)?;
+    let t = rules
+        .get(ix)
+        .ok_or_else(|| TomlShape::Missing(SKILLS_CONFIG.into()))?;
     let header = has_hash(t.decor().prefix()) || has_hash(t.decor().suffix());
     Ok(header || t.iter().any(|(k, _)| toml_key_commented(t, k)))
 }
@@ -801,16 +1036,17 @@ fn codex_set_rule(
     value: &mut Value,
     ix: usize,
     on: bool,
-) -> Result<(), String> {
-    let rules = codex_rules(doc)?.ok_or("skills.config が見つかりません")?;
-    let t = rules.get_mut(ix).ok_or("skills.config が見つかりません")?;
+) -> Result<(), TomlShape> {
+    let gone = || TomlShape::Missing(SKILLS_CONFIG.into());
+    let rules = codex_rules_there(doc)?;
+    let t = rules.get_mut(ix).ok_or_else(gone)?;
     toml_set_bool(t, "enabled", on);
     value
         .get_mut("skills")
         .and_then(|s| s.get_mut("config"))
         .and_then(|c| c.get_mut(ix))
         .and_then(Value::as_object_mut)
-        .ok_or("skills.config が見つかりません")?
+        .ok_or_else(gone)?
         .insert("enabled".into(), json!(on));
     Ok(())
 }
@@ -825,9 +1061,10 @@ fn codex_reaches(
     if codex::State::from_config(config).skill_enabled(names, files) == Some(on) {
         Ok(())
     } else {
-        Err(PlanError::refused(
-            "Codex のほかの規則が優先されるため、切り替えられません".into(),
-        ))
+        Err(PlanError::refused(text!(
+            "Codex のほかの規則が優先されるため、切り替えられません",
+            "Another Codex rule takes precedence, so acm cannot switch it"
+        )))
     }
 }
 
@@ -863,9 +1100,10 @@ fn opencode_files(b: &mut Builder<'_>) -> Result<Vec<usize>, PlanError> {
         }
     }
     if out.is_empty() {
-        return Err(PlanError::refused(
-            "OpenCode の設定ファイル(opencode.json / opencode.jsonc)がありません".into(),
-        ));
+        return Err(PlanError::refused(text!(
+            "OpenCode の設定ファイル(opencode.json / opencode.jsonc)がありません",
+            "There is no OpenCode settings file (opencode.json / opencode.jsonc)"
+        )));
     }
     Ok(out)
 }
@@ -896,9 +1134,12 @@ fn plan_one(
                 .and_then(Value::as_str)
                 .map(str::to_string);
             if !on && let Some(v) = old.filter(|v| !v.eq_ignore_ascii_case("off")) {
-                b.notes.push(Text::from(format!(
-                    "Claude Code の「{name}」には skillOverrides の「{v}」があります。無効にすると「off」に置き換わり、有効に戻すと既定(on)になります"
-                )));
+                b.notes.push(text!(
+                    "Claude Code の「{name}」には skillOverrides の「{v}」があります。無効にすると「off」に置き換わり、有効に戻すと既定(on)になります",
+                    "In Claude Code, skillOverrides has “{v}” for “{name}”. Disabling replaces it with “off”; enabling it again leaves the default (on)",
+                    name = name,
+                    v = v,
+                ));
             }
             b.with_json(i, |w| {
                 let at = [k("skillOverrides")];
@@ -1014,14 +1255,17 @@ fn plan_one(
                             w.set(&[k("permission"), k("skill")], &name, json!("allow"))
                         })?,
                     }
-                    b.notes.push(Text::from(format!(
-                        "OpenCode では、ほかの規則が「{name}」を拒否しているため、名前で許可する規則を足します"
-                    )));
+                    b.notes.push(text!(
+                        "OpenCode では、ほかの規則が「{name}」を拒否しているため、名前で許可する規則を足します",
+                        "In OpenCode, another rule denies “{name}”, so acm adds a rule that allows it by name",
+                        name = name,
+                    ));
                 }
                 if opencode_state(b, &files).skill_denied(&names) {
-                    return Err(PlanError::refused(
-                        "OpenCode のほかの規則が優先されるため、有効にできません".into(),
-                    ));
+                    return Err(PlanError::refused(text!(
+                        "OpenCode のほかの規則が優先されるため、有効にできません",
+                        "Another OpenCode rule takes precedence, so acm cannot enable it"
+                    )));
                 }
             } else {
                 if v2.is_none() {
@@ -1033,20 +1277,24 @@ fn plan_one(
                         .and_then(Value::as_str)
                         .map(str::to_string);
                     if let Some(v) = old.filter(|v| !v.eq_ignore_ascii_case("deny")) {
-                        b.notes.push(Text::from(format!(
-                            "OpenCode の「{name}」には permission.skill の「{v}」があります。無効にすると「deny」に置き換わり(末尾へ移ります)、有効に戻すとその規則は無くなります"
-                        )));
+                        b.notes.push(text!(
+                            "OpenCode の「{name}」には permission.skill の「{v}」があります。無効にすると「deny」に置き換わり(末尾へ移ります)、有効に戻すとその規則は無くなります",
+                            "In OpenCode, permission.skill has “{v}” for “{name}”. Disabling replaces it with “deny” (moved to the end); enabling it again removes that rule",
+                            name = name,
+                            v = v,
+                        ));
                     }
                 }
                 match v2 {
                     Some(i) => b.with_json(i, |w| w.push(&[k("permissions")], rule("deny")))?,
                     None => b.with_json(target, |w| {
-                        if w.get(&[k("permission")]).is_some_and(|p| !p.is_object()) {
-                            return Err(EditError::NotObject("permission".into()));
+                        let permission = [k("permission")];
+                        if w.get(&permission).is_some_and(|p| !p.is_object()) {
+                            return Err(EditError::NotObject(path_label(&permission)));
                         }
                         let skill = [k("permission"), k("skill")];
                         if w.get(&skill).is_some_and(|p| !p.is_object()) {
-                            return Err(EditError::NotObject("permission.skill".into()));
+                            return Err(EditError::NotObject(path_label(&skill)));
                         }
                         // The last matching rule wins: put it last.
                         if w.get(&[k("permission"), k("skill"), k(&name)]).is_some() {
@@ -1057,9 +1305,10 @@ fn plan_one(
                     })?,
                 }
                 if !opencode_state(b, &files).skill_denied(&names) {
-                    return Err(PlanError::refused(
-                        "OpenCode のほかの規則が優先されるため、無効にできません".into(),
-                    ));
+                    return Err(PlanError::refused(text!(
+                        "OpenCode のほかの規則が優先されるため、無効にできません",
+                        "Another OpenCode rule takes precedence, so acm cannot disable it"
+                    )));
                 }
             }
         }
@@ -1101,9 +1350,10 @@ fn plan_one(
                 })?;
             }
             if opencode_state(b, &files).agent_disabled(&names) == on {
-                return Err(PlanError::refused(
-                    "OpenCode のほかの設定が優先されるため、切り替えられません".into(),
-                ));
+                return Err(PlanError::refused(text!(
+                    "OpenCode のほかの設定が優先されるため、切り替えられません",
+                    "Another OpenCode setting takes precedence, so acm cannot switch it"
+                )));
             }
         }
         Method::CodexSkill => {
@@ -1152,9 +1402,11 @@ fn plan_one(
                 }
                 if enabled_now(b) == Some(false) {
                     b.with_toml(i, |doc, v| codex_push_rule(doc, v, &name, true))?;
-                    b.notes.push(Text::from(format!(
-                        "Codex では、ほかの規則が「{name}」を無効にしているため、有効にする規則を最後に足します"
-                    )));
+                    b.notes.push(text!(
+                        "Codex では、ほかの規則が「{name}」を無効にしているため、有効にする規則を最後に足します",
+                        "In Codex, another rule disables “{name}”, so acm adds a rule that enables it at the end",
+                        name = name,
+                    ));
                 }
             } else {
                 b.with_toml(i, |doc, v| codex_push_rule(doc, v, &name, false))?;
@@ -1169,7 +1421,10 @@ fn plan_one(
                 ..
             } = &a.origin
             else {
-                return Err(PlanError::refused("プロジェクトが分かりません".into()));
+                return Err(PlanError::refused(text!(
+                    "プロジェクトが分かりません",
+                    "acm cannot tell which project it belongs to"
+                )));
             };
             // `/mcp`'s own switch: it names local and `.mcp.json` servers
             // alike (the `disabledMcpjsonServers` there is an older form that
@@ -1193,16 +1448,22 @@ fn plan_one(
                     Ok(())
                 } else {
                     if !w.get(&proj).is_some_and(Value::is_object) {
-                        return Err(EditError::NotFound(format!("projects[{project}]")));
+                        return Err(EditError::NotFound(text!(
+                            "projects[{project}]",
+                            "projects[{project}]",
+                            project = project,
+                        )));
                     }
                     w.ensure_array(&proj, list)?;
                     w.push(&p, json!(server))
                 }
             })?;
             if m == Method::ClaudeMcpJson && on && !approved {
-                b.notes.push(Text::from(format!(
-                    "「{server}」は承認の記録が無いため、Claude Code が次に読み込むときに使うかどうかを尋ねます"
-                )));
+                b.notes.push(text!(
+                    "「{server}」は承認の記録が無いため、Claude Code が次に読み込むときに使うかどうかを尋ねます",
+                    "“{server}” has no record of approval, so Claude Code will ask whether to use it the next time it loads it",
+                    server = server,
+                ));
                 return Ok(None);
             }
         }
@@ -1214,7 +1475,7 @@ fn plan_one(
                 ..
             } = &a.origin
             else {
-                return Err(PlanError::refused("設定ファイルが分かりません".into()));
+                return Err(config_file_unknown());
             };
             let i = b.json(config, false)?;
             let obj: Vec<Seg> = if *form == McpForm::OpencodeV2 {
@@ -1246,7 +1507,7 @@ fn plan_one(
         }
         Method::CodexMcp => {
             let Origin::Mcp { name: server, .. } = &a.origin else {
-                return Err(PlanError::refused("設定が分かりません".into()));
+                return Err(config_unknown());
             };
             let i = b.toml(&paths.codex_config())?;
             b.with_toml(i, |doc, v| {
@@ -1271,12 +1532,12 @@ fn plan_one(
         }
         Method::CodexPlugin => {
             let Origin::Plugin { key, .. } = &a.origin else {
-                return Err(PlanError::refused("設定が分かりません".into()));
+                return Err(config_unknown());
             };
             let i = b.toml(&paths.codex_config())?;
             b.with_toml(i, |doc, v| {
                 let t = toml_table(doc, &["plugins", key])
-                    .map_err(|_| format!("plugins.\"{key}\" が見つかりません"))?;
+                    .map_err(|_| TomlShape::Missing(format!("plugins.\"{key}\"")))?;
                 toml_set_bool(t, "enabled", on);
                 value_table(v, &["plugins", key])?.insert("enabled".into(), json!(on));
                 Ok(())
@@ -1284,12 +1545,13 @@ fn plan_one(
         }
         Method::ClaudePlugin | Method::CopilotPlugin => {
             let Origin::Plugin { key, .. } = &a.origin else {
-                return Err(PlanError::refused("プラグインの記録が分かりません".into()));
+                return Err(PlanError::refused(text!(
+                    "プラグインの記録が分かりません",
+                    "acm cannot find the plugin's record"
+                )));
             };
             if !valid_plugin_key(key) {
-                return Err(PlanError::refused(
-                    "プラグインの名前に使えない文字が含まれるため、CLI に渡しません".into(),
-                ));
+                return Err(PlanError::refused(bad_plugin_name()));
             }
             let claude = m == Method::ClaudePlugin;
             let file = if claude {
@@ -1324,14 +1586,18 @@ fn plan_one(
                 file,
                 key: vec!["enabledPlugins".into(), key.clone()],
             });
-            b.notes.push(Text::from(format!(
-                "{} の公式の CLI で切り替えます。acm は設定ファイルを書かず、実行の後に結果を確かめます",
-                h.name()
-            )));
+            // The screen says on its own that the command runs without a
+            // shell and that a failed run is not undone; this says who
+            // switches it and that the result is checked.
+            b.notes.push(text!(
+                "{h} の公式の CLI で切り替えます。acm は設定ファイルを書かず、実行の後に結果を確かめます",
+                "The official {h} CLI switches it. acm does not write the settings file itself; it checks the result after the run",
+                h = h,
+            ));
         }
         Method::StashMember => {
             if on {
-                return Err(PlanError::Nothing("すでに有効です".into()));
+                return Err(PlanError::Nothing(already_on()));
             }
             let Origin::Mcp {
                 config,
@@ -1339,18 +1605,16 @@ fn plan_one(
                 ..
             } = &a.origin
             else {
-                return Err(PlanError::refused("設定ファイルが分かりません".into()));
+                return Err(config_file_unknown());
             };
             let i = b.json(config, false)?;
             let at = [k("mcpServers")];
             let value = b
                 .with_json(i, |w| Ok(w.get(&[k("mcpServers"), k(server)]).cloned()))?
-                .ok_or_else(|| {
-                    PlanError::refused(Text::from(format!("「{server}」が設定にありません")))
-                })?;
-            let removed = b.with_json(i, |w| w.remove(&at, server))?.ok_or_else(|| {
-                PlanError::refused(Text::from(format!("「{server}」が設定にありません")))
-            })?;
+                .ok_or_else(|| server_gone(server))?;
+            let removed = b
+                .with_json(i, |w| w.remove(&at, server))?
+                .ok_or_else(|| server_gone(server))?;
             let entry = Entry {
                 id: engine::new_id(),
                 asset_id: a.id.clone(),
@@ -1368,18 +1632,22 @@ fn plan_one(
                 },
             };
             b.ledger()?.entries.push(entry);
-            b.notes.push(Text::from(format!(
-                "{} には、この MCP サーバーを全体で無効にする印がありません。設定から項目を外して ~/.acm/disabled/ledger.json に記録し、有効にするときに同じ場所へ戻します",
-                h.name()
-            )));
+            b.notes.push(text!(
+                "{h} には、この MCP サーバーを全体で無効にする印がありません。設定から項目を外して ~/.acm/disabled/ledger.json に記録し、有効にするときに同じ場所へ戻します",
+                "{h} has no setting that disables this MCP server everywhere. acm takes the entry out of the settings and records it in ~/.acm/disabled/ledger.json; enabling it puts it back in the same place",
+                h = h,
+            ));
         }
         Method::StashFile => {
             if on {
-                return Err(PlanError::Nothing("すでに有効です".into()));
+                return Err(PlanError::Nothing(already_on()));
             }
-            let path = seen_for(a, h)
-                .cloned()
-                .ok_or_else(|| PlanError::refused("置き場所が分かりません".into()))?;
+            let path = seen_for(a, h).cloned().ok_or_else(|| {
+                PlanError::refused(text!(
+                    "置き場所が分かりません",
+                    "acm cannot tell where it is"
+                ))
+            })?;
             engine::check_path(paths, &b.fs, &path, true)?;
             let snap = engine::snap_of(paths, &b.fs, &path)?;
             let id = engine::new_id();
@@ -1387,7 +1655,12 @@ fn plan_one(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .filter(|n| ledger::is_plain_name(n))
-                .ok_or_else(|| PlanError::refused("ファイル名が分かりません".into()))?;
+                .ok_or_else(|| {
+                    PlanError::refused(text!(
+                        "ファイル名が分かりません",
+                        "acm cannot tell the file's name"
+                    ))
+                })?;
             let item = match &snap {
                 Snap::File(bytes) => {
                     let stored = paths.disabled_dir().join(&id).join(&file_name);
@@ -1397,7 +1670,10 @@ fn plan_one(
                         after: Snap::File(bytes.clone()),
                         format: Format::Raw,
                         role: Role::Stash,
-                        summary: Some("退避したファイルの置き場所(acm が管理)".into()),
+                        summary: Some(text!(
+                            "退避したファイルの置き場所(acm が管理)",
+                            "Where the moved file is kept (managed by acm)"
+                        )),
                         warning: None,
                     });
                     LedgerItem::File {
@@ -1409,10 +1685,10 @@ fn plan_one(
                 }
                 Snap::Link { target, kind } => {
                     if *kind == LinkKind::File && !engine::can_create_file_links(paths) {
-                        return Err(PlanError::refused(
-                            "この PC ではシンボリックリンクを作り直せないため、リンクを外せません(開発者モードか管理者の権限が要ります)"
-                                .into(),
-                        ));
+                        return Err(PlanError::refused(text!(
+                            "この PC ではシンボリックリンクを作り直せないため、リンクを外せません(開発者モードか管理者の権限が要ります)",
+                            "This PC cannot make the symbolic link again, so acm cannot remove it (Developer Mode or administrator rights are needed)"
+                        )));
                     }
                     LedgerItem::File {
                         path: path.clone(),
@@ -1422,10 +1698,7 @@ fn plan_one(
                     }
                 }
                 Snap::Absent => {
-                    return Err(PlanError::refused(Text::from(format!(
-                        "{} がありません",
-                        b.shown(&path)
-                    ))));
+                    return Err(PlanError::refused(missing(&b.shown(&path))));
                 }
             };
             b.moves.push(Change {
@@ -1448,17 +1721,21 @@ fn plan_one(
                 item,
             };
             b.ledger()?.entries.push(entry);
-            b.notes.push(Text::from(format!(
-                "{} には、この種類を無効にする印がありません。ファイルを ~/.acm/disabled/ へ移し、有効にするときに元の場所へ戻します",
-                h.name()
-            )));
+            b.notes.push(text!(
+                "{h} には、この種類を無効にする印がありません。ファイルを ~/.acm/disabled/ へ移し、有効にするときに元の場所へ戻します",
+                "{h} has no setting that disables this kind. acm moves the file to ~/.acm/disabled/; enabling it puts it back where it was",
+                h = h,
+            ));
         }
         Method::Unstash => {
             if !on {
-                return Err(PlanError::Nothing("すでに無効です".into()));
+                return Err(PlanError::Nothing(already_off()));
             }
             let Origin::Stashed { entry, .. } = &a.origin else {
-                return Err(PlanError::refused("台帳の記録が分かりません".into()));
+                return Err(PlanError::refused(text!(
+                    "台帳の記録が分かりません",
+                    "acm cannot find its entry in the ledger"
+                )));
             };
             let book = b.ledger()?.clone();
             let e = book
@@ -1466,7 +1743,12 @@ fn plan_one(
                 .iter()
                 .find(|x| &x.id == entry)
                 .cloned()
-                .ok_or_else(|| PlanError::refused("台帳に記録がありません".into()))?;
+                .ok_or_else(|| {
+                    PlanError::refused(text!(
+                        "台帳に記録がありません",
+                        "The ledger has no entry for it"
+                    ))
+                })?;
             match &e.item {
                 LedgerItem::JsonMember {
                     file,
@@ -1482,7 +1764,7 @@ fn plan_one(
                         let mut p = obj.clone();
                         p.push(k(key));
                         if w.get(&p).is_some() {
-                            return Err(EditError::Duplicate(key.clone()));
+                            return Err(EditError::Duplicate(path_label(&[k(key)])));
                         }
                         w.restore(&obj, key, removed, value.clone())
                     })?;
@@ -1495,18 +1777,20 @@ fn plan_one(
                 } => {
                     engine::check_path(paths, &b.fs, path, true)?;
                     if engine::snap_of(paths, &b.fs, path)? != Snap::Absent {
-                        return Err(PlanError::refused(Text::from(format!(
-                            "{} に別のファイルがあるため、戻せません",
-                            b.shown(path)
-                        ))));
+                        return Err(PlanError::refused(text!(
+                            "{p} に別のファイルがあるため、戻せません",
+                            "Another file is at {p}, so acm cannot put it back",
+                            p = b.shown(path),
+                        )));
                     }
                     let after = match (e.stored_path(paths), link_target, link_kind) {
                         (Some(stored), _, _) => {
                             let snap = engine::snap_of(paths, &b.fs, &stored)?;
                             let Snap::File(bytes) = &snap else {
-                                return Err(PlanError::refused(
-                                    "退避したファイルが見つかりません".into(),
-                                ));
+                                return Err(PlanError::refused(text!(
+                                    "退避したファイルが見つかりません",
+                                    "The moved file was not found"
+                                )));
                             };
                             let bytes = bytes.clone();
                             b.moves.push(Change {
@@ -1515,24 +1799,32 @@ fn plan_one(
                                 after: Snap::Absent,
                                 format: Format::Raw,
                                 role: Role::Stash,
-                                summary: Some("退避したファイルを片付けます".into()),
+                                summary: Some(text!(
+                                    "退避したファイルを片付けます",
+                                    "Removes the moved file from acm storage"
+                                )),
                                 warning: None,
                             });
                             Snap::File(bytes)
                         }
                         (None, Some(t), Some(kind)) => {
                             if *kind == LinkKind::File && !engine::can_create_file_links(paths) {
-                                return Err(PlanError::refused(
-                                    "この PC ではシンボリックリンクを作れないため、戻せません(開発者モードか管理者の権限が要ります)"
-                                        .into(),
-                                ));
+                                return Err(PlanError::refused(text!(
+                                    "この PC ではシンボリックリンクを作れないため、戻せません(開発者モードか管理者の権限が要ります)",
+                                    "This PC cannot make symbolic links, so acm cannot put it back (Developer Mode or administrator rights are needed)"
+                                )));
                             }
                             Snap::Link {
                                 target: t.clone(),
                                 kind: *kind,
                             }
                         }
-                        _ => return Err(PlanError::refused("台帳の記録が壊れています".into())),
+                        _ => {
+                            return Err(PlanError::refused(text!(
+                                "台帳の記録が壊れています",
+                                "The ledger entry is broken"
+                            )));
+                        }
                     };
                     b.moves.push(Change {
                         path: path.clone(),
@@ -1586,33 +1878,30 @@ pub fn plan_toggle(paths: &Paths, scan: &AssetsResponse, req: &Request) -> Resul
         return Err(match skipped.first() {
             Some(s) => PlanError::refused(s.reason.clone()),
             None => PlanError::Nothing(if req.enabled {
-                "すでに有効です".into()
+                already_on()
             } else {
-                "すでに無効です".into()
+                already_off()
             }),
         });
     }
     let (changes, notes, commands) = b.finish()?;
     if changes.is_empty() {
-        return Err(PlanError::Nothing("書き換えるものがありません".into()));
+        return Err(PlanError::Nothing(text!(
+            "書き換えるものがありません",
+            "Nothing to rewrite"
+        )));
     }
     if let Err(e) = crate::write::engine::check_mixed(&changes, &commands) {
         return Err(PlanError::Refused(e.problem().lines));
     }
-    let who: Vec<&str> = effects.iter().map(|e| e.harness.name()).collect();
-    let title = format!(
-        "「{}」を {} で{}",
-        a.name,
-        who.join("・"),
-        if req.enabled {
-            "有効にする"
-        } else {
-            "無効にする"
-        }
-    );
+    let subject = Subject::Toggle(ToggleSubject {
+        asset_name: a.name.clone(),
+        harnesses: effects.iter().map(|e| e.harness).collect(),
+        enabled: req.enabled,
+    });
     Ok(Plan::new(
         PlanKind::Toggle,
-        title.into(),
+        subject.title(),
         Some(a.id.clone()),
         Some(req.enabled),
         changes,
@@ -1620,6 +1909,7 @@ pub fn plan_toggle(paths: &Paths, scan: &AssetsResponse, req: &Request) -> Resul
         skipped,
         notes,
     )
+    .with_subject(subject)
     .with_commands(commands))
 }
 
@@ -1637,5 +1927,158 @@ mod tests {
         assert_eq!(err.code(), "not_switchable");
         assert!(codex_reaches(&json!({}), &names, &[], true).is_ok());
         assert!(codex_reaches(&json!({}), &names, &[], false).is_err());
+    }
+
+    /// Every line in both languages: an English without Japanese, which is
+    /// not the Japanese copied.
+    fn both_languages(lines: &[Text]) {
+        for l in lines {
+            assert!(!l.ja().is_empty() && !l.en().is_empty(), "{l:?}");
+            assert!(!crate::text::has_japanese(l.en()), "{l:?}");
+            assert_ne!(l.ja(), l.en(), "{l:?}");
+        }
+    }
+
+    fn refused_lines(e: PlanError) -> Vec<Text> {
+        match e {
+            PlanError::Refused(v) => v,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    /// An edit that cannot be made is refused in two complete sentences:
+    /// what is in the file, then why acm leaves it.
+    #[test]
+    fn edit_errors_are_two_sentences() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        let b = Builder::new(&paths);
+        let file = tmp.path().join(".copilot").join("settings.json");
+        let at = path_label(&[k("disabledSkills")]);
+        // The index of each variant (no wildcard: a new one fails here).
+        let index = |e: &EditError| match e {
+            EditError::Parse => 0,
+            EditError::NotFound(_) => 1,
+            EditError::NotObject(_) => 2,
+            EditError::NotArray(_) => 3,
+            EditError::Duplicate(_) => 4,
+        };
+        let samples = [
+            EditError::Parse,
+            EditError::NotFound(at.clone()),
+            EditError::NotObject(at.clone()),
+            EditError::NotArray(at.clone()),
+            EditError::Duplicate(at.clone()),
+        ];
+        let seen: std::collections::BTreeSet<usize> = samples.iter().map(index).collect();
+        assert_eq!(seen, (0..5).collect());
+        for e in samples {
+            let plan_err = b.edit_err(&file, e.clone());
+            if e == EditError::Parse {
+                assert_eq!(plan_err.code(), "parse");
+                both_languages(&plan_err.problem().lines);
+                continue;
+            }
+            let lines = refused_lines(plan_err);
+            assert_eq!(lines.len(), 2, "{e:?}");
+            both_languages(&lines);
+            for l in &lines {
+                assert!(l.ja().ends_with('。') && l.en().ends_with('.'), "{l:?}");
+            }
+            assert!(
+                lines[0].en().contains("~/.copilot/settings.json"),
+                "{lines:?}"
+            );
+        }
+        // The Japanese reads as the one sentence it was before.
+        let m = PlanError::Refused(refused_lines(
+            b.edit_err(&file, EditError::Duplicate(at.clone())),
+        ))
+        .to_string();
+        assert_eq!(
+            m,
+            "~/.copilot/settings.json の disabledSkills に同じキーが 2 つ以上あります。どちらが使われているか決められないため、書き換えません。"
+        );
+        // The top level has a name in each language.
+        let top = refused_lines(b.edit_err(&file, EditError::NotObject(path_label(&[]))));
+        assert!(top[0].ja().contains("(最上位)"), "{top:?}");
+        assert!(top[0].en().starts_with("(top level) in "), "{top:?}");
+    }
+
+    /// The same for a TOML file of an unexpected shape, every shape.
+    #[test]
+    fn toml_shapes_are_two_sentences() {
+        let index = |s: &TomlShape| match s {
+            TomlShape::Missing(_) => 0,
+            TomlShape::NotTable(_) => 1,
+            TomlShape::TopNotTable => 2,
+            TomlShape::NotArrayOfTables(_) => 3,
+            TomlShape::NotArray(_) => 4,
+        };
+        let samples = [
+            TomlShape::Missing("mcp_servers.x".into()),
+            TomlShape::NotTable(SKILLS.into()),
+            TomlShape::TopNotTable,
+            TomlShape::NotArrayOfTables(SKILLS_CONFIG.into()),
+            TomlShape::NotArray(SKILLS_CONFIG.into()),
+        ];
+        let seen: std::collections::BTreeSet<usize> = samples.iter().map(index).collect();
+        assert_eq!(seen, (0..5).collect());
+        for s in &samples {
+            let lines = refused_lines(s.refusal("~/.codex/config.toml"));
+            assert_eq!(lines.len(), 2, "{s:?}");
+            both_languages(&lines);
+            assert!(lines[0].en().contains("~/.codex/config.toml"), "{lines:?}");
+        }
+        let lines = refused_lines(TomlShape::NotArrayOfTables(SKILLS_CONFIG.into()).refusal("~/c"));
+        assert_eq!(
+            lines[0].en(),
+            "skills.config in ~/c is not written as [[skills.config]]."
+        );
+        // A shape found by the helpers themselves.
+        let mut doc: DocumentMut = "skills = 1\n".parse().unwrap();
+        assert_eq!(
+            codex_rules(&mut doc).unwrap_err(),
+            TomlShape::NotTable(SKILLS.into())
+        );
+        let mut v = json!({"a": 1});
+        assert_eq!(
+            value_table(&mut v, &["a"]).unwrap_err(),
+            TomlShape::NotTable("a".into())
+        );
+        assert_eq!(
+            value_table(&mut v, &["b", "c"]).unwrap_err(),
+            TomlShape::Missing("b".into())
+        );
+        assert_eq!(
+            value_table(&mut json!(1), &[]).unwrap_err(),
+            TomlShape::TopNotTable
+        );
+    }
+
+    /// The reasons acm cannot switch something, the sentences shared by
+    /// several places and the CLI's note have their English.
+    #[test]
+    fn shared_sentences_have_english() {
+        both_languages(&[
+            strata(),
+            plugin_cli(),
+            via_plugin(),
+            bad_plugin_name(),
+            already_on(),
+            already_off(),
+            missing("~/a"),
+            no_place(),
+            json_shape(),
+        ]);
+        for e in [
+            wrong_format(),
+            not_kept("~/a"),
+            config_file_unknown(),
+            config_unknown(),
+            server_gone("srv"),
+        ] {
+            both_languages(&refused_lines(e));
+        }
     }
 }

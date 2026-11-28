@@ -16,23 +16,58 @@
 use serde_json::Value;
 
 use crate::scan::jsonc;
+use crate::text::Text;
 
 /// Nesting limit (deeper documents are refused rather than recursed into).
 const MAX_DEPTH: usize = 128;
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Why an edit could not be made. Each path is a [`path_label`].
+///
+/// [`EditError::text`] is the error on its own; a plan that meets one
+/// writes its own complete sentences for it (`toggle.rs`). `Display` is the
+/// Japanese (logs, tests).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditError {
-    #[error("JSON の形式が正しくありません")]
     Parse,
-    #[error("{0} が見つかりません")]
-    NotFound(String),
-    #[error("{0} がオブジェクトではありません")]
-    NotObject(String),
-    #[error("{0} が配列ではありません")]
-    NotArray(String),
-    #[error("{0} に同じキーが 2 つ以上あります")]
-    Duplicate(String),
+    NotFound(Text),
+    NotObject(Text),
+    NotArray(Text),
+    Duplicate(Text),
 }
+
+impl EditError {
+    /// The error in both languages.
+    pub fn text(&self) -> Text {
+        match self {
+            EditError::Parse => crate::text!("JSON の形式が正しくありません", "Not valid JSON"),
+            EditError::NotFound(at) => {
+                crate::text!("{at} が見つかりません", "{at} was not found", at = at)
+            }
+            EditError::NotObject(at) => crate::text!(
+                "{at} がオブジェクトではありません",
+                "{at} is not an object",
+                at = at,
+            ),
+            EditError::NotArray(at) => {
+                crate::text!("{at} が配列ではありません", "{at} is not an array", at = at)
+            }
+            EditError::Duplicate(at) => crate::text!(
+                "{at} に同じキーが 2 つ以上あります",
+                "{at} appears more than once",
+                at = at,
+            ),
+        }
+    }
+}
+
+/// The Japanese of [`EditError::text`].
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text().ja())
+    }
+}
+
+impl std::error::Error for EditError {}
 
 /// One step of a path into the document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,8 +82,10 @@ impl Seg {
     }
 }
 
-/// Display form of a path (`a.b[0]`), for error messages.
-pub fn path_label(path: &[Seg]) -> String {
+/// Display form of a path (`a.b[0]`), for error messages. The keys are the
+/// file's own (the same in both languages); the empty path is the top
+/// level.
+pub fn path_label(path: &[Seg]) -> Text {
     let mut s = String::new();
     for seg in path {
         match seg {
@@ -62,9 +99,9 @@ pub fn path_label(path: &[Seg]) -> String {
         }
     }
     if s.is_empty() {
-        "(最上位)".into()
+        crate::text!("(最上位)", "(top level)")
     } else {
-        s
+        crate::text!("{s}", "{s}", s = s)
     }
 }
 
