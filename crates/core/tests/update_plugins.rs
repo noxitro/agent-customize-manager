@@ -403,7 +403,7 @@ fn broken_files_and_a_stopped_check() {
 #[test]
 fn what_a_check_says_before_it_runs() {
     assert_eq!(
-        plugins::network_note().en(),
+        acm_core::text::update::network::local_copy().en(),
         "acm compares it with the local copy of the marketplace (no network)"
     );
 }

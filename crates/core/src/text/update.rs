@@ -1,29 +1,31 @@
-//! The sentences of the updates (P5), written once for every area that
-//! shows them:
+//! The sentences of the updates (P5) that the list and the detail show for
+//! every method, written once here (the update methods and the overlay of
+//! the stored checks use them):
 //!
 //! - [`reason`]: why acm does not check an asset, or cannot update it
 //!   (`UpdateInfo.reason`, decided by the scan);
 //! - [`network`]: what a check asks over the network, said before it runs
-//!   (`UpdateInfo.network`), and [`note`]: what a plugin's check compared;
+//!   (`UpdateInfo.network`), and [`note`]: what a plugin's check compared
+//!   (`UpdateInfo.note`);
 //! - [`check_problem`]: why the last check failed, made again from the code
 //!   `updates.json` stores (`UpdateInfo.problem`, `FailedCheck.problem`);
-//! - [`refuse`]: why acm makes no plan for a lock-file skill (the lines of
-//!   `UpdateError::Refused`);
-//! - [`caution`] and [`fetch`]: what the confirmation screen says about a
-//!   plan (`UpdatePlanInfo.cautions`, `NetworkUse.what`);
 //! - [`manual`]: the command the person can run themselves
 //!   (`UpdateInfo.manual`), not translated.
+//!
+//! The sentences of one method's plan (why a lock-file skill gets no plan,
+//! the cautions of its confirmation screen) are written where the plan is
+//! made ([`crate::update::lock`]).
 //!
 //! Dates and times are never part of a sentence (no `{date}`, no
 //! `{time}`): they travel as ISO 8601 fields (`checkedAt`,
 //! `rateLimitedUntil`, `copyDate`, ...) and the screen writes them in its
-//! own language and time zone. Names and paths that come from a source
-//! (GitHub's file list, a commit) are cut to one short line first.
+//! own language and time zone. Names that come from a source are cut to
+//! one short line first.
 
 use crate::market::text::line;
 use crate::model::{Scope, UpdateCode, UpdateMethod};
 use crate::text;
-use crate::text::{Sep, Text};
+use crate::text::Text;
 
 /// Characters of a name or path from a source kept in a sentence.
 const MAX_NAME: usize = 160;
@@ -89,14 +91,6 @@ pub mod reason {
         )
     }
 
-    /// Two keys of the lock file differ only in case.
-    pub fn lock_case_clash() -> Text {
-        text!(
-            "ロックファイルに、大文字と小文字だけが違う名前が並んでいるため、acm では確かめません",
-            "acm does not check it because the lock file lists names that differ only in case"
-        )
-    }
-
     // ---- lock-file skills: checked, not updated -------------------------------------
 
     /// There is a lock file in both places (`$XDG_STATE_HOME` and
@@ -126,33 +120,6 @@ pub mod reason {
         )
     }
 
-    /// The lock file is a link.
-    pub fn lock_file_link() -> Text {
-        text!(
-            "ロックファイルがリンクのため、acm では更新できません",
-            "acm cannot update it because the lock file is a link"
-        )
-    }
-
-    /// The canonical skill folder (`~` form), or a folder on its way, is a
-    /// link.
-    pub fn lock_folder_link(p: &str) -> Text {
-        text!(
-            "skill のフォルダー({p})がリンクのため、acm では更新できません",
-            "acm cannot update it because its skill folder ({p}) is a link",
-            p = p,
-        )
-    }
-
-    /// The canonical skill folder (`~` form) is not there as a folder.
-    pub fn lock_folder_missing(p: &str) -> Text {
-        text!(
-            "skill のフォルダー({p})が見つからないため、acm では更新できません",
-            "acm cannot update it because its skill folder ({p}) was not found",
-            p = p,
-        )
-    }
-
     /// The canonical skill folder holds a `.git`.
     pub fn lock_folder_git() -> Text {
         text!(
@@ -162,30 +129,6 @@ pub mod reason {
     }
 
     // ---- git working trees -------------------------------------------------------
-
-    /// `.git` is a file (a submodule or a worktree).
-    pub fn git_dot_git_file() -> Text {
-        text!(
-            ".git がファイル(submodule か worktree)のため、acm では確かめません",
-            "acm does not check it because its .git is a file (a submodule or a worktree)"
-        )
-    }
-
-    /// The real folder is on a network location.
-    pub fn git_network_location() -> Text {
-        text!(
-            "ネットワーク上の場所にあるため、acm では確かめません",
-            "acm does not check it because it is on a network location"
-        )
-    }
-
-    /// The working tree is the home folder or a folder above it.
-    pub fn git_toplevel_home() -> Text {
-        text!(
-            "作業ツリーがホームのフォルダーか、その上にあるため、acm では確かめません",
-            "acm does not check it because its working tree is the home folder or a folder above it"
-        )
-    }
 
     /// The working tree holds a folder of acm or of a harness, or the lock
     /// file (`p`, `~` form).
@@ -247,14 +190,6 @@ pub mod reason {
         )
     }
 
-    /// A Copilot plugin from a marketplace in a local folder.
-    pub fn copilot_directory_marketplace() -> Text {
-        text!(
-            "手元のフォルダーにある marketplace から入れたプラグインのため、acm では確かめられません",
-            "acm cannot check it because it came from a marketplace in a local folder"
-        )
-    }
-
     /// A plugin installed for a project (`None` for the user's scope,
     /// which acm updates).
     pub fn plugin_scope(scope: Scope) -> Option<Text> {
@@ -269,15 +204,6 @@ pub mod reason {
                 "acm cannot update it because it is installed in the local scope"
             )),
         }
-    }
-
-    /// The local copy of the marketplace does not tell its version (its
-    /// source is not a folder of the copy, or no version is written).
-    pub fn plugin_no_way() -> Text {
-        text!(
-            "確かめる手段がありません(CLI に任せます)",
-            "acm has no way to check it (the CLI checks when it updates)"
-        )
     }
 
     /// The CLI (`label`: the harness, `program`: its command) was not found.
@@ -365,6 +291,14 @@ pub mod network {
         }
     }
 
+    /// A git working tree whose remote is a folder on this computer.
+    pub fn git_local() -> Text {
+        text!(
+            "git がこのパソコンのリポジトリを読みます(通信しません)",
+            "git reads a repository on this computer (no network)"
+        )
+    }
+
     /// A plugin: compared with the local copy of its marketplace.
     pub fn local_copy() -> Text {
         text!(
@@ -392,8 +326,17 @@ pub mod note {
     /// so this is not “up to date”).
     pub fn plugin_copy_same() -> Text {
         text!(
-            "手元の marketplace の写しでは、違う版は見つかりません(写しが古いこともあります)",
-            "The local copy of the marketplace shows no different version (the copy may be out of date)"
+            "手元の marketplace の写しと同じ版です(写しが古いことがあります)",
+            "It has the same version as the local copy of the marketplace (the copy may be out of date)"
+        )
+    }
+
+    /// The local copy does not tell the plugin's version (its source is not
+    /// a folder of the copy, or no version is written).
+    pub fn plugin_no_way() -> Text {
+        text!(
+            "手元の marketplace の写しでは確かめられません。公式の CLI が更新するときに確かめます",
+            "acm cannot check it against the local copy of the marketplace. The official CLI checks this when it updates the plugin"
         )
     }
 }
@@ -548,309 +491,6 @@ pub fn upstream_changed() -> Text {
     )
 }
 
-/// Why acm makes no plan for a lock-file skill: the lines of
-/// `UpdateError::Refused`, each a clause the problem ends (`。` / `.`).
-/// `p` is a path inside the skill folder as the source names it (`/`);
-/// names a source gives are refused by `update::names::BadName::text`.
-pub mod refuse {
-    use super::*;
-
-    /// A file list entry is a symbolic link (mode 120000).
-    pub fn symlink(p: &str) -> Text {
-        text!(
-            "取得元の {p} はリンクのため、acm では更新しません",
-            "acm does not update it because {p} in the source is a symbolic link",
-            p = name(p),
-        )
-    }
-
-    /// A file list entry is a submodule (mode 160000, type commit).
-    pub fn submodule(p: &str) -> Text {
-        text!(
-            "取得元の {p} は submodule のため、acm では更新しません",
-            "acm does not update it because {p} in the source is a submodule",
-            p = name(p),
-        )
-    }
-
-    /// A file list entry of another mode.
-    pub fn mode(p: &str, mode: &str) -> Text {
-        text!(
-            "取得元の {p} は acm が扱わない種類(mode {mode})のため、acm では更新しません",
-            "acm does not update it because {p} in the source is of a kind acm does not handle (mode {mode})",
-            p = name(p),
-            mode = name(mode),
-        )
-    }
-
-    /// Two paths that differ only in case (`a` and `b`, either from the
-    /// source or one of them local).
-    pub fn case_clash(a: &str, b: &str) -> Text {
-        text!(
-            "{a} と {b} は大文字と小文字だけが違うため、acm では更新しません",
-            "acm does not update it because {a} and {b} differ only in case",
-            a = name(a),
-            b = name(b),
-        )
-    }
-
-    /// A path whose case only changes between the versions.
-    pub fn case_change(old: &str, new: &str) -> Text {
-        text!(
-            "{old} が {new} に、大文字と小文字だけ変わるため、acm では更新しません",
-            "acm does not update it because {old} becomes {new}, a change of case only",
-            old = name(old),
-            new = name(new),
-        )
-    }
-
-    /// A path more than `max` folders deep.
-    pub fn too_deep(p: &str, max: usize) -> Text {
-        text!(
-            "{p} はフォルダーの深さが {max} 段を超えるため、acm では更新しません",
-            "acm does not update it because {p} is more than {max} folders deep",
-            p = name(p),
-            max = max,
-        )
-    }
-
-    /// A path longer than `max` characters.
-    pub fn path_too_long(p: &str, max: usize) -> Text {
-        text!(
-            "{p} はパスが {max} 文字を超えるため、acm では更新しません",
-            "acm does not update it because the path {p} is longer than {max} characters",
-            p = name(p),
-            max = max,
-        )
-    }
-
-    /// A path acm never writes (`.env`, `.env.*`).
-    pub fn credentials(p: &str) -> Text {
-        text!(
-            "{p} は認証情報の可能性があるため、acm では更新しません",
-            "acm does not update it because {p} may hold credentials",
-            p = name(p),
-        )
-    }
-
-    /// A Git LFS pointer instead of the file.
-    pub fn lfs_pointer(p: &str) -> Text {
-        text!(
-            "{p} は Git LFS のファイルのため、acm では更新しません",
-            "acm does not update it because {p} is a Git LFS file",
-            p = name(p),
-        )
-    }
-
-    /// A file larger than `mb` MB.
-    pub fn file_too_large(p: &str, mb: u64) -> Text {
-        text!(
-            "{p} が {mb} MB を超えるため、acm では更新しません",
-            "acm does not update it because {p} is larger than {mb} MB",
-            p = name(p),
-            mb = mb,
-        )
-    }
-
-    /// More files change than acm updates at once.
-    pub fn too_many_files(n: usize, max: usize) -> Text {
-        text!(
-            "変わるファイルが {n} 件あり、上限の {max} 件を超えるため、acm では更新しません",
-            "acm does not update it because {n} files change, more than the limit of {max}",
-            n = n,
-            max = max,
-        )
-    }
-
-    /// The old and new contents add up to more than `mib` MiB.
-    pub fn too_many_bytes(mib: u64) -> Text {
-        text!(
-            "変わる内容の合計が {mib} MiB を超えるため、acm では更新しません",
-            "acm does not update it because the changes add up to more than {mib} MiB",
-            mib = mib,
-        )
-    }
-
-    /// GitHub cut the file list short (`truncated`), or it is over acm's
-    /// limit.
-    pub fn list_too_large() -> Text {
-        text!(
-            "取得元のファイル一覧が大きすぎるため、acm では更新しません",
-            "acm does not update it because the file list of the source is too large"
-        )
-    }
-
-    /// The skill's folder (`p`, its path in the repository) is not in the
-    /// file list.
-    pub fn folder_missing(p: &str) -> Text {
-        text!(
-            "取得元に {p} が見つかりません",
-            "{p} was not found in the source",
-            p = name(p),
-        )
-    }
-
-    /// GitHub answered 404 for the source.
-    pub fn repo_not_found() -> Text {
-        text!(
-            "GitHub に取得元のリポジトリか ref が見つかりません(非公開か、削除された可能性があります)",
-            "GitHub did not find the source repository or its ref (it may be private or deleted)"
-        )
-    }
-
-    /// The network failed (`host`: the one acm asked).
-    pub fn fetch_failed(host: &str) -> Text {
-        text!(
-            "{host} に接続できませんでした",
-            "Could not connect to {host}",
-            host = name(host),
-        )
-    }
-
-    /// The tree built again from the file list does not have the source's
-    /// sha.
-    pub fn tree_mismatch() -> Text {
-        text!(
-            "取得したファイル一覧が、取得元の tree の sha と一致しないため、acm では更新しません",
-            "acm does not update it because the file list it fetched does not match the tree sha of the source"
-        )
-    }
-
-    /// The new `SKILL.md` has no frontmatter `name` or `description`.
-    pub fn skill_md_invalid() -> Text {
-        text!(
-            "新しい版の SKILL.md に name か description が無いため、acm では更新しません",
-            "acm does not update it because the new SKILL.md has no name or no description"
-        )
-    }
-
-    /// The new version renames the skill (the disabled marks work by name).
-    pub fn skill_renamed(old: &str, new: &str) -> Text {
-        text!(
-            "新しい版で skill の名前が「{old}」から「{new}」に変わるため、acm では更新しません(無効の印は名前で効くため)",
-            "acm does not update it because the new version renames the skill from “{old}” to “{new}” (acm’s disabled marks work by name)",
-            old = name(old),
-            new = name(new),
-        )
-    }
-
-    /// The lock file has no entry `key` (any more).
-    pub fn lock_entry_missing(key: &str) -> Text {
-        text!(
-            "ロックファイルに「{key}」の記録がありません",
-            "The lock file has no record of “{key}”",
-            key = name(key),
-        )
-    }
-
-    /// The edit of the lock file would change more than its three values.
-    pub fn lock_edit_unsafe() -> Text {
-        text!(
-            "ロックファイルを書き換えると、skillFolderHash・updatedAt・commit のほかまで変わってしまうため、acm では更新しません",
-            "acm does not update it because rewriting the lock file would change more than skillFolderHash, updatedAt and commit"
-        )
-    }
-
-    /// The lock file would not be strict JSON after the edit.
-    pub fn lock_not_json() -> Text {
-        text!(
-            "書き換えた後のロックファイルが JSON として正しくならないため、acm では更新しません",
-            "acm does not update it because the lock file would not be valid JSON after the change"
-        )
-    }
-}
-
-/// What the confirmation screen says about an update plan: one clause or
-/// sentence each, without an end.
-pub mod caution {
-    use super::*;
-
-    /// The skills tool writes the whole lock file without a lock.
-    pub fn no_skills_cli() -> Text {
-        text!(
-            "skills CLI を同時に動かさないでください",
-            "Do not run the skills CLI at the same time"
-        )
-    }
-
-    /// Files the person changed (listed apart) are overwritten.
-    pub fn overwrites_local() -> Text {
-        text!(
-            "手元で変えたファイルを、新しい版で上書きします(バックアップから戻せます)",
-            "acm overwrites files you changed with the new version (they can be restored from the backup)"
-        )
-    }
-
-    /// Files the person added, or changed and the source no longer has,
-    /// stay (listed apart).
-    pub fn keeps_local() -> Text {
-        text!(
-            "手元で足したファイルと、上流で消えたが手元で変えたファイルは、そのまま残します",
-            "acm keeps the files you added, and the files you changed that the source no longer has"
-        )
-    }
-
-    /// The previous version's file list could not be fetched (404).
-    pub fn previous_unknown() -> Text {
-        text!(
-            "以前の版のファイル一覧を取得できなかったため(履歴が書き換えられた可能性があります)、手元で変えたファイルを見分けられません。ファイルは 1 件も消しません",
-            "acm could not fetch the file list of the previous version (its history may have been rewritten), so it cannot tell which files you changed. It does not delete any file"
-        )
-    }
-
-    /// Harnesses that hold their own copy of the skill (no link, no
-    /// `installMode`) do not get the update.
-    pub fn copies_elsewhere(harnesses: &[crate::model::HarnessId]) -> Text {
-        text!(
-            "{harnesses} には skill の写しが置かれているため、この更新は届きません",
-            "The update does not reach {harnesses}, which keep their own copy of the skill",
-            harnesses = crate::text::list(harnesses, Sep::Dot),
-        )
-    }
-
-    /// Files that can run are added or changed.
-    pub fn executables() -> Text {
-        text!(
-            "実行できるファイルが増えるか変わります。acm はそれを実行しません",
-            "Files that can run are added or changed. acm does not run them"
-        )
-    }
-
-    /// The harnesses read the folder while it is written.
-    pub fn mixed_moment() -> Text {
-        text!(
-            "書き換えている短いあいだ、ハーネスが新旧の混ざった skill を読むことがあります",
-            "For a moment while acm writes the files, a harness may read a mix of the old and new versions"
-        )
-    }
-}
-
-/// What an update plan fetches (`NetworkUse.what`), one noun phrase each.
-pub mod fetch {
-    use super::*;
-
-    /// The source's file list (one request per repository and ref).
-    pub fn file_list() -> Text {
-        text!("取得元のファイル一覧", "The file list of the source")
-    }
-
-    /// The file list of the version installed now (by its tree sha).
-    pub fn previous_list() -> Text {
-        text!(
-            "以前の版のファイル一覧",
-            "The file list of the previous version"
-        )
-    }
-
-    /// The files that changed, pinned to the commit.
-    pub fn changed_files() -> Text {
-        text!(
-            "変わったファイル(コミットに固定し、中身をファイル一覧と照合します)",
-            "The files that changed (pinned to the commit, each checked against the file list)"
-        )
-    }
-}
-
 /// The command the person can run themselves when acm does not update an
 /// asset (`UpdateInfo.manual`). Not translated, and written for
 /// PowerShell: a path under the home starts with `$HOME` (never `~`, which
@@ -985,7 +625,7 @@ mod tests {
     #[test]
     fn source_names_are_cut_to_one_line() {
         let long = format!("a\u{202E}b\nc{}", "x".repeat(400));
-        let t = refuse::symlink(&long);
+        let t = network::git(Some(&long));
         assert!(!t.en().contains('\u{202E}') && !t.en().contains('\n'));
         assert!(t.en().chars().count() < 260, "{}", t.en());
     }

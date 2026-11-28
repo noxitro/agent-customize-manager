@@ -450,8 +450,9 @@ fn is_api(path: &str) -> bool {
 }
 
 /// The error body of every API: the code, the whole message and its parts
-/// (`state`, `left`, `backup` and `backupDir`, `cliOutput` only when they
-/// have a value). Sentences are `{"ja": "…", "en": "…"}`.
+/// (`state`, `left`, `backup` and `backupDir`, `cliOutput`, `paths` and
+/// `retryAt` only when they have a value). Sentences are
+/// `{"ja": "…", "en": "…"}`.
 fn problem_response(status: StatusCode, code: &str, p: &Problem) -> Response {
     let mut b = json!({ "error": code, "message": p.message(), "lines": p.lines });
     if let Some(s) = &p.state {
@@ -466,6 +467,12 @@ fn problem_response(status: StatusCode, code: &str, p: &Problem) -> Response {
     }
     if let Some(o) = &p.cli_output {
         b["cliOutput"] = json!(o);
+    }
+    if !p.paths.is_empty() {
+        b["paths"] = json!(p.paths);
+    }
+    if let Some(t) = &p.retry_at {
+        b["retryAt"] = json!(t);
     }
     (status, Json(b)).into_response()
 }
@@ -1441,6 +1448,25 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         let v = body(res).await;
         assert_eq!(v["lines"].as_array().unwrap().len(), 2);
+        assert!(v.get("paths").is_none() && v.get("retryAt").is_none());
+
+        // An update's files and the end of a rate limit go in fields of
+        // their own (the screen lists the files and writes the time).
+        let p = Problem {
+            paths: vec!["scripts/run.py".into()],
+            retry_at: Some("2026-11-29T10:00:00Z".into()),
+            ..Problem::line(text!("更新しません", "acm does not update it"))
+        };
+        let v = body(problem_response(StatusCode::UNPROCESSABLE_ENTITY, "x", &p)).await;
+        assert_eq!(v["paths"], json!(["scripts/run.py"]));
+        assert_eq!(v["retryAt"], "2026-11-29T10:00:00Z");
+        assert_eq!(v["lines"].as_array().unwrap().len(), 1);
+        assert!(
+            v["message"]["en"]
+                .as_str()
+                .unwrap()
+                .contains("The files concerned: scripts/run.py.")
+        );
 
         let v = body(bad_request()).await;
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();

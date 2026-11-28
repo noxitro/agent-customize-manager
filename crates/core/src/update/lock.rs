@@ -43,6 +43,7 @@ use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs};
 use crate::scan::frontmatter::{self, Parsed};
 use crate::scan::util::{Display, iso8601};
+use crate::text::update::reason;
 use crate::text::{self, Text};
 use crate::write::engine::{self, Change, Format, Plan, PlanKind, Role, Snap, WriteError};
 use crate::write::jsonc_edit::Seg;
@@ -137,20 +138,14 @@ fn safe_ref(r: &str) -> bool {
 /// Where the skill of `f` comes from, or why acm does not check it.
 pub fn source_of(f: &LockFacts) -> Result<LockSource, Text> {
     if f.version != Some(LOCK_VERSION) {
-        return Err(crate::text!(
-            "ロックファイルの版が 3 ではないため、acm では確かめません",
-            "acm does not check it because the lock file is not version 3"
-        ));
+        return Err(reason::lock_version());
     }
     if !f
         .source_type
         .as_deref()
         .is_some_and(|t| t.eq_ignore_ascii_case("github"))
     {
-        return Err(crate::text!(
-            "skills ツールが GitHub から入れたものではないため、acm では確かめません",
-            "acm does not check it because the skills tool did not install it from GitHub"
-        ));
+        return Err(reason::lock_not_github());
     }
     let slug = f
         .source
@@ -169,16 +164,10 @@ pub fn source_of(f: &LockFacts) -> Result<LockSource, Text> {
         .as_deref()
         .is_some_and(|h| gitobj::parse_hex(h).is_some())
     {
-        return Err(crate::text!(
-            "ロックファイルのハッシュが想定した形ではないため、acm では確かめません",
-            "acm does not check it because the hash in the lock file is not in the form acm knows"
-        ));
+        return Err(reason::lock_no_hash());
     }
     let Some(path) = f.skill_path.as_deref().filter(|p| !p.is_empty()) else {
-        return Err(crate::text!(
-            "ロックファイルに取得元での skill の場所が無いため、acm では確かめません",
-            "acm does not check it because the lock file does not say where the skill is in its source"
-        ));
+        return Err(reason::lock_no_skill_path());
     };
     let (folder, file) = match path.rsplit_once('/') {
         Some((dir, file)) => (dir, file),
@@ -191,10 +180,7 @@ pub fn source_of(f: &LockFacts) -> Result<LockSource, Text> {
         ));
     }
     if folder.is_empty() {
-        return Err(crate::text!(
-            "リポジトリの最上位にある skill は、acm ではまだ確かめません",
-            "acm does not check a skill at the top of its repository yet"
-        ));
+        return Err(reason::lock_root_skill());
     }
     if let Err(bad) = names::check_relative(folder) {
         return Err(bad.text(folder));
@@ -202,12 +188,7 @@ pub fn source_of(f: &LockFacts) -> Result<LockSource, Text> {
     let git_ref = match f.git_ref.as_deref() {
         None | Some("") => None,
         Some(r) if safe_ref(r) => Some(r.to_string()),
-        Some(_) => {
-            return Err(crate::text!(
-                "ref に acm が扱わない文字があるため、acm では確かめません",
-                "acm does not check it because its ref holds characters acm does not handle"
-            ));
-        }
+        Some(_) => return Err(reason::lock_bad_ref()),
     };
     Ok(LockSource {
         owner: owner.to_string(),
@@ -233,27 +214,19 @@ pub fn apply_refusal(paths: &Paths, f: &LockFacts) -> Option<Text> {
         .as_deref()
         .is_some_and(|m| m.eq_ignore_ascii_case("copy"))
     {
-        return Some(crate::text!(
-            "写しとして入れた skill のため、acm では更新できません",
-            "acm cannot update it because it was installed as a copy"
-        ));
+        return Some(reason::lock_copy());
     }
     if f.skill_name.as_deref().is_some_and(|n| !n.is_empty()) {
-        return Some(crate::text!(
-            "別名で入れた skill のため、acm では更新できません",
-            "acm cannot update it because it was installed under another name"
-        ));
+        return Some(reason::lock_renamed());
     }
     let locks: Vec<PathBuf> = paths
         .skill_lock_locations()
         .into_iter()
         .filter(|p| std::fs::symlink_metadata(p).is_ok())
         .collect();
-    if locks.len() > 1 {
-        return Some(crate::text!(
-            "ロックファイルが 2 か所にあり、skills ツールがどちらを使うか分からないため、acm では更新できません",
-            "acm cannot update it because there are lock files in two places and acm cannot tell which one the skills tool uses"
-        ));
+    if let [a, b, ..] = locks.as_slice() {
+        let d = Display::new(paths.home());
+        return Some(reason::lock_two_files(&d.path(a), &d.path(b)));
     }
     if !names::same(&f.file, &paths.skill_lock()) {
         return Some(crate::text!(
@@ -284,10 +257,7 @@ pub fn apply_refusal(paths: &Paths, f: &LockFacts) -> Option<Text> {
         ));
     }
     if std::fs::symlink_metadata(f.folder.join(".git")).is_ok() {
-        return Some(crate::text!(
-            "skill のフォルダーに .git があるため、acm では更新できません",
-            "acm cannot update it because its folder holds .git"
-        ));
+        return Some(reason::lock_folder_git());
     }
     None
 }
@@ -477,46 +447,23 @@ pub fn verdict(f: &LockFacts, store: &Store) -> Option<LockVerdict> {
 /// What a check of `n` repositories asks over the network (said before it
 /// runs, `UpdateInfo::network`).
 pub fn asks_github(n: u32) -> Text {
-    if n == 1 {
-        crate::text!(
-            "GitHub(api.github.com)に 1 回問い合わせます",
-            "acm asks GitHub (api.github.com) once"
-        )
-    } else {
-        crate::text!(
-            "GitHub(api.github.com)に {n} 回問い合わせます",
-            "acm asks GitHub (api.github.com) {n} times",
-            n = n,
-        )
-    }
+    crate::text::update::network::github(n)
 }
 
-/// Why the last check of a lock-file skill failed, from its stored code.
+/// Why the last check of a lock-file skill failed, from its stored code
+/// (the codes a check of this module stores; `None` for any other).
 pub fn problem(code: &str) -> Option<Text> {
-    let t = match UpdateCode::parse(code) {
-        Some(UpdateCode::RateLimited) => crate::text!(
-            "GitHub の回数の上限に達したため、確認できませんでした",
-            "acm could not check it because GitHub’s rate limit is used up"
-        ),
-        Some(UpdateCode::FetchFailed) => crate::text!(
-            "GitHub から取得できなかったため、確認できませんでした",
-            "acm could not check it because it could not get the list from GitHub"
-        ),
-        Some(UpdateCode::TooLarge) => crate::text!(
-            "取得元のファイルが多すぎて GitHub が一覧の一部しか返さないため、確認できませんでした",
-            "acm could not check it because the source has so many files that GitHub returns only part of the list"
-        ),
-        Some(UpdateCode::FolderMissing) => crate::text!(
-            "取得元に、この skill のフォルダーが見つかりません",
-            "The folder of this skill was not found in the source"
-        ),
-        _ if code == "not_found" => crate::text!(
-            "取得元のリポジトリが GitHub に見つかりません(非公開か、削除された可能性があります)",
-            "The source repository was not found on GitHub (it may be private or deleted)"
-        ),
-        _ => return None,
-    };
-    Some(t)
+    let ours = code == "not_found"
+        || matches!(
+            UpdateCode::parse(code),
+            Some(
+                UpdateCode::RateLimited
+                    | UpdateCode::FetchFailed
+                    | UpdateCode::TooLarge
+                    | UpdateCode::FolderMissing
+            )
+        );
+    ours.then(|| crate::text::update::check_problem(UpdateMethod::SkillLock, code))
 }
 
 /// Records that the check of `key` failed with `code`; what an earlier
@@ -1643,10 +1590,7 @@ pub async fn plan<F: Fetch>(
                     let name = shown_name(&writes[i].rel);
                     return Err(UpdateError::Refused {
                         code: UpdateCode::UpstreamChanged,
-                        lines: vec![crate::text!(
-                            "取得の間に上流が変わりました",
-                            "The source changed while acm was fetching it"
-                        )],
+                        lines: vec![crate::text::update::upstream_changed()],
                         paths: vec![name],
                     });
                 }
@@ -1951,8 +1895,11 @@ mod tests {
                 |f| f.source_type = Some("local".into()),
                 "did not install it from GitHub",
             ),
-            (|f| f.skill_folder_hash = Some("abc".into()), "hash"),
-            (|f| f.skill_path = None, "does not say where"),
+            (
+                |f| f.skill_folder_hash = Some("abc".into()),
+                "skillFolderHash",
+            ),
+            (|f| f.skill_path = None, "no skillPath"),
             (
                 |f| f.skill_path = Some("SKILL.md".into()),
                 "top of its repository",

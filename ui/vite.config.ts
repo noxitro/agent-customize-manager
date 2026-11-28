@@ -2,7 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { fixture, sampleContent, text } from './dev/fixtures';
 import { marketDetail, marketFixture } from './dev/market-fixtures';
-import { applyPlanOf, backupList, makePlan, restorePlanOf } from './dev/write-fixtures';
+import { applyPlanOf, backupList, makePlan, restorePlanOf, updateDevApi } from './dev/write-fixtures';
 import { MARKET_SORTS, PREF_KEYS, readPrefs } from './src/lib/boot';
 import type { MarketSorts, PlanRequest, Prefs } from './src/lib/types';
 
@@ -148,7 +148,8 @@ function devApi(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [svelte(), devApi()],
+  // 更新の代役(updateDevApi)は devApi より前に置く(GET /api/assets?mode=… と更新の経路を受け持ち、ほかは次へ渡す)
+  plugins: [svelte(), updateDevApi(), devApi()],
   build: { outDir: 'dist', emptyOutDir: true, target: 'es2022', assetsInlineLimit: 0 },
   server: { host: '127.0.0.1', port: 5174, strictPort: true },
 });

@@ -4,7 +4,9 @@
 //! A relative path from a source is checked part by part before it is
 //! joined to a folder ([`check_relative`]): no empty part, no `.` or `..`,
 //! no leading `/`, no `\` (another separator on Windows), no NUL or other
-//! control character, none of `<>:"|?*`, no trailing dot or space, no name
+//! control character, no character the screen does not show (a bidi mark
+//! or override, a zero-width joiner: the person would read another name
+//! than the one written), none of `<>:"|?*`, no trailing dot or space, no name
 //! Windows reserves (`CON`, `COM1.txt`, ...) and no 8.3 short name (`~`
 //! and a digit, which may alias another file).
 //!
@@ -31,6 +33,10 @@ pub enum BadName {
     Backslash,
     /// A part holds NUL or another control character.
     Control,
+    /// A part holds a character that is not shown (a bidi mark or
+    /// override, a zero-width joiner, ...): the screen would show another
+    /// name than the one written.
+    Invisible,
     /// A part holds one of `<>:"|?*`.
     Forbidden,
     /// A part ends with a dot or a space.
@@ -52,6 +58,10 @@ impl BadName {
             BadName::Dots => crate::text!(". か .. の部分があります", "it has a . or .. part"),
             BadName::Backslash => crate::text!("\\ を含みます", "it holds a \\"),
             BadName::Control => crate::text!("制御文字を含みます", "it holds a control character"),
+            BadName::Invisible => crate::text!(
+                "画面に出ない文字(文字の向きの指定など)を含みます",
+                "it holds a character that is not shown (such as a text direction mark)"
+            ),
             BadName::Forbidden => crate::text!(
                 "Windows の名前に使えない文字を含みます",
                 "it holds a character that Windows does not allow in names"
@@ -126,6 +136,9 @@ pub fn check_part(part: &str) -> Result<(), BadName> {
     }
     if part.chars().any(char::is_control) {
         return Err(BadName::Control);
+    }
+    if part.chars().any(crate::market::text::is_unsafe) {
+        return Err(BadName::Invisible);
     }
     if part.contains(['<', '>', ':', '"', '|', '?', '*']) {
         return Err(BadName::Forbidden);
@@ -236,6 +249,11 @@ mod tests {
             ("a\0b", BadName::Control),
             ("a\nb", BadName::Control),
             ("a\u{7f}", BadName::Control),
+            // Shown as another name than the one written.
+            ("evil\u{202E}dm.exe", BadName::Invisible),
+            ("a\u{200B}b", BadName::Invisible),
+            ("dir/x\u{2066}y", BadName::Invisible),
+            ("\u{FEFF}SKILL.md", BadName::Invisible),
             ("a:b", BadName::Forbidden),
             ("C:x", BadName::Forbidden),
             ("file.txt:stream", BadName::Forbidden),

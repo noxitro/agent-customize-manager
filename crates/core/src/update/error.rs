@@ -2,7 +2,7 @@
 //! [`Describe::problem`]; `Display` is the Japanese message (logs, tests).
 
 use crate::model::UpdateCode;
-use crate::text::{self, Describe, Problem, Sep, Text};
+use crate::text::{Describe, Problem, Text};
 use crate::write::engine::WriteError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,24 +68,21 @@ impl Describe for UpdateError {
                 ],
                 ..Problem::default()
             },
-            UpdateError::Refused { lines, paths, .. } => {
-                let mut lines: Vec<Text> = lines.iter().map(Text::as_sentence).collect();
-                if !paths.is_empty() {
-                    lines.push(crate::text!(
-                        "該当するファイル: {paths}。",
-                        "The files concerned: {paths}.",
-                        paths = text::list(paths, Sep::Comma),
-                    ));
-                }
-                Problem {
-                    lines,
-                    ..Problem::default()
-                }
-            }
-            UpdateError::RateLimited { .. } => Problem::line(crate::text!(
-                "GitHub の回数の上限に達したため、しばらく GitHub には問い合わせません",
-                "GitHub’s rate limit is used up, so acm does not ask GitHub for a while"
-            )),
+            // The files go in a list of their own (the message names them
+            // after the lines).
+            UpdateError::Refused { lines, paths, .. } => Problem {
+                lines: lines.iter().map(Text::as_sentence).collect(),
+                paths: paths.clone(),
+                ..Problem::default()
+            },
+            // The time travels as its own field: the screen writes it.
+            UpdateError::RateLimited { until } => Problem {
+                retry_at: until.clone(),
+                ..Problem::line(crate::text!(
+                    "GitHub の回数の上限に達したため、しばらく GitHub には問い合わせません",
+                    "GitHub’s rate limit is used up, so acm does not ask GitHub for a while"
+                ))
+            },
             UpdateError::Write(e) => e.problem(),
         }
     }

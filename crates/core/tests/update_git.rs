@@ -340,7 +340,7 @@ fn behind_with_and_without_the_new_commits_here() {
     let rec = e.record(&a);
     assert_eq!((rec.relation, rec.behind), (Relation::Behind, Some(2)));
     let v = git::view(&rec, a.upd.git.as_ref().unwrap()).unwrap();
-    assert_eq!(v.note.unwrap().en(), "The remote has 2 new commits.");
+    assert_eq!(v.note.unwrap().en(), "The remote has 2 new commits");
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn ahead_and_diverged() {
     assert_eq!((rec.relation, rec.behind), (Relation::Diverged, None));
     let v = git::view(&rec, a.upd.git.as_ref().unwrap()).unwrap();
     assert_eq!(v.state, UpdateState::Available);
-    assert!(v.note.unwrap().en().contains("diverged"));
+    assert!(v.refusal.unwrap().en().contains("diverged"));
 }
 
 /// No branch, no upstream, an upstream on this PC, an upstream gone from
@@ -432,7 +432,7 @@ fn changes_and_a_lock_are_kept_with_the_result() {
     let v = git::view(&rec, a.upd.git.as_ref().unwrap()).unwrap();
     assert_eq!(v.state, UpdateState::Available);
     assert!(v.problem.is_none());
-    assert!(v.note.unwrap().en().contains("uncommitted changes"));
+    assert!(v.refusal.unwrap().en().contains("uncommitted changes"));
     fs::write(r.work.join(".git/index.lock"), "").unwrap();
     let rec = e.record(&a);
     assert_eq!(
@@ -697,7 +697,10 @@ fn a_remote_that_cannot_be_reached() {
     let rec = e.record(&a);
     assert_eq!(code(&rec), Some(UpdateCode::FetchFailed), "{rec:?}");
     let v = git::view(&rec, a.upd.git.as_ref().unwrap()).unwrap();
-    assert_eq!(v.problem.unwrap().en(), "Could not connect to the remote");
+    assert_eq!(
+        v.problem.unwrap().en(),
+        "git could not connect to the remote"
+    );
 }
 
 /// A remote that never answers is stopped at the time limit.

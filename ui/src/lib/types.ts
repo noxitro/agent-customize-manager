@@ -33,6 +33,8 @@ export interface UpdateInfo {
   latest?: string;
   /** 前回の確認ができなかった理由(記録のコードからサーバーが毎回作る) */
   problem?: Text;
+  /** 前回の確認で分かったことの補足(遅れているコミットの数、marketplace の写しの版など。記録からサーバーが毎回作る) */
+  note?: Text;
   /** 24 時間より古い記録 */
   stale?: boolean;
   /** 確かめるときの通信の予告 */
@@ -115,6 +117,8 @@ export interface UpdatePlanView {
     more: number;
     /** 手元で足した・変えたため残すファイル */
     kept: string[];
+    /** kept に出しきれなかった数 */
+    keptMore?: number;
     /** 手元で変えていて上書きするファイル(錆色の注意) */
     overwrittenLocal: string[];
     /** 増える・変わる実行できるファイル */

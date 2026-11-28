@@ -369,6 +369,7 @@
             {#if f.kept.length}
               <p class="note">{t('cf.upd.kept')}</p>
               <ul class="plist" translate="no">{#each f.kept as p, i (i)}<li>{p}</li>{/each}</ul>
+              {#if f.keptMore}<p class="note">{t('cf.upd.more', { n: f.keptMore })}</p>{/if}
             {/if}
             {#if f.executables.length}
               <p class="note">{t('cf.upd.executables')}</p>

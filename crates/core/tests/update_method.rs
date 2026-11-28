@@ -137,13 +137,16 @@ fn methods_of_the_fixture() {
         ),
         (
             "copied-skill",
-            "写しで入れた skill(installMode が copy)のため、acm では更新できません",
+            "skills ツールが写しとして入れたもの(installMode が copy)のため、acm では更新できません",
         ),
     ] {
         let a = find(&r, Kind::Skill, name);
         assert!(info(a).can_check && !info(a).can_apply, "{name}");
         assert_eq!(reason(a), why, "{name}");
-        assert_eq!(info(a).manual.as_deref(), Some("npx skills update -g"));
+        assert_eq!(
+            info(a).manual.as_deref(),
+            Some(format!("npx skills update {name} -g").as_str())
+        );
         assert_eq!(a.update, UpdateState::Unchecked);
     }
     let root = find(&r, Kind::Skill, "root-skill");
@@ -305,12 +308,12 @@ fn lock_entries_acm_does_not_check_or_update() {
     });
     assert!(!check && why.contains("skillPath"), "{why}");
     let (check, _, why) = with(&|v| v["skills"]["env-skill"]["skillPath"] = json!("../x/SKILL.md"));
-    assert!(!check && why.contains("skillPath"), "{why}");
+    assert!(!check && why.contains("../x"), "{why}");
     let (check, _, why) = with(&|v| {
         v["skills"]["env-skill"]["source"] = json!("not a repo");
         v["skills"]["env-skill"]["sourceUrl"] = json!("https://gitlab.com/o/r");
     });
-    assert!(!check && why.contains("owner/repo"), "{why}");
+    assert!(!check && why.contains("リポジトリが分からない"), "{why}");
     // The repository from the URL when `source` is not `owner/repo`.
     let (check, _, _) = with(&|v| v["skills"]["env-skill"]["source"] = json!("not a repo"));
     assert!(check);
@@ -335,7 +338,7 @@ fn lock_entries_acm_does_not_check_or_update() {
     assert!(reason(a).contains("リンク"), "{}", reason(a));
     assert_eq!(
         info(a).reason.as_ref().unwrap().en(),
-        "acm cannot update it because its folder (~/.agents/skills/env-skill) or a folder on the way to it is a link"
+        "acm cannot update it because its folder is a link or behind one"
     );
 
     // Two lock files (the skills tool follows XDG_STATE_HOME).
@@ -444,7 +447,7 @@ fn working_trees_acm_does_not_check() {
     fs::remove_dir_all(top.join(".git/reftable")).unwrap();
     // A branch with no commit.
     write(&top.join(".git/HEAD"), "ref: refs/heads/none\n");
-    check("HEAD のコミット");
+    check("HEAD を読めない");
     // `.git` is a file (a linked worktree or a submodule).
     fs::remove_dir_all(top.join(".git")).unwrap();
     write(
@@ -479,7 +482,7 @@ fn working_tree_boundaries_and_two_sources() {
     assert!(!info(a).can_check);
     assert_eq!(
         info(a).reason.as_ref().unwrap().en(),
-        "acm does not check it because its working tree (~/dots) holds where acm or a harness keeps its settings (~/dots/strata)"
+        "acm does not check it because its working tree holds a folder that acm or a harness uses (~/dots/strata)"
     );
 
     // A lock-file skill whose canonical folder is a junction into a working
@@ -598,7 +601,9 @@ fn stored_checks_are_laid_over_the_list() {
                 }, "error": null}
             },
             "plugins": {
-                demo_id.clone(): {"checkedAt": recent, "installed": "1.0.0", "latest": "1.1.0", "basis": "localCopy"},
+                // Claude Code's record is tied to the version and its commit
+                // (`plugins::fingerprint`).
+                demo_id.clone(): {"checkedAt": recent, "installed": "1.0.0@fedcba9876543210fedcba9876543210fedcba98", "latest": "1.1.0", "basis": "localCopy"},
                 nodesc_id.clone(): {"checkedAt": recent, "installed": "1.9.0", "latest": "2.1.0", "basis": "localCopy"},
                 cplug_id.clone(): {"checkedAt": recent, "installed": "0.1.0", "error": "fetch_failed"}
             }
@@ -619,7 +624,7 @@ fn stored_checks_are_laid_over_the_list() {
     assert_eq!(copied.update, UpdateState::Unchecked);
     assert_eq!(
         info(copied).problem.as_ref().unwrap().en(),
-        "The skill’s folder was not found in its source"
+        "This skill’s folder was not found in the source"
     );
     // Not in the record: as before.
     let aliased = find(&r, Kind::Skill, "aliased-skill");
@@ -629,9 +634,20 @@ fn stored_checks_are_laid_over_the_list() {
     let demo = find(&r, Kind::Plugin, "demo");
     assert_eq!(demo.update, UpdateState::Available);
     assert_eq!(info(demo).latest.as_deref(), Some("1.1.0"));
-    // The skill in it shows the plugin's state.
+    assert!(
+        info(demo)
+            .note
+            .as_ref()
+            .unwrap()
+            .en()
+            .contains("different version"),
+        "{:?}",
+        info(demo).note
+    );
+    // The skill in it shows what is known of the plugin, but is not
+    // outdated by itself (the newer version is counted once).
     let ps = find(&r, Kind::Skill, "plugin-skill");
-    assert_eq!(ps.update, UpdateState::Available);
+    assert_eq!(ps.update, UpdateState::Unchecked);
     assert_eq!(info(ps).latest.as_deref(), Some("1.1.0"));
     assert_eq!(ps.checked_at, demo.checked_at);
     assert!(!info(ps).can_apply);
@@ -643,7 +659,7 @@ fn stored_checks_are_laid_over_the_list() {
     assert_eq!(cplug.update, UpdateState::Unchecked);
     assert_eq!(
         info(cplug).problem.as_ref().unwrap().en(),
-        "The connection failed"
+        "Could not connect"
     );
 
     let s = r.updates.as_ref().unwrap();
@@ -711,11 +727,32 @@ fn stored_checks_of_working_trees() {
     let a =
         run(json!({"head": HEAD_SHA, "branch": "main", "remoteSha": HEAD_SHA, "relation": "same"}));
     assert_eq!(a.update, UpdateState::Latest);
-    // Objects not fetched yet: the remote's commit differs.
+    assert_eq!(
+        info(&a).note.as_ref().map(|n| n.en().to_string()),
+        None,
+        "nothing to add"
+    );
+    // Objects not fetched yet: behind, by a number not known yet (what the
+    // check records, `git::check`).
+    let a = run(
+        json!({"head": HEAD_SHA, "branch": "main", "remoteSha": NEW_SHA, "relation": "behind"}),
+    );
+    assert_eq!(a.update, UpdateState::Available);
+    assert!(
+        info(&a)
+            .note
+            .as_ref()
+            .unwrap()
+            .en()
+            .contains("once they are fetched"),
+        "{:?}",
+        info(&a).note
+    );
+    // A relation the check could not tell says nothing.
     let a = run(
         json!({"head": HEAD_SHA, "branch": "main", "remoteSha": NEW_SHA, "relation": "unknown"}),
     );
-    assert_eq!(a.update, UpdateState::Available);
+    assert_eq!(a.update, UpdateState::Unchecked);
     // Another HEAD than when it was checked (a pull outside acm).
     let a =
         run(json!({"head": NEW_SHA, "branch": "main", "remoteSha": NEW_SHA, "relation": "behind"}));

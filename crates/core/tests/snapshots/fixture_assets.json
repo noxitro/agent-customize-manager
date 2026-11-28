@@ -47,7 +47,7 @@
         "reason": "別名で入れた skill のため、acm では更新できません",
         "current": "2222222",
         "network": "GitHub(api.github.com)に 1 回問い合わせます",
-        "manual": "npx skills update -g",
+        "manual": "npx skills update aliased-skill -g",
         "origin": "owner/repo",
         "pathInRepo": "skills/original-name"
       },
@@ -200,10 +200,10 @@
         "method": "skillLock",
         "canCheck": true,
         "canApply": false,
-        "reason": "写しで入れた skill(installMode が copy)のため、acm では更新できません",
+        "reason": "skills ツールが写しとして入れたもの(installMode が copy)のため、acm では更新できません",
         "current": "3333333",
         "network": "GitHub(api.github.com)に 1 回問い合わせます",
-        "manual": "npx skills update -g",
+        "manual": "npx skills update copied-skill -g",
         "origin": "owner/repo",
         "pathInRepo": "skills/copied-skill"
       },
@@ -720,9 +720,9 @@
         "method": "skillLock",
         "canCheck": false,
         "canApply": false,
-        "reason": "リポジトリの一番上にある skill は、acm ではまだ確かめません",
+        "reason": "リポジトリの一番上に置かれた skill は、acm ではまだ確かめません",
         "current": "1111111",
-        "manual": "npx skills update -g",
+        "manual": "npx skills update root-skill -g",
         "origin": "owner/root"
       },
       "path": "~/.agents/skills/root-skill",
@@ -892,9 +892,7 @@
         "canCheck": false,
         "canApply": false,
         "reason": "skills ツールが GitHub から入れたものではないため、acm では確かめません",
-        "current": "5555555",
-        "origin": "owner/untyped",
-        "pathInRepo": "skills/untyped-skill"
+        "current": "5555555"
       },
       "path": "~/.agents/skills/untyped-skill",
       "sharedRealPath": true,

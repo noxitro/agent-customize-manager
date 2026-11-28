@@ -225,7 +225,7 @@ impl Describe for WriteError {
                         dir = dir,
                     ),
                 }),
-                cli_output: None,
+                ..Problem::default()
             },
         }
     }

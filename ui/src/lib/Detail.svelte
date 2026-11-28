@@ -327,13 +327,15 @@
                 <span class="block why">{tx(info.problem)}</span>
                 {#if checkedDate}<span class="block quiet num">{checkedDate}</span>{/if}
               {:else if checkedDate}
+                <!-- 補足(遅れているコミットの数・marketplace の写しの版)があれば、「新しい版は見つかりません」の代わりにそれを出す -->
                 <span class="num">
                   {info.stale
                     ? t('filter.previousCheck', { date: checkedDate })
-                    : shown.update === 'unchecked'
+                    : shown.update === 'unchecked' && !tx(info.note)
                       ? t('detail.upd.noNewer', { date: checkedDate })
                       : checkedDate}
                 </span>
+                {#if tx(info.note)}<span class="block quiet">{tx(info.note)}</span>{/if}
               {:else if info.canCheck}
                 <!-- 未確認は線を引かない薄墨の文字(点線は「状態不明」の意味) -->
                 <span class="quiet">{t('detail.upd.never')}</span>

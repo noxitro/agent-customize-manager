@@ -262,6 +262,7 @@ export const fixture: AssetsResponse = {
         gitRef: 'main',
         current: 'bead123',
         latest: 'c0ffee1',
+        note: text('リモートに新しいコミットが 3 件あります', 'The remote has 3 new commits'),
         reason: NOT_YET_GIT,
         manual: 'git -C "$HOME\\dotfiles" pull --ff-only',
         network: netGit('github.com'),
@@ -299,12 +300,23 @@ export const fixture: AssetsResponse = {
     upd(a('plugin', 'frontend-design', 'UI 制作の skill とコマンドの詰め合わせ', ['claude'], 'user', plugin('claude-plugins-official'), 'on', '2026-10-03'), {
       update: 'unchecked',
       checkedAt: ago(1),
-      info: pluginInfo('claudePlugin', 'frontend-design@claude-plugins-official', { current: '1.0.0' }),
+      info: pluginInfo('claudePlugin', 'frontend-design@claude-plugins-official', {
+        current: '1.0.0',
+        latest: '1.0.0',
+        note: text(
+          '手元の marketplace の写しと同じ版です(写しが古いことがあります)',
+          'It has the same version as the local copy of the marketplace (the copy may be out of date)',
+        ),
+      }),
     }),
     // 手元の写しに違う版がある
     upd(a('plugin', 'independent-review', '独立したレビュー手順を追加', ['copilot'], 'user', plugin('awesome-copilot'), 'available', '2026-11-08'), {
       checkedAt: ago(1),
-      info: pluginInfo('copilotPlugin', 'independent-review@awesome-copilot', { current: '1.2.0', latest: '1.3.0' }),
+      info: pluginInfo('copilotPlugin', 'independent-review@awesome-copilot', {
+        current: '1.2.0',
+        latest: '1.3.0',
+        note: text('手元の marketplace の写しには、違う版があります', 'The local copy of the marketplace has a different version'),
+      }),
     }),
     // 確かめる手段が無い(CLI に任せる)
     upd(a('plugin', 'security-guidance', '編集時にセキュリティ上の注意を出す', ['claude'], 'user', plugin('claude-plugins-official'), 'on', '2026-09-21'), {

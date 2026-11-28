@@ -1372,7 +1372,10 @@ async fn what_acm_does_not_update() {
             |e| e["skillName"] = json!("pdf-alias"),
             "under another name",
         ),
-        (|e| e["installMode"] = json!("copy"), "installed as a copy"),
+        (
+            |e| e["installMode"] = json!("copy"),
+            "installed it as a copy",
+        ),
         (
             |e| e["skillPath"] = json!("SKILL.md"),
             "top of its repository",
@@ -1411,7 +1414,7 @@ async fn what_acm_does_not_update() {
     let s = scenario(old_repo(), new_repo());
     fs::create_dir_all(s.h.skill().join(".git")).unwrap();
     let (_, msg) = refusal(&s).await;
-    assert!(msg.contains("holds .git"), "{msg}");
+    assert!(msg.contains("holds a .git"), "{msg}");
 
     // The canonical folder is a junction.
     let s = scenario(old_repo(), new_repo());

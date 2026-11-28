@@ -208,6 +208,20 @@ fn what_git_is_given() {
         get(&env, "USERPROFILE").map(PathBuf::from),
         Some(p.root.clone())
     );
+    // A fake home given in the `\\?\` form: git gets it without the prefix
+    // (it does not read its settings under one).
+    let verbatim = PathBuf::from(format!(r"\\?\{}", p.root.display()));
+    let env = Paths::from_home(&verbatim).git_env(GitPhase::Read);
+    for var in [
+        "HOME",
+        "USERPROFILE",
+        "GIT_CONFIG_GLOBAL",
+        "XDG_CONFIG_HOME",
+    ] {
+        let v = get(&env, var).unwrap();
+        assert!(!v.starts_with(r"\\?\"), "{var}: {v}");
+    }
+    assert_eq!(get(&env, "HOME").map(PathBuf::from), Some(p.root.clone()));
 }
 
 #[test]

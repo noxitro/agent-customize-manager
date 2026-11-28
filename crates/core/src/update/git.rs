@@ -58,7 +58,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::cli::{self, ChildEnv, LaunchSpec, ResolveError, RunError, RunLimits, RunOutput};
-use crate::model::{Asset, AssetsResponse, GitFacts, UpdateCode, UpdateState};
+use crate::model::{Asset, AssetsResponse, GitFacts, UpdateCode, UpdateMethod, UpdateState};
 use crate::paths::{GitPhase, Paths};
 use crate::scan::mcp::mask_url;
 use crate::scan::util::{iso8601, mask_user_dirs, strip_verbatim};
@@ -794,11 +794,14 @@ pub struct GitView {
     pub latest: Option<String>,
     /// How many commits the remote has that `HEAD` has not (when known).
     pub behind: Option<u32>,
-    /// Why the check failed.
+    /// Why the check failed ([`crate::text::update::check_problem`]).
     pub problem: Option<Text>,
-    /// The check worked; what it found besides (an update acm will refuse,
-    /// how many commits).
+    /// The check worked; what it found besides (how many commits, a
+    /// working tree ahead of its remote).
     pub note: Option<Text>,
+    /// The check worked, but acm would refuse the update (uncommitted
+    /// changes, another git running, histories that diverged).
+    pub refusal: Option<Text>,
 }
 
 /// Codes that stop an update but not the check.
@@ -822,40 +825,41 @@ pub fn view(rec: &GitRecord, facts: &GitFacts) -> Option<GitView> {
         behind: None,
         problem: None,
         note: None,
+        refusal: None,
     };
+    let problem = |c: UpdateCode| crate::text::update::check_problem(UpdateMethod::Git, c.as_str());
     if let Some(c) = code.filter(|c| !blocks_update_only(*c)) {
-        v.problem = Some(code_text(c));
+        v.problem = Some(problem(c));
         return Some(v);
     }
     if rec.error.is_some() && code.is_none() {
         // A code this acm does not know (a newer one wrote it).
-        v.problem = Some(code_text(UpdateCode::GitFailed));
+        v.problem = Some(problem(UpdateCode::GitFailed));
         return Some(v);
     }
     let differs = rec.remote_sha.as_deref().filter(|r| *r != head).map(short);
-    let mut notes: Vec<Text> = Vec::new();
     match rec.relation {
         Relation::Same => v.state = UpdateState::Latest,
         Relation::Behind => {
             v.state = UpdateState::Available;
             v.latest = differs;
             v.behind = rec.behind;
-            notes.push(behind_text(rec.behind));
+            v.note = Some(behind_text(rec.behind));
         }
         Relation::Ahead => {
             v.state = UpdateState::Latest;
-            notes.push(code_text(UpdateCode::GitAhead));
+            v.note = Some(code_text(UpdateCode::GitAhead));
         }
         Relation::Diverged => {
             v.state = UpdateState::Available;
             v.latest = differs;
-            notes.push(code_text(UpdateCode::GitDiverged));
+            v.refusal = Some(code_text(UpdateCode::GitDiverged));
         }
         Relation::Unknown => return Some(v),
     }
-    notes.extend(code.map(code_text));
-    if !notes.is_empty() {
-        v.note = Some(Text::sentences(&notes));
+    // Uncommitted changes or a lock stop the update first.
+    if let Some(c) = code {
+        v.refusal = Some(code_text(c));
     }
     Some(v)
 }
@@ -880,7 +884,9 @@ fn behind_text(n: Option<u32>) -> Text {
     }
 }
 
-/// The reason a check of a working tree gives for a code, without an end.
+/// What a working check found besides its state, or why acm would refuse
+/// the update (the codes that do not fail the check), without an end. Why
+/// a check failed is [`crate::text::update::check_problem`]'s.
 pub fn code_text(code: UpdateCode) -> Text {
     match code {
         UpdateCode::GitDirty => crate::text!(
@@ -891,22 +897,6 @@ pub fn code_text(code: UpdateCode) -> Text {
             "ほかの git が作業中のため(.git/index.lock があります)、更新しません",
             "acm does not update it because another git process is running (.git/index.lock exists)"
         ),
-        UpdateCode::GitDetached => crate::text!(
-            "HEAD が枝の上にないため(分離 HEAD)、確かめません",
-            "acm does not check it because HEAD is not on a branch (detached HEAD)"
-        ),
-        UpdateCode::GitNoUpstream => crate::text!(
-            "枝に追跡先(upstream)が無いため、確かめません",
-            "acm does not check it because the branch has no upstream"
-        ),
-        UpdateCode::GitLocalUpstream => crate::text!(
-            "追跡先が手元の枝のため、確かめません",
-            "acm does not check it because its upstream is a local branch"
-        ),
-        UpdateCode::GitUpstreamGone => crate::text!(
-            "追跡先の枝がリモートにありません",
-            "The upstream branch is no longer on the remote"
-        ),
         UpdateCode::GitDiverged => crate::text!(
             "履歴が分かれているため、早送りできません",
             "The histories have diverged, so it cannot fast-forward"
@@ -915,48 +905,7 @@ pub fn code_text(code: UpdateCode) -> Text {
             "手元に、リモートに無いコミットがあります",
             "The working tree has commits that the remote does not have"
         ),
-        UpdateCode::GitAuth => crate::text!(
-            "git が認証を求めたため、止めました",
-            "acm stopped because git asked for credentials"
-        ),
-        UpdateCode::FetchFailed => crate::text!(
-            "リモートに接続できませんでした",
-            "Could not connect to the remote"
-        ),
-        UpdateCode::GitTimeout => crate::text!(
-            "git が時間内に終わらなかったため、止めました",
-            "acm stopped git because it did not finish in time"
-        ),
-        UpdateCode::GitUnsafeDir => crate::text!(
-            "git がこのリポジトリの持ち主を信頼していません(dubious ownership)",
-            "git does not trust the owner of this repository (dubious ownership)"
-        ),
-        UpdateCode::GitMissing => crate::text!("git が見つかりません", "git was not found"),
-        UpdateCode::GitTooOld => crate::text!(
-            "git が古すぎます(2.40 以上が必要です)",
-            "git is too old (acm needs 2.40 or later)"
-        ),
-        UpdateCode::GitShallow => crate::text!(
-            "浅いクローン(shallow clone)のため、確かめません",
-            "acm does not check it because it is a shallow clone"
-        ),
-        _ => crate::text!("git が失敗しました", "git failed"),
-    }
-}
-
-/// What a check of a working tree asks over the network (said before it
-/// runs): the remote's host, or a remote on this PC.
-pub fn network_note(host: Option<&str>) -> Text {
-    match host {
-        Some(host) => crate::text!(
-            "git が {host} に問い合わせます(acm の許可リストの外です)",
-            "git asks {host} (outside acm’s allow list)",
-            host = host,
-        ),
-        None => crate::text!(
-            "git がこの PC にあるリモートを読みます",
-            "git reads its remote on this PC"
-        ),
+        c => crate::text::update::check_problem(UpdateMethod::Git, c.as_str()),
     }
 }
 
@@ -1304,16 +1253,19 @@ mod tests {
         assert_eq!(v.current.as_deref(), Some("1111111"));
         assert_eq!(v.latest.as_deref(), Some("2222222"));
         assert_eq!(v.behind, Some(3));
-        assert_eq!(v.note.unwrap().en(), "The remote has 3 new commits.");
+        assert_eq!(v.note.unwrap().en(), "The remote has 3 new commits");
         let v = view(&rec(Relation::Behind, None, Some(UpdateCode::GitDirty)), &f).unwrap();
         assert_eq!(v.state, UpdateState::Available);
         assert!(v.problem.is_none());
-        assert!(v.note.unwrap().en().contains("uncommitted changes"));
+        // The check worked; the update is what acm refuses.
+        assert!(v.refusal.unwrap().en().contains("uncommitted changes"));
+        assert!(v.note.unwrap().en().contains("new commits"));
         let v = view(&rec(Relation::Ahead, None, None), &f).unwrap();
         assert_eq!(v.state, UpdateState::Latest);
         let v = view(&rec(Relation::Diverged, None, None), &f).unwrap();
         assert_eq!(v.state, UpdateState::Available);
-        assert!(v.note.unwrap().en().contains("diverged"));
+        assert!(v.refusal.unwrap().en().contains("diverged"));
+        assert_eq!(v.note, None);
         let v = view(&rec(Relation::Unknown, None, Some(UpdateCode::GitAuth)), &f).unwrap();
         assert_eq!(v.state, UpdateState::Unchecked);
         assert_eq!(

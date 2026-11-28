@@ -40,6 +40,7 @@ use crate::model::{Asset, AssetsResponse, HarnessId, PluginFacts, Scope, UpdateS
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs};
 use crate::scan::util::{Display, iso8601, mask_user_dirs};
+use crate::text::update::note;
 use crate::text::{Text, common};
 use crate::write::engine::{CliCommand, Plan, WriteError};
 
@@ -501,39 +502,12 @@ pub fn view(rec: &PluginRecord, f: &PluginFacts) -> Option<PluginView> {
         (Basis::Cli, _) => v.state = UpdateState::Latest,
         (Basis::LocalCopy, Some(l)) if Some(l) != f.version.as_deref() => {
             v.state = UpdateState::Available;
-            v.note = Some(crate::text!(
-                "手元の marketplace の写しには、違う版があります",
-                "The local copy of the marketplace has a different version"
-            ));
+            v.note = Some(note::plugin_copy_differs());
         }
-        (Basis::LocalCopy, Some(_)) => {
-            v.note = Some(crate::text!(
-                "手元の marketplace の写しと同じ版です(写しが古いことがあります)",
-                "It has the same version as the local copy of the marketplace (the copy may be out of date)"
-            ));
-        }
-        (Basis::LocalCopy, None) => {
-            v.note = Some(no_means());
-        }
+        (Basis::LocalCopy, Some(_)) => v.note = Some(note::plugin_copy_same()),
+        (Basis::LocalCopy, None) => v.note = Some(note::plugin_no_way()),
     }
     Some(v)
-}
-
-/// The copy says nothing about the plugin's version.
-fn no_means() -> Text {
-    crate::text!(
-        "手元の marketplace の写しでは確かめられません。公式の CLI が更新するときに確かめます",
-        "acm cannot check it against the local copy of the marketplace. The official CLI checks this when it updates the plugin"
-    )
-}
-
-/// What a check of a plugin uses (said before it runs): the local copy,
-/// no network.
-pub fn network_note() -> Text {
-    crate::text!(
-        "手元の marketplace の写しと比べます(通信しません)",
-        "acm compares it with the local copy of the marketplace (no network)"
-    )
 }
 
 // ---- plans (stage 3) ----------------------------------------------------------------------
@@ -675,7 +649,7 @@ mod tests {
         assert!(v.note.unwrap().en().contains("same version"));
         let v = view(&rec(None, Basis::LocalCopy), &f).unwrap();
         assert_eq!(v.state, UpdateState::Unchecked);
-        assert_eq!(v.note, Some(no_means()));
+        assert_eq!(v.note, Some(note::plugin_no_way()));
         let v = view(&rec(Some("1.0.0"), Basis::Cli), &f).unwrap();
         assert_eq!(v.state, UpdateState::Latest);
         // Installed again since (another commit or version): not laid over.

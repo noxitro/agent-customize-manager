@@ -147,6 +147,11 @@ pub struct UpdateInfo {
     /// Why the last check failed (made from the stored code each time).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Text>,
+    /// What the last check found besides the state (made from the record
+    /// each time): how many commits a working tree is behind, whether the
+    /// local copy of a marketplace has another version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<Text>,
     /// The record is older than 24 hours.
     #[serde(skip_serializing_if = "is_false")]
     pub stale: bool,

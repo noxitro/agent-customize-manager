@@ -450,6 +450,13 @@ pub struct Problem {
     pub backup: Option<BackupAt>,
     /// An external CLI's output, summarised (not translated).
     pub cli_output: Option<String>,
+    /// The files the problem is about (`~` form or paths in a source), for
+    /// a list of their own on the screen (P5: the files of an update acm
+    /// refuses, uncommitted changes).
+    pub paths: Vec<String>,
+    /// acm does not ask again before this time (ISO 8601; the screen
+    /// writes it in its own time zone): a rate limit.
+    pub retry_at: Option<String>,
 }
 
 /// The backup folder of a failed write.
@@ -470,10 +477,18 @@ impl Problem {
         }
     }
 
-    /// The whole message: the lines, the state, the paths left and the
-    /// backup as sentences, then the CLI's output after a label.
+    /// The whole message: the lines, the files concerned, the state, the
+    /// paths left and the backup as sentences, then the CLI's output after
+    /// a label.
     pub fn message(&self) -> Text {
         let mut parts: Vec<Text> = self.lines.clone();
+        if !self.paths.is_empty() {
+            parts.push(text!(
+                "該当するファイル: {paths}。",
+                "The files concerned: {paths}.",
+                paths = list(&self.paths, Sep::Comma),
+            ));
+        }
         parts.extend(self.state.clone());
         if !self.left.is_empty() {
             parts.push(text!(
@@ -634,6 +649,7 @@ mod tests {
                 ),
             }),
             cli_output: Some("done".into()),
+            ..Problem::default()
         };
         let m = p.message();
         assert_eq!(

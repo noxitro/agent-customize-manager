@@ -413,7 +413,15 @@ impl Paths {
             vars.push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
         }
         if self.isolated {
-            let h = |p: PathBuf| p.into_os_string();
+            // git does not read its settings under a `\\?\` home (measured
+            // with Git 2.53: "unknown error occurred while reading the
+            // configuration files"), so a canonical fake home goes without it.
+            let h = |p: PathBuf| match p.to_str() {
+                Some(s) if s.starts_with(r"\\?\") => {
+                    OsString::from(crate::scan::util::strip_verbatim(s))
+                }
+                _ => p.into_os_string(),
+            };
             vars.extend([
                 ("USERPROFILE".into(), h(self.home.clone())),
                 ("HOME".into(), h(self.home.clone())),

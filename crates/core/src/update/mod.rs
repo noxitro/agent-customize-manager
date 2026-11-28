@@ -426,10 +426,9 @@ pub async fn plan_update<F: Fetch>(
         .find(|a| a.id == req.asset_id)
         .ok_or(UpdateError::NotFound)?;
     if asset.stashed {
-        return Err(UpdateError::not_updatable(crate::text!(
-            "退避している間は更新できません",
-            "acm cannot update it while it is moved aside"
-        )));
+        return Err(UpdateError::not_updatable(
+            crate::text::update::reason::stashed(),
+        ));
     }
     let info = asset.update_info.as_ref();
     let Some(method) = info.and_then(|i| i.method) else {
@@ -439,10 +438,9 @@ pub async fn plan_update<F: Fetch>(
         )));
     };
     if method == UpdateMethod::ViaPlugin {
-        return Err(UpdateError::not_updatable(crate::text!(
-            "プラグインに含まれるものは、プラグインごと更新します",
-            "An item inside a plugin is updated together with its plugin"
-        )));
+        return Err(UpdateError::not_updatable(
+            crate::text::update::reason::via_plugin(),
+        ));
     }
     if let Some(i) = info.filter(|i| !i.can_apply) {
         return Err(UpdateError::not_updatable(i.reason.clone().unwrap_or_else(

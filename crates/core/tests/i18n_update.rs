@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 
 use acm_core::model::{HarnessId, Scope, UpdateCode, UpdateMethod};
 use acm_core::paths::Paths;
-use acm_core::text::update::{
-    caution, check_problem, fetch, manual, network, note, reason, refuse, upstream_changed,
-};
+use acm_core::text::update::{check_problem, manual, network, note, reason, upstream_changed};
 use acm_core::text::{Describe, Problem, Text, has_japanese};
 use acm_core::update::{
     CommitInfo, Commits, FolderInfo, NetworkUse, UndoScope, UpdateError, UpdatePlanInfo,
@@ -190,15 +188,20 @@ fn the_english_of_each_variant() {
     );
     let skill = UpdateError::refused(
         UpdateCode::NotUpdatable,
-        refuse::skill_renamed("pdf", "pdf-tools"),
+        acm_core::text!(
+            "新しい版では skill の名前が「{old}」から「{new}」に変わるため、acm では更新できません",
+            "acm cannot update it because the new version renames the skill from “{old}” to “{new}”",
+            old = "pdf",
+            new = "pdf-tools",
+        ),
     );
     assert_eq!(
         skill.problem().message().en(),
-        "acm does not update it because the new version renames the skill from “pdf” to “pdf-tools” (acm’s disabled marks work by name)."
+        "acm cannot update it because the new version renames the skill from “pdf” to “pdf-tools”."
     );
     assert_eq!(
         skill.problem().message().ja(),
-        "新しい版で skill の名前が「pdf」から「pdf-tools」に変わるため、acm では更新しません(無効の印は名前で効くため)。"
+        "新しい版では skill の名前が「pdf」から「pdf-tools」に変わるため、acm では更新できません。"
     );
 }
 
@@ -212,7 +215,6 @@ fn reasons() -> Vec<(&'static str, Text)> {
         ("lock_no_skill_path", reason::lock_no_skill_path()),
         ("lock_root_skill", reason::lock_root_skill()),
         ("lock_bad_ref", reason::lock_bad_ref()),
-        ("lock_case_clash", reason::lock_case_clash()),
         (
             "lock_two_files",
             reason::lock_two_files(
@@ -222,19 +224,7 @@ fn reasons() -> Vec<(&'static str, Text)> {
         ),
         ("lock_copy", reason::lock_copy()),
         ("lock_renamed", reason::lock_renamed()),
-        ("lock_file_link", reason::lock_file_link()),
-        (
-            "lock_folder_link",
-            reason::lock_folder_link("~/.agents/skills/pdf"),
-        ),
-        (
-            "lock_folder_missing",
-            reason::lock_folder_missing("~/.agents/skills/pdf"),
-        ),
         ("lock_folder_git", reason::lock_folder_git()),
-        ("git_dot_git_file", reason::git_dot_git_file()),
-        ("git_network_location", reason::git_network_location()),
-        ("git_toplevel_home", reason::git_toplevel_home()),
         (
             "git_toplevel_holds",
             reason::git_toplevel_holds("~/.claude"),
@@ -246,10 +236,6 @@ fn reasons() -> Vec<(&'static str, Text)> {
         ("opencode_plugin", reason::opencode_plugin()),
         ("copilot_direct", reason::copilot_direct()),
         (
-            "copilot_directory_marketplace",
-            reason::copilot_directory_marketplace(),
-        ),
-        (
             "plugin_scope project",
             reason::plugin_scope(Scope::Project).unwrap(),
         ),
@@ -257,7 +243,6 @@ fn reasons() -> Vec<(&'static str, Text)> {
             "plugin_scope local",
             reason::plugin_scope(Scope::Local).unwrap(),
         ),
-        ("plugin_no_way", reason::plugin_no_way()),
         (
             "plugin_cli_missing",
             reason::plugin_cli_missing("Claude Code", "claude"),
@@ -272,61 +257,17 @@ fn reasons() -> Vec<(&'static str, Text)> {
     ]
 }
 
-fn cautions() -> Vec<(&'static str, Text)> {
+fn notes() -> Vec<(&'static str, Text)> {
     vec![
-        ("no_skills_cli", caution::no_skills_cli()),
-        ("overwrites_local", caution::overwrites_local()),
-        ("keeps_local", caution::keeps_local()),
-        ("previous_unknown", caution::previous_unknown()),
-        (
-            "copies_elsewhere",
-            caution::copies_elsewhere(&[HarnessId::Codex, HarnessId::Opencode]),
-        ),
-        ("executables", caution::executables()),
-        ("mixed_moment", caution::mixed_moment()),
         ("network github 1", network::github(1)),
         ("network github n", network::github(12)),
         ("network git", network::git(Some("github.com"))),
         ("network git none", network::git(None)),
+        ("network git_local", network::git_local()),
         ("network local_copy", network::local_copy()),
         ("note plugin_copy_differs", note::plugin_copy_differs()),
         ("note plugin_copy_same", note::plugin_copy_same()),
-        ("fetch file_list", fetch::file_list()),
-        ("fetch previous_list", fetch::previous_list()),
-        ("fetch changed_files", fetch::changed_files()),
-    ]
-}
-
-fn refusals() -> Vec<(&'static str, Text)> {
-    vec![
-        ("symlink", refuse::symlink("skills/pdf/link")),
-        ("submodule", refuse::submodule("skills/pdf/vendor")),
-        ("mode", refuse::mode("skills/pdf/x", "100664")),
-        ("case_clash", refuse::case_clash("README.md", "Readme.md")),
-        ("case_change", refuse::case_change("Readme.md", "README.md")),
-        ("too_deep", refuse::too_deep("a/b/c/d/e/f/g/h/i.md", 8)),
-        ("path_too_long", refuse::path_too_long("a/b.md", 200)),
-        ("credentials", refuse::credentials(".env.example")),
-        ("lfs_pointer", refuse::lfs_pointer("assets/model.bin")),
-        (
-            "file_too_large",
-            refuse::file_too_large("assets/big.bin", 5),
-        ),
-        ("too_many_files", refuse::too_many_files(301, 300)),
-        ("too_many_bytes", refuse::too_many_bytes(8)),
-        ("list_too_large", refuse::list_too_large()),
-        ("folder_missing", refuse::folder_missing("skills/pdf")),
-        ("repo_not_found", refuse::repo_not_found()),
-        (
-            "fetch_failed",
-            refuse::fetch_failed("raw.githubusercontent.com"),
-        ),
-        ("tree_mismatch", refuse::tree_mismatch()),
-        ("skill_md_invalid", refuse::skill_md_invalid()),
-        ("skill_renamed", refuse::skill_renamed("pdf", "pdf-tools")),
-        ("lock_entry_missing", refuse::lock_entry_missing("pdf")),
-        ("lock_edit_unsafe", refuse::lock_edit_unsafe()),
-        ("lock_not_json", refuse::lock_not_json()),
+        ("note plugin_no_way", note::plugin_no_way()),
         ("upstream_changed", upstream_changed()),
     ]
 }
@@ -334,15 +275,16 @@ fn refusals() -> Vec<(&'static str, Text)> {
 #[test]
 fn every_sentence_has_its_english() {
     let mut english_seen = BTreeSet::new();
-    for (what, t) in reasons().iter().chain(&cautions()).chain(&refusals()) {
+    for (what, t) in reasons().iter().chain(&notes()) {
         clause(t, what);
         assert!(
             english_seen.insert(t.en().to_string()),
             "{what}: said twice"
         );
     }
-    // Refusals become the lines of a problem, with their ends.
-    for (what, t) in refusals() {
+    // A reason can be the line of a problem (a plan acm does not make),
+    // with its end.
+    for (what, t) in reasons() {
         let e = UpdateError::not_updatable(t);
         problem_in_english(&e.problem(), what);
     }
@@ -467,6 +409,29 @@ fn manual_commands_run_in_powershell() {
 
 // ---- the confirmation screen's part of an update plan ------------------------------
 
+/// Sample sentences of a plan (the lock-file skills write their own).
+fn file_list() -> Text {
+    acm_core::text!("取得元のファイル一覧", "The file list of the source")
+}
+
+fn changed_files() -> Text {
+    acm_core::text!("変わったファイル", "The files that changed")
+}
+
+fn no_skills_cli() -> Text {
+    acm_core::text!(
+        "skills CLI を同時に動かさないでください",
+        "Do not run the skills CLI at the same time"
+    )
+}
+
+fn overwrites_local() -> Text {
+    acm_core::text!(
+        "手元で変えたファイルを上書きします",
+        "acm overwrites files changed here"
+    )
+}
+
 fn file(path: PathBuf, before: Snap, after: Snap) -> Change {
     Change {
         path,
@@ -548,16 +513,16 @@ fn lock_plan(paths: &Paths, name: &str, extra: usize) -> Plan {
         network: vec![
             NetworkUse {
                 host: "api.github.com".into(),
-                what: fetch::file_list(),
+                what: file_list(),
                 count: Some(1),
             },
             NetworkUse {
                 host: "raw.githubusercontent.com".into(),
-                what: fetch::changed_files(),
+                what: changed_files(),
                 count: Some(2),
             },
         ],
-        cautions: vec![caution::no_skills_cli(), caution::overwrites_local()],
+        cautions: vec![no_skills_cli(), overwrites_local()],
         affected_assets: Vec::new(),
         other_files: None,
     };
@@ -630,11 +595,11 @@ fn an_update_plan_reads_as_its_folder_and_the_lock() {
             },
             "network": [
                 {"host": "api.github.com", "what": {"ja": "取得元のファイル一覧", "en": "The file list of the source"}, "count": 1},
-                {"host": "raw.githubusercontent.com", "what": serde_json::to_value(fetch::changed_files()).unwrap(), "count": 2},
+                {"host": "raw.githubusercontent.com", "what": serde_json::to_value(changed_files()).unwrap(), "count": 2},
             ],
             "cautions": [
-                serde_json::to_value(caution::no_skills_cli()).unwrap(),
-                serde_json::to_value(caution::overwrites_local()).unwrap(),
+                serde_json::to_value(no_skills_cli()).unwrap(),
+                serde_json::to_value(overwrites_local()).unwrap(),
             ],
         })
     );
@@ -745,7 +710,7 @@ fn json_keys(v: &Value, out: &mut BTreeSet<String>) {
 /// them to `types.ts`.
 #[test]
 fn the_view_has_the_shape_of_types_ts() {
-    const NOT_YET_IN_TS: [&str; 2] = ["root", "keptMore"];
+    const NOT_YET_IN_TS: [&str; 1] = ["keptMore"];
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::from_home(tmp.path());
     let mut plan = lock_plan(&paths, "pdf", display::MAX_FOLDER_PATHS + 1);

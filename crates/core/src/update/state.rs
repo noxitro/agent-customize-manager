@@ -12,11 +12,12 @@
 //!  "plugins":{"<asset id>":{"checkedAt":"…","installed":"1.0.0","latest":"1.1.0","basis":"localCopy","copyDate":"…","error":null}}}
 //! ```
 //!
-//! The keys: a lock record is `owner/repo@ref` ([`super::method::lock_record_key`]),
-//! its `folders` are keyed by the folder in the repository (`skillPath`
-//! without `/SKILL.md`; looked up without regard to case); a git record is
-//! the toplevel as [`crate::safefs::normalize`] writes it ([`git_key`]); a
-//! plugin record is the plugin's asset id.
+//! The keys: a lock record is `owner/repo@ref`
+//! ([`super::lock::LockSource::record_key`]), its `folders` are keyed by the
+//! folder in the repository (`skillPath` without `/SKILL.md`; looked up
+//! without regard to case); a git record is the toplevel as
+//! [`crate::safefs::normalize`] writes it ([`git_key`]); a plugin record is
+//! the plugin's asset id.
 //!
 //! A record is laid over an asset only when the facts it was made from
 //! still hold, so an update made outside acm leaves no stale "outdated"
@@ -26,8 +27,9 @@
 //!   lock's `skillFolderHash` of now (equal: up to date), unless the lock
 //!   entry was written after the check;
 //! - a git working tree needs the same `HEAD` and branch as when it was
-//!   checked;
-//! - a plugin needs the same installed version.
+//!   checked ([`super::git::view`]);
+//! - a plugin needs the same installed version, and for Claude Code the
+//!   same commit ([`super::plugins::view`]).
 //!
 //! A record older than [`STALE_AFTER`] is still laid, marked `stale`.
 //! The items inside a plugin show the state of their plugin.
@@ -45,7 +47,6 @@ use crate::model::{
     UpdateMethod, UpdateState, UpdatesSummary,
 };
 use crate::paths::Paths;
-use crate::safefs::normalize;
 use crate::scan::gitdir::is_object_id;
 use crate::scan::util::iso8601;
 use crate::text::Text;
@@ -53,7 +54,7 @@ use crate::write::engine::{Applied, Expect, Plan, Snap};
 use crate::write::subject::Subject;
 
 use super::OutcomeKind;
-use super::method::{lock_folder, lock_record_key, lock_ref, lock_ref_ok, lock_repo, short};
+use super::method::short;
 
 /// The version of `updates.json` this acm writes.
 pub const VERSION: u32 = 1;
@@ -189,9 +190,10 @@ pub struct PluginRecord {
     pub error: Option<String>,
 }
 
-/// The key of a working tree's record.
+/// The key of a working tree's record (the one [`super::git::check`]
+/// writes).
 pub fn git_key(toplevel: &Path) -> String {
-    normalize(toplevel)
+    super::git::record_key(toplevel)
 }
 
 /// Seconds since 1970 of an ISO 8601 time in UTC as acm and the tools
@@ -294,99 +296,15 @@ impl Store {
 
 // ---- the sentences of the stored codes -----------------------------------------
 
-/// Why a check failed, from the code it stored (`not_found` and the older
-/// `network` included).
-pub fn problem_text(code: &str) -> Text {
+/// Why a check of `method` failed, from the code it stored (`not_found`,
+/// and `network`, the name an earlier draft gave `fetch_failed`). The
+/// sentences are [`crate::text::update::check_problem`]'s.
+pub fn problem_text(method: UpdateMethod, code: &str) -> Text {
     let code = match code {
         "network" => UpdateCode::FetchFailed.as_str(),
         c => c,
     };
-    if code == "not_found" {
-        return crate::text!(
-            "取得元のリポジトリが見つかりません(非公開か、削除された可能性があります)",
-            "The source repository was not found (it may be private or deleted)"
-        );
-    }
-    match UpdateCode::parse(code) {
-        Some(UpdateCode::RateLimited) => crate::text!(
-            "GitHub の回数の上限に達しました",
-            "GitHub’s rate limit is used up"
-        ),
-        Some(UpdateCode::FetchFailed) => {
-            crate::text!("通信に失敗しました", "The connection failed")
-        }
-        Some(UpdateCode::TooLarge) => crate::text!(
-            "取得元のファイルの一覧が大きすぎます",
-            "The source’s file list is too large"
-        ),
-        Some(UpdateCode::FolderMissing) => crate::text!(
-            "取得元に skill のフォルダーが見つかりません",
-            "The skill’s folder was not found in its source"
-        ),
-        Some(UpdateCode::UpstreamChanged) => crate::text!(
-            "取得の間に上流が変わりました",
-            "The source changed while acm was fetching it"
-        ),
-        Some(UpdateCode::GitDetached) => crate::text!(
-            "HEAD が枝の上にありません(分離 HEAD)",
-            "HEAD is not on a branch (detached HEAD)"
-        ),
-        Some(UpdateCode::GitNoUpstream) => crate::text!(
-            "枝に追跡先がありません",
-            "The branch has no upstream branch"
-        ),
-        Some(UpdateCode::GitLocalUpstream) => {
-            crate::text!("追跡先が手元の枝です", "The branch tracks a local branch")
-        }
-        Some(UpdateCode::GitUpstreamGone) => crate::text!(
-            "追跡先の枝がリモートにありません",
-            "The upstream branch is gone from the remote"
-        ),
-        Some(UpdateCode::GitAuth) => crate::text!(
-            "git が認証を求めたため、止めました",
-            "acm stopped because git asked for credentials"
-        ),
-        Some(UpdateCode::GitTimeout) => crate::text!(
-            "git が時間内に終わりませんでした",
-            "git did not finish in time"
-        ),
-        Some(UpdateCode::GitUnsafeDir) => crate::text!(
-            "git がこのリポジトリの持ち主を信頼していません(safe.directory)",
-            "git does not trust the owner of this repository (safe.directory)"
-        ),
-        Some(UpdateCode::GitLocked) => crate::text!(
-            "リポジトリが使用中です(index.lock があります)",
-            "The repository is in use (index.lock exists)"
-        ),
-        Some(UpdateCode::GitMissing) => crate::text!("git が見つかりません", "git was not found"),
-        Some(UpdateCode::GitTooOld) => crate::text!(
-            "git が古すぎます(2.40 以降が必要です)",
-            "git is too old (2.40 or later is needed)"
-        ),
-        Some(UpdateCode::GitShallow) => crate::text!(
-            "浅いクローンのため、確かめられません",
-            "It is a shallow clone, so acm cannot check it"
-        ),
-        Some(UpdateCode::GitFailed) => crate::text!("git が失敗しました", "git failed"),
-        _ => crate::text!(
-            "確認の途中で問題が起きました",
-            "Something went wrong during the check"
-        ),
-    }
-}
-
-fn dirty_reason() -> Text {
-    crate::text!(
-        "追跡しているファイルに未コミットの変更があるため、更新しません",
-        "acm does not update it because tracked files have uncommitted changes"
-    )
-}
-
-fn diverged_reason() -> Text {
-    crate::text!(
-        "履歴が分かれているため、早送りできません",
-        "The histories have diverged, so it cannot fast-forward"
-    )
+    crate::text::update::check_problem(method, code)
 }
 
 // ---- laying the records over a scan ---------------------------------------------
@@ -405,20 +323,18 @@ fn same_text(a: Option<&str>, b: Option<&str>) -> bool {
     }
 }
 
+/// A lock-file skill: the record [`super::lock::check`] keeps for its
+/// source (the same key and folder as the check, [`super::lock::source_of`]).
 fn lay_lock(lock: &LockFacts, info: &mut UpdateInfo, store: &Store) -> Option<Laid> {
-    let repo = lock_repo(lock)?;
-    let git_ref = lock_ref(lock);
-    if !lock_ref_ok(git_ref) {
-        return None;
-    }
-    let rec = store.lock.get(&lock_record_key(&repo, git_ref))?;
-    let folder = lock_folder(lock.skill_path.as_deref()?)?;
+    let src = super::lock::source_of(lock).ok()?;
+    let rec = store.lock.get(&src.record_key())?;
     let hash = lock.skill_folder_hash.as_deref()?;
     let upstream = rec
         .folders
         .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(&folder))
+        .find(|(k, _)| k.eq_ignore_ascii_case(&src.folder))
         .map(|(_, v)| v.as_str());
+    let problem_text = |code: &str| problem_text(UpdateMethod::SkillLock, code);
     let laid = |state| {
         Some(Laid {
             state,
@@ -459,50 +375,40 @@ fn lay_lock(lock: &LockFacts, info: &mut UpdateInfo, store: &Store) -> Option<La
     }
 }
 
+/// A skill of a git working tree: what [`super::git::view`] reads from the
+/// record of its tree, made with the same `HEAD` and branch as now. An
+/// update acm would refuse (uncommitted changes, another git running,
+/// histories that diverged) cannot be applied, for that reason.
 fn lay_git(g: &GitFacts, info: &mut UpdateInfo, store: &Store) -> Option<Laid> {
     let rec = store.git.get(&git_key(&g.toplevel))?;
-    if !same_text(rec.head.as_deref(), g.head.as_deref()) || rec.branch != g.branch {
+    if !same_text(rec.branch.as_deref(), g.branch.as_deref()) {
         return None;
     }
-    let laid = |state| {
-        Some(Laid {
-            state,
-            checked_at: rec.checked_at.clone(),
-        })
-    };
-    match rec.error.as_deref() {
-        None => {}
-        Some(c) if c == UpdateCode::GitDirty.as_str() => {
-            info.can_apply = false;
-            info.reason = Some(dirty_reason());
-        }
-        Some(c) if c == UpdateCode::GitDiverged.as_str() || c == UpdateCode::GitAhead.as_str() => {}
-        Some(c) => {
-            info.problem = Some(problem_text(c));
-            return laid(UpdateState::Unchecked);
-        }
+    let v = super::git::view(rec, g)?;
+    if let Some(why) = v.refusal {
+        info.can_apply = false;
+        info.reason = Some(why);
     }
-    info.latest = rec.remote_sha.as_deref().map(short);
-    let differs = !same_text(rec.remote_sha.as_deref(), g.head.as_deref());
-    match rec.relation {
-        Relation::Same | Relation::Ahead => laid(UpdateState::Latest),
-        Relation::Behind => laid(UpdateState::Available),
-        Relation::Diverged => {
-            info.can_apply = false;
-            info.reason = Some(diverged_reason());
-            laid(UpdateState::Available)
-        }
-        Relation::Unknown if rec.remote_sha.is_none() => laid(UpdateState::Unchecked),
-        Relation::Unknown if differs => laid(UpdateState::Available),
-        Relation::Unknown => laid(UpdateState::Latest),
-    }
+    info.latest = v.latest;
+    info.problem = v.problem;
+    info.note = v.note;
+    Some(Laid {
+        state: v.state,
+        checked_at: rec.checked_at.clone(),
+    })
 }
 
-fn lay_plugin(id: &str, p: &PluginFacts, info: &mut UpdateInfo, store: &Store) -> Option<Laid> {
+/// An installed plugin: what [`super::plugins::view`] reads from its
+/// record, made with the same installed version (and commit) as now.
+fn lay_plugin(
+    id: &str,
+    method: UpdateMethod,
+    p: &PluginFacts,
+    info: &mut UpdateInfo,
+    store: &Store,
+) -> Option<Laid> {
     let rec = store.plugins.get(id)?;
-    if !same_text(rec.installed.as_deref(), p.version.as_deref()) {
-        return None;
-    }
+    let v = super::plugins::view(rec, p)?;
     let laid = |state| {
         Some(Laid {
             state,
@@ -510,19 +416,12 @@ fn lay_plugin(id: &str, p: &PluginFacts, info: &mut UpdateInfo, store: &Store) -
         })
     };
     if let Some(code) = &rec.error {
-        info.problem = Some(problem_text(code));
+        info.problem = Some(problem_text(method, code));
         return laid(UpdateState::Unchecked);
     }
-    info.latest = rec.latest.clone().or_else(|| rec.installed.clone());
-    match rec.basis {
-        Basis::Cli => laid(UpdateState::Latest),
-        // A local copy that names another version: "outdated". The same
-        // version is no proof of "up to date" (the copy may be old).
-        Basis::LocalCopy => match (&rec.latest, &rec.installed) {
-            (Some(l), i) if !same_text(Some(l), i.as_deref()) => laid(UpdateState::Available),
-            _ => laid(UpdateState::Unchecked),
-        },
-    }
+    info.latest = v.latest;
+    info.note = v.note;
+    laid(v.state)
 }
 
 /// Lays the stored checks over a scan: the state, the versions, the time
@@ -548,10 +447,10 @@ pub fn overlay(resp: &mut AssetsResponse, store: &Store, now: SystemTime) {
                 upd.lock.as_ref().and_then(|l| lay_lock(l, info, store))
             }
             Some(UpdateMethod::Git) => upd.git.as_ref().and_then(|g| lay_git(g, info, store)),
-            Some(UpdateMethod::ClaudePlugin | UpdateMethod::CopilotPlugin) => upd
+            Some(m @ (UpdateMethod::ClaudePlugin | UpdateMethod::CopilotPlugin)) => upd
                 .plugin
                 .as_ref()
-                .and_then(|p| lay_plugin(id, p, info, store)),
+                .and_then(|p| lay_plugin(id, m, p, info, store)),
             _ => None,
         };
         if let Some(l) = laid {
@@ -566,18 +465,15 @@ pub fn overlay(resp: &mut AssetsResponse, store: &Store, now: SystemTime) {
 }
 
 /// The items inside a plugin show what is known of their plugin (they are
-/// checked and updated with it).
+/// checked and updated with it). Their own state stays as the scan left it:
+/// an item is never "outdated" by itself, so the plugin's newer version is
+/// counted once (the screen shows the plugin's state next to the item).
 fn mirror_plugin_items(resp: &mut AssetsResponse) {
-    let plugins: HashMap<String, (UpdateState, Option<String>, Option<UpdateInfo>)> = resp
+    let plugins: HashMap<String, (Option<String>, Option<UpdateInfo>)> = resp
         .assets
         .iter()
         .filter(|a| a.kind == crate::model::Kind::Plugin)
-        .map(|a| {
-            (
-                a.id.clone(),
-                (a.update, a.checked_at.clone(), a.update_info.clone()),
-            )
-        })
+        .map(|a| (a.id.clone(), (a.checked_at.clone(), a.update_info.clone())))
         .collect();
     for a in &mut resp.assets {
         let Some(info) = a.update_info.as_mut() else {
@@ -586,11 +482,9 @@ fn mirror_plugin_items(resp: &mut AssetsResponse) {
         if info.method != Some(UpdateMethod::ViaPlugin) {
             continue;
         }
-        let Some((state, checked, pinfo)) = info.parent.as_ref().and_then(|p| plugins.get(p))
-        else {
+        let Some((checked, pinfo)) = info.parent.as_ref().and_then(|p| plugins.get(p)) else {
             continue;
         };
-        a.update = *state;
         a.checked_at = checked.clone();
         let p = pinfo.clone().unwrap_or_default();
         info.can_check = p.can_check;
@@ -599,6 +493,7 @@ fn mirror_plugin_items(resp: &mut AssetsResponse) {
         info.current = p.current;
         info.latest = p.latest;
         info.problem = p.problem;
+        info.note = p.note;
         info.stale = p.stale;
         info.network = p.network;
         info.origin = p.origin;
@@ -628,10 +523,13 @@ fn summary(resp: &AssetsResponse, store: &Store, now_s: i64) -> UpdatesSummary {
         if info.can_check {
             match info.method {
                 Some(UpdateMethod::SkillLock) => {
-                    if let Some(l) = &a.upd.lock
-                        && let Some(repo) = lock_repo(l)
+                    if let Some(src) = a
+                        .upd
+                        .lock
+                        .as_ref()
+                        .and_then(|l| super::lock::source_of(l).ok())
                     {
-                        repos.insert(lock_record_key(&repo, lock_ref(l)));
+                        repos.insert(src.record_key());
                     }
                 }
                 Some(UpdateMethod::Git) => {
@@ -667,22 +565,19 @@ fn summary(resp: &AssetsResponse, store: &Store, now_s: i64) -> UpdatesSummary {
 
 // ---- after an applied update ------------------------------------------------------
 
-/// The lock entry `key` of the lock file `bytes`, as facts.
-fn lock_entry_of(bytes: &[u8], key: &str) -> Option<LockFacts> {
+/// The lock entry `key` of the lock file `bytes` (at `file`), as facts.
+fn lock_entry_of(file: &Path, bytes: &[u8], key: &str) -> Option<LockFacts> {
     let text = std::str::from_utf8(bytes).ok()?;
     let v: Value = crate::scan::jsonc::parse(text.trim_start_matches('\u{feff}')).ok()?;
     let e = v.get("skills")?.get(key)?;
-    let s = |k: &str| e.get(k).and_then(Value::as_str).map(str::to_string);
-    Some(LockFacts {
-        key: key.to_string(),
-        source: s("source"),
-        source_type: s("sourceType"),
-        source_url: s("sourceUrl"),
-        git_ref: s("ref"),
-        skill_path: s("skillPath"),
-        skill_folder_hash: s("skillFolderHash"),
-        ..LockFacts::default()
-    })
+    let version = v.get("version").and_then(Value::as_u64);
+    Some(super::lock::entry_facts(
+        file,
+        version,
+        key,
+        e,
+        std::path::PathBuf::new(),
+    ))
 }
 
 /// Records the result of an applied update plan (the asset is up to date
@@ -727,25 +622,25 @@ fn record_lock(
             Snap::File(b) => Some(b.as_slice()),
             _ => None,
         });
-    let Some(entry) = after.and_then(|b| lock_entry_of(b, &undo.key)) else {
+    let Some(entry) = after.and_then(|b| lock_entry_of(&undo.file, b, &undo.key)) else {
         return false;
     };
-    let (Some(repo), Some(folder), Some(hash)) = (
-        lock_repo(&entry),
-        entry.skill_path.as_deref().and_then(lock_folder),
+    let (Ok(src), Some(hash)) = (
+        super::lock::source_of(&entry),
         entry.skill_folder_hash.clone(),
     ) else {
         return false;
     };
     let rec = store
         .lock
-        .entry(lock_record_key(&repo, lock_ref(&entry)))
+        .entry(src.record_key())
         .or_insert_with(|| LockRecord {
             checked_at: now.to_string(),
             ..LockRecord::default()
         });
-    rec.folders.retain(|k, _| !k.eq_ignore_ascii_case(&folder));
-    rec.folders.insert(folder, hash.to_ascii_lowercase());
+    rec.folders
+        .retain(|k, _| !k.eq_ignore_ascii_case(&src.folder));
+    rec.folders.insert(src.folder, hash.to_ascii_lowercase());
     true
 }
 
@@ -835,11 +730,12 @@ mod tests {
 
     #[test]
     fn every_code_has_a_sentence() {
+        let m = UpdateMethod::SkillLock;
         for c in UpdateCode::ALL {
-            let t = problem_text(c.as_str());
+            let t = problem_text(m, c.as_str());
             assert!(!t.ja().is_empty() && !t.en().is_empty());
         }
-        assert_eq!(problem_text("network"), problem_text("fetch_failed"));
-        assert_ne!(problem_text("not_found"), problem_text("x"));
+        assert_eq!(problem_text(m, "network"), problem_text(m, "fetch_failed"));
+        assert_ne!(problem_text(m, "not_found"), problem_text(m, "x"));
     }
 }

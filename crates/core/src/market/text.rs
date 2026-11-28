@@ -19,7 +19,7 @@ pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 /// `\n` and `\t`), bidi marks / embeddings / overrides / isolates (including
 /// the Arabic letter mark), zero-width joiners, the BOM and the invisible
 /// tag characters.
-fn is_unsafe(c: char) -> bool {
+pub(crate) fn is_unsafe(c: char) -> bool {
     c.is_control()
         || matches!(c,
             '\u{061C}'
