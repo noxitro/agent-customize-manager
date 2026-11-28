@@ -384,22 +384,48 @@ fn file_view(c: &Change, home: &Display) -> FileView {
     if structured {
         match (parse(c.format, &c.before), parse(c.format, &c.after)) {
             (Some(a), Some(b)) => diff(&mut Vec::new(), a.as_ref(), b.as_ref(), home, &mut lines),
-            _ => summary = summary.or(Some("内容を読めないため、差分は出せません".into())),
+            _ => {
+                summary.get_or_insert_with(|| {
+                    crate::text!(
+                        "内容を読めないため、差分は出せません",
+                        "acm cannot read the contents, so it shows no diff"
+                    )
+                });
+            }
         }
     }
     if summary.is_none() && lines.is_empty() {
         summary = Some(match (&c.before, &c.after) {
-            (Snap::Link { target, .. }, Snap::Absent) => Text::from(format!(
-                "リンクだけを外します(リンク先 {} はそのまま)",
-                home.path(target)
-            )),
-            (_, Snap::Link { target, .. }) => {
-                Text::from(format!("リンクを作ります(リンク先 {})", home.path(target)))
-            }
-            (_, Snap::File(b)) => Text::from(format!("{} バイトのファイルにします", b.len())),
-            (Snap::File(b), Snap::Absent) => {
-                Text::from(format!("{} バイトのファイルを消します", b.len()))
-            }
+            (Snap::Link { target, .. }, Snap::Absent) => crate::text!(
+                "リンクだけを外します(リンク先 {target} はそのまま)",
+                "Removes the link only (what it points to, {target}, stays as it is)",
+                target = home.path(target),
+            ),
+            (_, Snap::Link { target, .. }) => crate::text!(
+                "リンクを作ります(リンク先 {target})",
+                "Creates a link (to {target})",
+                target = home.path(target),
+            ),
+            (_, Snap::File(b)) if b.len() == 1 => crate::text!(
+                "{n} バイトのファイルにします",
+                "Writes a file of {n} byte",
+                n = b.len(),
+            ),
+            (_, Snap::File(b)) => crate::text!(
+                "{n} バイトのファイルにします",
+                "Writes a file of {n} bytes",
+                n = b.len(),
+            ),
+            (Snap::File(b), Snap::Absent) if b.len() == 1 => crate::text!(
+                "{n} バイトのファイルを消します",
+                "Deletes a file of {n} byte",
+                n = b.len(),
+            ),
+            (Snap::File(b), Snap::Absent) => crate::text!(
+                "{n} バイトのファイルを消します",
+                "Deletes a file of {n} bytes",
+                n = b.len(),
+            ),
             _ => Text::default(),
         });
     }
