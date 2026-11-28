@@ -8,9 +8,11 @@
     isDisabled,
     isPartlyOff,
     isUnknownState,
+    parentOf,
     sourceLabel,
     switchableReaders,
     switchState,
+    updateTitle,
   } from './labels';
   import { tx } from './text';
   import { HARNESS_LETTER, HARNESS_NAME, HARNESS_ORDER, type Asset, type Harness, type HarnessId, type Reader } from './types';
@@ -24,6 +26,7 @@
     onopen,
     ontoggle,
     busy = false,
+    byId = new Map(),
   }: {
     rows: Asset[];
     harnesses: Harness[];
@@ -38,6 +41,8 @@
     ontoggle: (a: Asset, enabled: boolean) => void;
     /** 確認の画面が開いている */
     busy?: boolean;
+    /** すべての資産(プラグインに含まれるものの行に、親のプラグインの更新の状態を写すため) */
+    byId?: ReadonlyMap<string, Asset>;
   } = $props();
 
   const rowEls: Record<string, HTMLElement> = $state({});
@@ -127,6 +132,9 @@
     {@const part = isPartlyOff(a)}
     {@const sws = switchState(a)}
     {@const can = switchableReaders(a).length > 0}
+    <!-- プラグインに含まれるものは、親のプラグインの「更新あり」を薄墨で写す(黄色にも件数にも入れない) -->
+    {@const parent = upd ? undefined : parentOf(a, byId)}
+    {@const via = parent?.update === 'available' ? parent : undefined}
     <div
       bind:this={rowEls[a.id]}
       class="row"
@@ -163,7 +171,8 @@
         {#if off}<span class="st dashed">{a.stashed ? t('state.stashed') : t('state.disabled')}</span>{/if}
         {#if part}<span class="st dashed">{t('state.partly')}</span>{/if}
         {#if unk}<span class="st dotted">{t('state.unknown')}</span>{/if}
-        {#if upd}<span class="st flag">{t('state.update')}</span>{/if}
+        {#if upd}<span class="st flag" title={updateTitle(a)}>{t('state.update')}</span>{/if}
+        {#if via}<span class="st quiet" title={t('list.viaPluginTitle', { name: via.name })}>{t('state.viaPlugin')}</span>{/if}
         {#if a.update === 'unknown' && !off && !part}<span class="st quiet">{t('state.unknownSource')}</span>{/if}
         {#if !off && !unk && !upd && !part && a.update !== 'unknown'}<span class="st quiet en">{t('state.enabled')}</span>{/if}
       </span>

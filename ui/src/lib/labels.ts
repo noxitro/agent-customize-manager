@@ -1,13 +1,16 @@
-import type { Asset, McpSummary, Reader } from './types';
-import { t } from './i18n.svelte';
+import type { Asset, McpSummary, Reader, UpdateMethod } from './types';
+import { fmtDateTime, t, type Key } from './i18n.svelte';
 
 /**
  * 出所の表記。プラグインそのものの出所は marketplace の名前、プラグインの中の skill などの出所は
  * それを含むプラグインの名前(サーバーはどちらも kind を plugin で送る)。
  * 一覧では marketplace の名前だけを出し、詳細の「更新元」(long)では marketplace であることを添える。
+ * git の作業ツリーにある skill は、手で置いたものと同じ manual で届いても「git: ホスト/パス」と出す
+ * (更新の方法と出所が食い違わないように)
  */
 export function sourceLabel(a: Asset, long = false): string {
   const s = a.source;
+  if (a.updateInfo?.method === 'git' && a.updateInfo.origin) return t('source.git', { label: a.updateInfo.origin });
   if (s.kind === 'manual' || !s.label) return t('source.manual');
   if (a.kind === 'plugin' && (s.kind === 'plugin' || s.kind === 'marketplace'))
     return long ? t('source.marketplace', { label: s.label }) : s.label;
@@ -18,7 +21,41 @@ export function sourceLabel(a: Asset, long = false): string {
 /** 無効と分かっているときだけ true(分からない null は含めない) */
 export const isDisabled = (a: Asset) => a.enabled === false;
 export const isUnknownState = (a: Asset) => a.enabled == null;
+/** 一覧の黄色と件数に数える「更新あり」(無効のものは数えない。詳細では update==='available' で出す) */
 export const hasUpdate = (a: Asset) => a.enabled !== false && a.update === 'available';
+
+/**
+ * acm が適用まで受け持つ更新の方法。段 2 で git、段 3 で公式の CLI のプラグインを足す
+ * (足すまでは、詳細に状態と手で実行するコマンドだけを出す)
+ */
+export const APPLY_METHODS: ReadonlySet<UpdateMethod> = new Set<UpdateMethod>(['skillLock']);
+
+/** 詳細の「更新する」を出すか: 新しい版があり、サーバーが適用できると言い、acm が受け持つ方法 */
+export function canUpdate(a: Asset): boolean {
+  const u = a.updateInfo;
+  return a.update === 'available' && !!u?.canApply && !!u.method && APPLY_METHODS.has(u.method);
+}
+
+/** 「更新する」の名前は方法の結論にする(外部のプログラムを動かすときは、その仕組みも名前に入れる) */
+export function updateLabel(m: UpdateMethod | undefined, where: 'detail' | 'cf'): Key {
+  if (m === 'git') return where === 'detail' ? 'detail.doGitUpdate' : 'cf.doGitUpdate';
+  if (m === 'claudePlugin' || m === 'copilotPlugin') return where === 'detail' ? 'detail.doCliUpdate' : 'cf.doCliUpdate';
+  return where === 'detail' ? 'detail.doUpdate' : 'cf.doUpdate';
+}
+
+/** プラグインに含まれるもの(viaPlugin)の親のプラグイン。一覧と詳細は、親の更新の状態を写して出す */
+export function parentOf(a: Asset, byId: ReadonlyMap<string, Asset>): Asset | undefined {
+  const u = a.updateInfo;
+  return u?.method === 'viaPlugin' && u.parent ? byId.get(u.parent) : undefined;
+}
+
+/** 「更新あり」の札の説明: 手元 → 新しい版(確かめた日時) */
+export function updateTitle(a: Asset): string | undefined {
+  const u = a.updateInfo;
+  const date = a.checkedAt ? fmtDateTime(a.checkedAt) : '';
+  if (u?.current && u.latest) return date ? t('list.updTitle', { current: u.current, latest: u.latest, date }) : `${u.current} → ${u.latest}`;
+  return date ? t('list.updChecked', { date }) : undefined;
+}
 
 /** 一覧の説明欄。MCP は説明が無いことが多いので、接続の形を出す */
 export function describe(a: Asset): string {

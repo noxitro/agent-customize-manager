@@ -7,6 +7,8 @@
 // 3. 句点で文を分けたり、CLI の出力を文字列で探したりする古い処理が残っていないこと。
 // 4. .svelte(<style> を除く)で、サーバーの文({ja, en})の .ja を直接読んでいないこと。画面の言語で
 //    選ぶ tx() を通す(.ja を直接描くと、英語の画面に日本語が出る。リテラルが無いので 2 では捕まらない)。
+// 5. 開発サーバーの合成データ(ui/dev)の text('日本語', 'English') の英語に、日本語の文字が無いこと
+//    (サーバーの文の代役なので、英語の画面で確かめるときに日本語が混ざらないように)。
 // runes があるので i18n.svelte.ts は import せず、ファイルを文字列として読む。
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -14,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const src = join(root, 'src');
+const dev = join(root, 'dev');
 const I18N = join(src, 'lib', 'i18n.svelte.ts');
 
 /** 日本語の文字(Rust の text::is_plain と同じ範囲)。• … × “ ” – は含めない */
@@ -160,9 +163,60 @@ for (const file of walk(src)) {
   });
 }
 
+// ---- 5. 合成データの英語 ----
+/**
+ * text の位置 at(「(」の直後)から、JS の文字列のリテラル 1 つを読む。リテラルでなければ null。
+ * テンプレートの ${…} は中身を捨てる(式の中の日本語は、組み立てた文の英語にならない)
+ */
+function literalAt(code, at) {
+  let i = at;
+  while (/\s/.test(code[i] ?? '')) i++;
+  const q = code[i];
+  if (q !== "'" && q !== '"' && q !== '`') return null;
+  let out = '';
+  for (let j = i + 1; j < code.length; j++) {
+    const c = code[j];
+    if (c === '\\') {
+      out += code[j + 1] ?? '';
+      j++;
+    } else if (q === '`' && c === '$' && code[j + 1] === '{') {
+      let depth = 1;
+      j += 2;
+      while (j < code.length && depth > 0) {
+        if (code[j] === '{') depth++;
+        else if (code[j] === '}') depth--;
+        j++;
+      }
+      j--;
+    } else if (c === q) {
+      return { value: out, end: j + 1 };
+    } else out += c;
+  }
+  return null;
+}
+let devTexts = 0;
+for (const file of walk(dev)) {
+  const code = blankComments(readFileSync(file, 'utf8'), 'script');
+  for (const m of code.matchAll(/(?<![\w$.])text\(/g)) {
+    const ja = literalAt(code, m.index + m[0].length);
+    if (!ja) continue;
+    let k = ja.end;
+    while (/\s/.test(code[k] ?? '')) k++;
+    if (code[k] !== ',') continue;
+    const en = literalAt(code, k + 1);
+    if (!en) continue;
+    devTexts++;
+    if (JP.test(en.value)) {
+      const line = code.slice(0, m.index).split('\n').length;
+      problems.push(`${rel(file)}:${line}: 合成データの英語に日本語の文字があります: ${en.value}`);
+    }
+  }
+}
+if (devTexts === 0) problems.push(`${rel(dev)}: 合成データの text('…', '…') が 1 つも見つかりません(検査の読み方が古い)`);
+
 if (problems.length) {
   console.error(problems.join('\n'));
   console.error(`check-i18n: ${problems.length} 件`);
   process.exit(1);
 }
-console.log(`check-i18n: ok(辞書 ${enDict.size} 項目)`);
+console.log(`check-i18n: ok(辞書 ${enDict.size} 項目・合成データの文 ${devTexts} 個)`);

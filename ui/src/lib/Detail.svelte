@@ -4,10 +4,19 @@
   import Switch from './Switch.svelte';
   import Url from './Url.svelte';
   import { AuthError, fetchContent } from './api';
-  import { fmtDate, t } from './i18n.svelte';
-  import { hasUpdate, isDisabled, isPartlyOff, isUnknownState, sourceLabel, switchableReaders, switchState } from './labels';
+  import { fmtDateLong, fmtDateTime, t, type Key } from './i18n.svelte';
+  import {
+    canUpdate,
+    isDisabled,
+    isPartlyOff,
+    isUnknownState,
+    sourceLabel,
+    switchableReaders,
+    switchState,
+    updateLabel,
+  } from './labels';
   import { textKey, tx, type Text } from './text';
-  import { HARNESS_NAME, HARNESS_ORDER, type Asset, type AssetContent, type Harness, type HarnessId } from './types';
+  import { HARNESS_NAME, HARNESS_ORDER, type Asset, type AssetContent, type Harness, type HarnessId, type UpdateMethod } from './types';
 
   let {
     asset,
@@ -17,6 +26,12 @@
     onauth,
     ontoggle,
     busy = false,
+    parent,
+    checking = 'idle',
+    checkError = '',
+    oncheck,
+    onupdate,
+    onopenplugin,
   }: {
     asset: Asset;
     harnesses: Harness[];
@@ -27,6 +42,18 @@
     ontoggle: (enabled: boolean, harnesses?: HarnessId[]) => void;
     /** 確認の画面が開いている */
     busy?: boolean;
+    /** プラグインに含まれるもの(viaPlugin)の親のプラグイン。更新の状態は親のものを写して出す */
+    parent?: Asset;
+    /** this: この資産を確かめている(全体の確認を含む)/ other: ほかの確認が走っている */
+    checking?: 'idle' | 'this' | 'other';
+    /** この資産の確認の要求が届かなかったときの文 */
+    checkError?: string;
+    /** この資産だけ更新を確認する(押したときだけ) */
+    oncheck: () => void;
+    /** 更新の確認の画面を開く */
+    onupdate: () => void;
+    /** 親のプラグインの行へ移る */
+    onopenplugin: (id: string) => void;
   } = $props();
 
   let heading: HTMLHeadingElement | undefined = $state();
@@ -75,12 +102,38 @@
     }
   }
 
-  const updateLine = $derived.by(() => {
-    if (hasUpdate(asset)) return { flag: true, text: t('detail.updateAvailable') };
-    if (asset.update === 'latest') return { flag: false, text: t('detail.latestChecked', { date: fmtDate(asset.checkedAt) }) };
-    if (asset.update === 'unknown') return { flag: false, text: t('detail.unknownSource') };
-    return { flag: false, text: t('detail.unchecked') };
-  });
+  /**
+   * 更新の段に出す資産。プラグインに含まれるものは親のプラグインの状態を写す(自分では「更新あり」にならない)。
+   * 無効の資産の「更新あり」も、詳細には出す(一覧の黄色と件数には数えない)
+   */
+  const via = $derived(asset.updateInfo?.method === 'viaPlugin');
+  const shown = $derived(via && parent ? parent : asset);
+  const info = $derived(shown.updateInfo);
+  const METHOD: Record<UpdateMethod, Key> = {
+    skillLock: 'detail.upd.m.skillLock',
+    git: 'detail.upd.m.git',
+    claudePlugin: 'detail.upd.m.claudePlugin',
+    copilotPlugin: 'detail.upd.m.copilotPlugin',
+    viaPlugin: 'detail.viaPlugin',
+  };
+  /** 方法の 2 行目(訳さない): owner/repo・skills/x・ref / ホスト/パス・枝 / name@marketplace。折り返しは区切りの所で */
+  const originParts = $derived([info?.origin, info?.pathInRepo, info?.gitRef].filter((v): v is string => !!v));
+  const checkedDate = $derived(shown.checkedAt ? fmtDateTime(shown.checkedAt) : '');
+  /** 「更新する」を出す(新しい版があり、acm が適用まで受け持つ方法のとき) */
+  const applyable = $derived(!via && canUpdate(asset));
+  /** 確認か更新のボタンを出す(更新元不明・プラグインに含まれるものには出さない) */
+  const updButton = $derived(!via && !!asset.updateInfo && (asset.updateInfo.canCheck || applyable));
+  const updLabel = $derived(
+    checking === 'this' ? t('detail.checking') : applyable ? t(updateLabel(asset.updateInfo?.method, 'detail')) : t('detail.checkUpdate'),
+  );
+  /** ボタンは 1 つの要素のまま名前を替える(確認の後に「更新する」に替わっても、焦点はボタンに残る) */
+  function updAction() {
+    if (busy || checking !== 'idle') return;
+    if (applyable) onupdate();
+    else oncheck();
+  }
+  /** 操作の欄の注意: 更新するときは取得して見せること、確認するときは通信の予告 */
+  const updNote = $derived(!updButton || checking === 'this' ? '' : applyable ? t('detail.updateNote') : tx(asset.updateInfo?.network));
 
   const sw = $derived(switchableReaders(asset));
   const all = $derived(switchState(asset));
@@ -230,7 +283,83 @@
     </dd>
 
     <dt>{t('detail.update')}</dt>
-    <dd><span class:flag={updateLine.flag}>{updateLine.text}</span></dd>
+    <dd>
+      {#if !asset.updateInfo}
+        {t('detail.unknownSource')}
+      {:else}
+        {#if shown.update === 'available'}
+          <p class="upd-state"><span class="flag">{t('detail.updateAvailable')}</span></p>
+        {:else if shown.update === 'latest' && !tx(info?.problem)}
+          <p class="upd-state st">{t('detail.latest')}</p>
+        {/if}
+        <!-- MCP の「接続」と同じ入れ子の表: 方法・手元・新しい版・確認・理由・手で実行するコマンド -->
+        <dl class="sub upd">
+          {#if via}
+            <dt>{t('detail.upd.method')}</dt>
+            <dd>
+              {t('detail.viaPlugin')}
+              {#if parent}<span class="block" translate="no">{parent.name}</span>{/if}
+            </dd>
+          {:else if asset.updateInfo.method}
+            <dt>{t('detail.upd.method')}</dt>
+            <dd>
+              {t(METHOD[asset.updateInfo.method])}
+              {#if originParts.length}
+                <span class="block path" translate="no"
+                  >{#each originParts as p, i (i)}{#if i}<span class="dot">{t('sep.dot')}</span>{/if}<span class="part">{p}</span>{/each}</span
+                >
+              {/if}
+            </dd>
+          {/if}
+          {#if info?.current}
+            <dt>{t('detail.upd.current')}</dt>
+            <dd class="ver num" translate="no">{info.current}</dd>
+          {/if}
+          {#if shown.update === 'available' && info?.latest}
+            <dt>{t('detail.upd.latest')}</dt>
+            <dd class="ver num new" translate="no">{info.latest}</dd>
+          {/if}
+          {#if info}
+            <dt>{t('detail.upd.checked')}</dt>
+            <dd title={fmtDateLong(shown.checkedAt)}>
+              {#if tx(info.problem)}
+                <span class="failed"><Icon name="alert" size={13} />{t('detail.upd.failed')}</span>
+                <span class="block why">{tx(info.problem)}</span>
+                {#if checkedDate}<span class="block quiet num">{checkedDate}</span>{/if}
+              {:else if checkedDate}
+                <span class="num">
+                  {info.stale
+                    ? t('filter.previousCheck', { date: checkedDate })
+                    : shown.update === 'unchecked'
+                      ? t('detail.upd.noNewer', { date: checkedDate })
+                      : checkedDate}
+                </span>
+              {:else if info.canCheck}
+                <!-- 未確認は線を引かない薄墨の文字(点線は「状態不明」の意味) -->
+                <span class="quiet">{t('detail.upd.never')}</span>
+              {:else}
+                <span class="quiet">{t('detail.upd.cannotCheck')}</span>
+              {/if}
+            </dd>
+          {/if}
+          {#if !via && tx(info?.reason)}
+            <dt>{t('detail.upd.reason')}</dt>
+            <dd>{tx(info?.reason)}</dd>
+          {/if}
+          {#if !via && info?.manual}
+            <!-- コマンドは長いので、項目名を上に置いて表の幅いっぱいに出す -->
+            <dt class="wide">{t('detail.manual')}</dt>
+            <dd class="wide">
+              <code class="cmd" translate="no">{info.manual}</code>
+              <span class="block quiet"
+                >{t('detail.manualNote')}{#if info.method === 'git'}{t('sep.sentence')}{t('detail.manualGit')}{/if}</span
+              >
+            </dd>
+          {/if}
+        </dl>
+        {#if via && parent}<p class="note">{t('detail.viaPluginNote', { name: parent.name })}</p>{/if}
+      {/if}
+    </dd>
 
     {#if asset.warnings?.length}
       <dt>{t('detail.warnings')}</dt>
@@ -271,14 +400,29 @@
           {all === 'on' ? (sw.length > 1 ? t('detail.allOff') : t('detail.disable')) : sw.length > 1 ? t('detail.allOn') : t('detail.enable')}
         </button>
       {/if}
-      <button type="button" class="later" disabled aria-describedby="not-yet">
-        <Icon name="lock" size={13} />{t('detail.checkUpdate')}
-      </button>
+      {#if via && parent}
+        <button type="button" class="go" disabled={busy} onclick={() => onopenplugin(parent.id)}>{t('detail.openPlugin')}</button>
+      {:else if updButton}
+        <!-- 普通のボタン(主ボタンは確認の画面にだけ置く)。確かめている間は破線の枠で押せない -->
+        <button
+          type="button"
+          class="go"
+          class:wait={checking !== 'idle'}
+          aria-disabled={busy || checking !== 'idle'}
+          aria-busy={checking === 'this'}
+          aria-describedby={updNote ? 'detail-note-upd' : undefined}
+          onclick={updAction}
+        >
+          <Icon name="update" size={13} />{updLabel}
+        </button>
+      {/if}
     </div>
-    <p class="note" id="not-yet">
+    <p class="note">
       {#if asset.stashed}{t('detail.stashedNote')}{:else if !sw.length}{t('detail.noSwitch')}{:else if all === 'on' && onCount}{disableNote}{/if}
-      {t('detail.updateNotYet')}
+      <!-- 更新の注意は別の行(サーバーの通信の予告は句点で終わらないので、切り替えの注意とつなげない) -->
+      {#if updNote}<span class="block" id="detail-note-upd">{updNote}</span>{/if}
     </p>
+    {#if checkError}<p class="note err" role="alert"><Icon name="alert" size={13} />{checkError}</p>{/if}
   </footer>
 </article>
 
@@ -577,12 +721,77 @@
     border-style: dashed;
     color: var(--ink-3);
   }
-  .later {
-    border: 1.5px dashed var(--ink-3);
-    background: none;
+  /* 確かめている間・確認の画面が開いている間(aria-disabled。焦点は残す) */
+  .go[aria-disabled='true'] {
+    border-style: dashed;
     color: var(--ink-3);
   }
-  .later:disabled {
-    cursor: not-allowed;
+  .go.wait {
+    cursor: progress;
+  }
+  .go[aria-disabled='true']:hover {
+    background: var(--label);
+    color: var(--ink-3);
+  }
+  .note.err {
+    display: flex;
+    gap: 5px;
+    align-items: flex-start;
+    color: var(--warn);
+  }
+  .note.err :global(svg) {
+    flex: none;
+    margin-top: 2px;
+  }
+  .upd-state {
+    margin-bottom: 4px;
+  }
+  .sub.upd {
+    margin-top: 2px;
+  }
+  .sub .wide {
+    grid-column: 1 / -1;
+  }
+  .sub dd.wide {
+    margin-top: -2px;
+  }
+  /* 出所の区切りの所でだけ折り返す(1 つの部分が欄より長いときは、その中でも折る) */
+  .part {
+    display: inline-block;
+    max-width: 100%;
+  }
+  .dot {
+    color: var(--ink-3);
+  }
+  .block {
+    display: block;
+  }
+  .quiet {
+    color: var(--ink-2);
+  }
+  /* 版とハッシュは等幅・数字をそろえる。新しい版は太字(黄色にしない) */
+  .ver {
+    font-family: var(--mono);
+    font-size: var(--fs-1);
+  }
+  .ver.new {
+    font-weight: 800;
+  }
+  .failed {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--warn);
+    font-weight: 700;
+  }
+  .why {
+    color: var(--warn);
+  }
+  .cmd {
+    display: block;
+    margin: 1px 0 3px;
+    padding: 3px 6px;
+    background: var(--pre);
+    overflow-wrap: anywhere;
   }
 </style>

@@ -11,7 +11,17 @@
   import KindTabs from './lib/KindTabs.svelte';
   import Mark from './lib/Mark.svelte';
   import TopBar from './lib/TopBar.svelte';
-  import { AuthError, createPlan, fetchAssets, restorePlan, shutdown } from './lib/api';
+  import {
+    AuthError,
+    WriteError,
+    cancelUpdateCheck,
+    checkUpdates,
+    createPlan,
+    createUpdatePlan,
+    fetchAssets,
+    restorePlan,
+    shutdown,
+  } from './lib/api';
   import {
     baseFilter,
     matchesQuery,
@@ -23,10 +33,10 @@
     type StateFilter,
     type View,
   } from './lib/filters';
-  import { fmtCount, fmtDateTime, i18n, t } from './lib/i18n.svelte';
+  import { fmtCount, fmtDateTime, fmtTime, i18n, t, type Key } from './lib/i18n.svelte';
   import { market, matchesMarket } from './lib/market.svelte';
   import { current as currentPrefs, flushPrefs, keyboard, loaded, setPref } from './lib/prefs.svelte';
-  import { hasUpdate, isDisabled, isUnknownState } from './lib/labels';
+  import { hasUpdate, isDisabled, isUnknownState, parentOf } from './lib/labels';
   import { tx } from './lib/text';
   import {
     HARNESS_NAME,
@@ -41,6 +51,7 @@
     type Kind,
     type MarketKind,
   } from './lib/types';
+  import type { Text } from './lib/text';
 
   type Load = 'loading' | 'ready' | 'error' | 'auth';
 
@@ -78,7 +89,7 @@
     /** 見出しの下に添える文(どのバックアップか、など) */
     sub?: string;
     /** どの操作の確認か(主ボタンの名前を決める) */
-    action: 'toggle' | 'restore' | 'undo';
+    action: 'toggle' | 'restore' | 'undo' | 'update';
     make: () => Promise<Plan>;
     /** バックアップの一覧から開いた(やめたら一覧へ戻る) */
     fromBackups?: boolean;
@@ -89,6 +100,21 @@
   /** 「見方」(画面の短い説明) */
   let helpOpen = $state(false);
   const modal = $derived(confirm !== null || backupsOpen || helpOpen);
+
+  /**
+   * 更新の確認(押したときだけ。起動したときも定期にも確かめない)。scope は 'all'(全体)か資産の id。
+   * 確かめている間に「止める」を押すと stopping になる(読み取りのうちは中断できる)
+   */
+  let check = $state<{ scope: string; stopping: boolean } | null>(null);
+  let checkAbort: AbortController | null = null;
+  /** 確認の知らせ(role=status)。言語を切り替えても描き直すよう、辞書のキーと値で持つ */
+  let checkSay = $state<{ key: Key; params?: Record<string, string | number> }[]>([]);
+  /** 確認の要求そのものが届かなかった(scope ごと。text が空なら画面の文) */
+  let checkError = $state<{ scope: string; text: Text | null } | null>(null);
+  /** 最後の確認で GitHub が言った残りの回数と、戻る時刻(ISO 8601) */
+  let rate = $state<{ remaining?: number; resetAt?: string } | null>(null);
+  /** 確認できなかったものの通知の箇条を開いている */
+  let updatesOpen = $state(false);
   /** 確認・バックアップ・見方の画面を開いた元(閉じたら焦点を戻す) */
   let opener: HTMLElement | null = null;
 
@@ -152,6 +178,35 @@
   const filtered = $derived(searching || scope !== 'all' || harnessSel.length > 0 || stateSel !== 'all');
   const found = $derived(data.harnesses.filter((h) => h.detected));
 
+  // ---- 更新(P5) ----
+  const byId = $derived(new Map(data.assets.map((a) => [a.id, a])));
+  /** 確かめられる資産があるときだけ「更新を確認」を出す(P5 より前の acm.exe では出さない) */
+  const checkable = $derived(data.assets.some((a) => a.updateInfo?.canCheck));
+  /** この種類に確かめられるものがあるときだけ、絞り込みの帯に確認の鮮度を添える */
+  const kindCheckable = $derived(kindAssets.some((a) => a.updateInfo?.canCheck));
+  /** 「更新を確認」の説明: どこへ何回問い合わせるか(GitHub の回数・git のリポジトリ・プラグインは通信しない) */
+  const checkTitle = $derived.by(() => {
+    const u = data.updates;
+    const parts = [t('tab.checkHint')];
+    if (u?.githubQueries) parts.push(u.githubQueries === 1 ? t('tab.checkGithubOne') : t('tab.checkGithub', { n: u.githubQueries }));
+    if (u?.gitRepos) parts.push(u.gitRepos === 1 ? t('tab.checkGitOne') : t('tab.checkGit', { n: u.gitRepos }));
+    if (data.assets.some((a) => a.kind === 'plugin' && a.updateInfo?.canCheck)) parts.push(t('tab.checkLocal'));
+    return parts.join(t('sep.sentence'));
+  });
+  const updFailed = $derived(data.updates?.failed ?? []);
+  const failLine = $derived(t('notice.checkFailed', { names: updFailed.map((f) => f.name).join(t('sep.list')) }));
+  /** GitHub の残りの回数(尽きたときと、最後の確認で 10 回以下になったときだけ。時刻は画面の地の時刻) */
+  const rateLine = $derived.by(() => {
+    const until = data.updates?.rateLimitedUntil;
+    if (until && Date.parse(until) > Date.now()) return t('notice.rate', { n: 0, time: fmtTime(until) });
+    // 戻る時刻を過ぎた残りの回数は古いので出さない
+    if (rate?.remaining != null && rate.remaining <= 10 && rate.resetAt && Date.parse(rate.resetAt) > Date.now())
+      return t('notice.rate', { n: rate.remaining, time: fmtTime(rate.resetAt) });
+    return '';
+  });
+  const checkState = $derived(!check ? 'idle' : check.scope !== 'all' ? 'busy' : check.stopping ? 'stopping' : 'checking');
+  const errorText = (e: { text: Text | null } | null) => (e ? tx(e.text) || t('upd.requestFailed') : '');
+
   async function reload() {
     load = 'loading';
     try {
@@ -204,6 +259,99 @@
       make: () => createPlan({ assetId: a.id, enabled, harnesses }),
       undoable: true,
     };
+  }
+
+  /** 更新の確認の画面(計画を作るときに新しい版を取得する。適用するまでは書かない) */
+  function update(a: Asset) {
+    remember();
+    confirm = {
+      heading: t('cf.titleUpdate', { name: a.name }),
+      action: 'update',
+      make: () => createUpdatePlan({ assetId: a.id }),
+      undoable: true,
+    };
+  }
+
+  /**
+   * 更新を確認する(id を省くと、確かめられるものすべて)。押したときだけ呼ぶ。
+   * 結果の状態は一覧を読み直して描き、知らせは role=status で読み上げる
+   */
+  async function runCheck(id?: string) {
+    if (check || load !== 'ready') return;
+    const one = id ? byId.get(id) : undefined;
+    const scope = id ?? 'all';
+    check = { scope, stopping: false };
+    checkError = null;
+    checkSay = [one ? { key: 'upd.checkingOne', params: { name: one.name } } : { key: 'upd.checkingAll' }];
+    const ctl = new AbortController();
+    checkAbort = ctl;
+    try {
+      const r = await checkUpdates(id ? { assetIds: [id] } : {}, ctl.signal);
+      if (r.github) rate = r.github;
+      await refresh();
+      if (r.cancelled) checkSay = [{ key: 'upd.stopped' }];
+      else if (one) checkSay = [oneResult(id!, one.name)];
+      else {
+        checkSay = [r.available ? { key: 'upd.found', params: { n: r.available } } : { key: 'upd.none' }];
+        if (r.failed) checkSay.push({ key: 'upd.failed', params: { n: r.failed } });
+      }
+    } catch (e) {
+      if (e instanceof AuthError) {
+        load = 'auth';
+      } else if (ctl.signal.aborted) {
+        // 止める経路に届かなかったので、待つのをやめた(確かめた分はサーバーが記録している)
+        await refresh();
+        checkSay = [{ key: 'upd.stopped' }];
+      } else {
+        checkError = { scope, text: e instanceof WriteError ? (e.problem.lines[0] ?? null) : null };
+        checkSay = [];
+      }
+    } finally {
+      check = null;
+      checkAbort = null;
+    }
+  }
+
+  /** 1 件の確認の結果(読み直した一覧で決める) */
+  function oneResult(id: string, name: string): { key: Key; params: Record<string, string> } {
+    const a = byId.get(id);
+    const key: Key = tx(a?.updateInfo?.problem)
+      ? 'upd.oneFailed'
+      : a?.update === 'available'
+        ? 'upd.oneAvailable'
+        : a?.update === 'latest'
+          ? 'upd.oneLatest'
+          : 'upd.oneNone';
+    return { key, params: { name } };
+  }
+
+  /** 確かめている間の「止める」。止める経路が無い・届かないときは、待つのをやめる */
+  async function stopCheck() {
+    const run = check;
+    if (!run || run.stopping) return;
+    run.stopping = true;
+    let ok = false;
+    try {
+      ok = await cancelUpdateCheck();
+    } catch (e) {
+      if (e instanceof AuthError) load = 'auth';
+    }
+    if (!ok) checkAbort?.abort();
+    // 止めると言った確認が返らないときも、10 秒で待つのをやめる
+    else setTimeout(() => check === run && checkAbort?.abort(), 10_000);
+  }
+
+  /** プラグインに含まれるものの「プラグインを開く」: Plugins のタブへ移り、その行を選んで焦点を置く */
+  async function openPlugin(id: string) {
+    const p = byId.get(id);
+    if (!p) return;
+    overlayOpen = false;
+    kind = p.kind;
+    selectedId = id;
+    // 絞り込みで隠れていれば、条件を解除して出す
+    if (!rows.some((r) => r.id === id)) clearFilters();
+    await tick();
+    table?.focusRow(id);
   }
 
   function restore(b: Backup) {
@@ -406,6 +554,25 @@
 
 <svelte:window {onkeydown} />
 
+<!-- 詳細(広い幅は右の列、狭い幅は重ねる)。更新の確認の進みと、プラグインに含まれるものの親を渡す -->
+{#snippet detail(a: Asset, overlay: boolean)}
+  <Detail
+    asset={a}
+    harnesses={data.harnesses}
+    {overlay}
+    onclose={overlay ? closeOverlay : undefined}
+    onauth={() => (load = 'auth')}
+    ontoggle={(on, hs) => toggle(a, on, hs)}
+    busy={modal}
+    parent={parentOf(a, byId)}
+    checking={!check ? 'idle' : check.scope === 'all' || check.scope === a.id ? 'this' : 'other'}
+    checkError={checkError?.scope === a.id ? errorText(checkError) : ''}
+    oncheck={() => runCheck(a.id)}
+    onupdate={() => update(a)}
+    onopenplugin={openPlugin}
+  />
+{/snippet}
+
 {#if quit === 'done' || authLost}
   <main class="end">
     <div class="end-label" role="alert">
@@ -450,6 +617,10 @@
           keys={keyboard.shortcuts}
           onreload={load === 'ready' ? refresh : undefined}
           reloading={refreshing}
+          oncheck={load === 'ready' && checkable ? () => runCheck() : undefined}
+          {checkState}
+          onstop={stopCheck}
+          {checkTitle}
         />
       {:else}
         <KindTabs
@@ -514,6 +685,30 @@
               </div>
             {/if}
 
+            {#if updFailed.length}
+              <!-- 更新を確認できなかったもの: 読めなかった設定の通知と同じ 1 行の形(読み上げは確認の知らせが受け持つ) -->
+              <div class="notice">
+                <div class="notice-line">
+                  <Icon name="alert" size={15} />
+                  <p class="notice-title" title={failLine}>{failLine}</p>
+                  {#if rateLine}<span class="notice-rate num">{rateLine}</span>{/if}
+                  <button
+                    type="button"
+                    class="notice-more"
+                    aria-expanded={updatesOpen}
+                    aria-controls="update-errors"
+                    onclick={() => (updatesOpen = !updatesOpen)}>{t('harness.errorsMore')}<Icon name="chevron" size={13} /></button
+                  >
+                </div>
+                <ul id="update-errors" hidden={!updatesOpen}>
+                  {#each updFailed as f (f.assetId)}<li><b translate="no">{f.name}</b>: {tx(f.problem)}</li>{/each}
+                </ul>
+              </div>
+            {/if}
+            {#if checkError?.scope === 'all'}
+              <p class="warn-line" role="alert"><Icon name="alert" size={14} />{errorText(checkError)}</p>
+            {/if}
+
             {#if load === 'ready' && kindAssets.length > 0}
             <FilterBar
               bind:scope
@@ -525,6 +720,9 @@
               shown={rows.length}
               kindTotal={kindAssets.length}
               {narrow}
+              showUpdates={kindCheckable}
+              updates={data.updates}
+              rate={updFailed.length ? '' : rateLine}
             />
             {/if}
 
@@ -583,6 +781,7 @@
                   onopen={open}
                   ontoggle={(a, on) => toggle(a, on)}
                   busy={modal}
+                  {byId}
                 />
               {/if}
             </div>
@@ -603,31 +802,22 @@
           {#if !narrow && (current || load === 'loading')}
             <aside class="detail" aria-label={t('detail.title')}>
               {#if current}
-                <Detail
-                  asset={current}
-                  harnesses={data.harnesses}
-                  onauth={() => (load = 'auth')}
-                  ontoggle={(on, hs) => toggle(current!, on, hs)}
-                  busy={modal}
-                />
+                {@render detail(current, false)}
               {/if}
             </aside>
           {:else if overlayOpen && current}
             <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="detail-title">
-              <Detail
-                asset={current}
-                harnesses={data.harnesses}
-                overlay
-                onclose={closeOverlay}
-                onauth={() => (load = 'auth')}
-                ontoggle={(on, hs) => toggle(current!, on, hs)}
-                busy={modal}
-              />
+              {@render detail(current, true)}
             </div>
           {/if}
         </div>
       {/if}
     </main>
+    <!--
+      更新の確認の知らせ(確認しています… → 更新あり n 件)。inert になる帯や一覧の外に置き、
+      重ねた詳細から 1 件を確かめたときも読み上げる
+    -->
+    <p class="vh" role="status">{checkSay.map((s) => t(s.key, s.params)).join(t('sep.sentence'))}</p>
   </div>
 
   {#if confirm}
@@ -651,7 +841,7 @@
     {/key}
   {/if}
   {#if helpOpen}
-    <Help onclose={closeModal} />
+    <Help onclose={closeModal} queries={data.updates ? { github: data.updates.githubQueries, git: data.updates.gitRepos } : undefined} />
   {/if}
   {#if backupsOpen}
     <Backups
@@ -766,6 +956,30 @@
   }
   .notice ul[hidden] {
     display: none;
+  }
+  .notice + .notice {
+    margin-top: 4px;
+  }
+  /* 回数の上限の時刻は省かない(名前の並びは「…」で省く) */
+  .notice-rate {
+    flex: none;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  /* 更新の確認の要求が届かなかった(全周 1px の錆色の枠の 1 行) */
+  .warn-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+    padding: 3px 10px;
+    color: var(--warn);
+    background: var(--warn-bg);
+    border: 1px solid currentColor;
+    font-weight: 700;
+  }
+  .warn-line :global(svg) {
+    flex: none;
   }
   .legend {
     display: flex;

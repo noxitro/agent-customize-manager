@@ -1,9 +1,67 @@
 // 開発用の合成データ(実在の PC の状態ではない)。vite dev のときだけ使う。
+// 更新(P5)の状態は、どれも 1 つ以上の資産で見られる: 更新あり・最新・未確認・確認できなかった・前回の確認分・
+// 無効の資産の更新あり・確かめられない・更新できない(手で実行するコマンド)・git・プラグイン(Claude・Copilot・Codex)・
+// プラグインに含まれるもの(親を写す)・更新元不明。確認と更新の代役は write-fixtures.ts。
 import type { Text } from '../src/lib/text';
-import type { Asset, AssetsResponse, HarnessId, Reader, Scope, Source, UpdateState, Kind } from '../src/lib/types';
+import type {
+  Asset,
+  AssetsResponse,
+  HarnessId,
+  Reader,
+  Scope,
+  Source,
+  UpdateInfo,
+  UpdatesSummary,
+  UpdateState,
+  Kind,
+} from '../src/lib/types';
 
 /** サーバーの文の形(日本語と英語) */
 export const text = (ja: string, en: string): Text => ({ ja, en });
+
+const HOUR = 3_600_000;
+/** 今からさかのぼった日時(ISO 8601)。24 時間より古い記録は「前回の確認分」になる */
+export const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString();
+
+/** 確かめるときの通信の予告(サーバーの UpdateInfo.network と同じ形の文) */
+export const NET_GITHUB = text('GitHub(api.github.com)に 1 回問い合わせます', 'acm asks GitHub (api.github.com) once');
+export const NET_LOCAL = text('手元の marketplace の写しと比べます(通信しません)', 'acm compares it with the local copy of the marketplace (no network)');
+export const netGit = (host: string) => text(`git が ${host} に問い合わせます(acm の許可リストの外です)`, `git asks ${host} (outside acm’s allow list)`);
+/** 段 1 の acm は、git と公式の CLI での更新を行わない(詳細に手で実行するコマンドを出す) */
+const NOT_YET_GIT = text('acm ではまだ git で更新しません', 'acm does not update git working trees yet');
+const NOT_YET_CLI = text('公式の CLI での更新は、acm ではまだ行いません', 'acm does not run the official CLI for updates yet');
+export const FOLDER_MISSING = text('取得元の一覧に skills/docx が見つかりません', 'skills/docx was not found in the source’s file list');
+
+/** 更新の確かめ方と、確かめた記録を重ねる(サーバーの update::annotate と state::overlay の代わり) */
+function upd(x: Asset, u: { update?: UpdateState; checkedAt?: string | null; info: UpdateInfo }): Asset {
+  return { ...x, update: u.update ?? x.update, checkedAt: u.checkedAt ?? null, updateInfo: u.info };
+}
+
+/** skills ツールのロックファイルで入れた skill(GitHub の取得元とフォルダー) */
+const lock = (repo: string, folder: string, more: Partial<UpdateInfo> = {}): UpdateInfo => ({
+  method: 'skillLock',
+  canCheck: true,
+  canApply: true,
+  origin: repo,
+  pathInRepo: folder,
+  network: NET_GITHUB,
+  ...more,
+});
+
+/** 公式の CLI のプラグイン(段 1 では、確かめるだけで更新はしない) */
+const pluginInfo = (method: 'claudePlugin' | 'copilotPlugin', key: string, more: Partial<UpdateInfo> = {}): UpdateInfo => ({
+  method,
+  canCheck: true,
+  canApply: false,
+  origin: key,
+  network: NET_LOCAL,
+  reason: NOT_YET_CLI,
+  manual: method === 'claudePlugin' ? `claude plugin update ${key} --scope user` : `copilot plugin update ${key}`,
+  ...more,
+});
+
+/** プラグインに含まれるもの: 自分では「更新あり」にならず、画面は親の状態を写す */
+const viaPlugin = (parent: string): UpdateInfo => ({ method: 'viaPlugin', canCheck: false, canApply: false, parent });
 
 const via = (h: HarnessId): Reader['via'] => (h === 'claude' || h === 'copilot' ? 'link' : 'shared');
 
@@ -119,20 +177,96 @@ export const fixture: AssetsResponse = {
     { id: 'strata', name: 'Strata', detected: false },
   ],
   assets: [
-    a('skill', 'impeccable', 'フロントエンドの設計・批評・仕上げ', ['claude', 'copilot'], 'user', gh('pbakaus/impeccable'), 'available', '2026-11-12'),
-    a('skill', 'web-design-guidelines', 'Web Interface Guidelines への適合を確認', ['claude', 'copilot'], 'user', gh('vercel-labs/agent-skills'), 'on', '2026-08-13'),
-    partly(a('skill', 'find-skills', '目的に合う skill を探して導入を案内', ['claude', 'copilot', 'opencode', 'codex'], 'user', gh('vercel-labs/skills'), 'on', '2026-09-02'), ['copilot']),
+    // 更新あり(更新できる)
+    upd(a('skill', 'impeccable', 'フロントエンドの設計・批評・仕上げ', ['claude', 'copilot'], 'user', gh('pbakaus/impeccable'), 'available', '2026-11-12'), {
+      checkedAt: ago(1),
+      info: lock('pbakaus/impeccable', 'skills/impeccable', { current: 'a1b2c3d', latest: 'e4f5a6b' }),
+    }),
+    // 最新
+    upd(a('skill', 'web-design-guidelines', 'Web Interface Guidelines への適合を確認', ['claude', 'copilot'], 'user', gh('vercel-labs/agent-skills'), 'on', '2026-08-13'), {
+      update: 'latest',
+      checkedAt: ago(1),
+      info: lock('vercel-labs/agent-skills', 'skills/web-design-guidelines', { current: '9f8e7d6', latest: '9f8e7d6' }),
+    }),
+    // 更新ありだが acm では更新できない(理由と手で実行するコマンド)
+    partly(
+      upd(a('skill', 'find-skills', '目的に合う skill を探して導入を案内', ['claude', 'copilot', 'opencode', 'codex'], 'user', gh('vercel-labs/skills'), 'on', '2026-09-02'), {
+        update: 'available',
+        checkedAt: ago(1),
+        info: lock('vercel-labs/skills', 'skills/find-skills', {
+          current: '3c4d5e6',
+          latest: '7a8b9c0',
+          canApply: false,
+          reason: text('コピーで入れた skill のため、acm では更新できません', 'acm cannot update it because it was installed as a copy'),
+          manual: 'npx skills update -g',
+        }),
+      }),
+      ['copilot'],
+    ),
+    // 更新元不明(更新の情報なし)
     a('skill', 'pptx-generator', 'PowerPoint の作成・編集・読み取り', ['claude', 'copilot'], 'user', manual, 'on', '2026-07-21'),
-    a('skill', 'skill-creator', 'skill の作成・改善・評価', ['claude'], 'user', gh('anthropics/skills'), 'available', '2026-10-29'),
-    a('skill', 'pdf', 'PDF の読み取り・結合・分割・フォーム入力', ['claude', 'codex'], 'user', gh('anthropics/skills'), 'on', '2026-09-15'),
-    a('skill', 'docx', 'Word 文書の作成と編集', ['claude', 'codex'], 'user', gh('anthropics/skills'), 'on', '2026-09-15'),
-    a('skill', 'webapp-testing', 'Playwright でローカルの Web アプリを検証', ['claude', 'copilot', 'opencode'], 'user', gh('anthropics/skills'), 'off', '2026-09-15'),
-    a('skill', 'mcp-builder', 'MCP サーバーの設計と実装の手引き', ['claude'], 'user', gh('anthropics/skills'), 'on', '2026-09-15'),
-    a('skill', 'frontend-design', '独自性のある UI を作るための指針', ['claude', 'copilot'], 'project', plugin('frontend-design'), 'on', '2026-10-03'),
-    a('skill', 'code-review', '差分の正しさを確認するレビュー手順', ['copilot'], 'user', plugin('independent-review'), 'available', '2026-11-08'),
+    // 更新あり(手元で変えたファイルを上書きする計画になる)
+    upd(a('skill', 'skill-creator', 'skill の作成・改善・評価', ['claude'], 'user', gh('anthropics/skills'), 'available', '2026-10-29'), {
+      checkedAt: ago(1),
+      info: lock('anthropics/skills', 'skills/skill-creator', { current: '1a2b3c4', latest: '5d6e7f8' }),
+    }),
+    // 未確認(確かめられるが、まだ確かめていない)
+    upd(a('skill', 'pdf', 'PDF の読み取り・結合・分割・フォーム入力', ['claude', 'codex'], 'user', gh('anthropics/skills'), 'on', '2026-09-15'), {
+      info: lock('anthropics/skills', 'skills/pdf', { current: '0b1c2d3' }),
+    }),
+    // 確認できなかった
+    upd(a('skill', 'docx', 'Word 文書の作成と編集', ['claude', 'codex'], 'user', gh('anthropics/skills'), 'on', '2026-09-15'), {
+      checkedAt: ago(1),
+      info: lock('anthropics/skills', 'skills/docx', { current: '4e5f6a7', problem: FOLDER_MISSING }),
+    }),
+    // 無効の資産の更新あり(一覧の黄色と件数には数えない。詳細には出す)
+    upd(a('skill', 'webapp-testing', 'Playwright でローカルの Web アプリを検証', ['claude', 'copilot', 'opencode'], 'user', gh('anthropics/skills'), 'off', '2026-09-15'), {
+      update: 'available',
+      checkedAt: ago(1),
+      info: lock('anthropics/skills', 'skills/webapp-testing', { current: '8899aab', latest: 'ccddeef' }),
+    }),
+    // 前回の確認分(24 時間より古い記録)
+    upd(a('skill', 'mcp-builder', 'MCP サーバーの設計と実装の手引き', ['claude'], 'user', gh('anthropics/skills'), 'on', '2026-09-15'), {
+      update: 'latest',
+      checkedAt: ago(50),
+      info: lock('anthropics/skills', 'skills/mcp-builder', { current: '2468ace', latest: '2468ace', stale: true }),
+    }),
+    // 確かめられない(理由だけ)
+    upd(a('skill', 'brand-guidelines', 'ブランドの色と書体を守る', ['claude'], 'user', gh('anthropics/skills'), 'on', '2026-03-02'), {
+      info: {
+        method: 'skillLock',
+        canCheck: false,
+        canApply: false,
+        origin: 'anthropics/skills',
+        reason: text('ロックファイルの版が 3 ではないため、acm では確かめません', 'acm does not check it because the lock file is not version 3'),
+      },
+    }),
+    // プラグインに含まれるもの(親のプラグインの状態を写す)
+    upd(a('skill', 'frontend-design', '独自性のある UI を作るための指針', ['claude', 'copilot'], 'project', plugin('frontend-design'), 'on', '2026-10-03'), {
+      info: viaPlugin('plugin:frontend-design'),
+    }),
+    upd(a('skill', 'code-review', '差分の正しさを確認するレビュー手順', ['copilot'], 'user', plugin('independent-review'), 'on', '2026-11-08'), {
+      info: viaPlugin('plugin:independent-review'),
+    }),
     a('skill', 'release-notes', '変更履歴からリリースノートを作る', ['opencode', 'codex'], 'local', manual, 'on', '2026-06-30'),
     a('skill', 'db-migrate', 'マイグレーションの計画と検証', ['claude'], 'project', manual, 'off', '2026-05-18'),
-    a('skill', 'commit-style', 'コミットメッセージの書式を揃える', ['claude', 'copilot', 'opencode', 'codex', 'strata'], 'user', manual, 'on', '2026-04-09'),
+    // リンク先が git の作業ツリー(段 1 は確かめるだけ。出所は「git: ホスト/パス」)
+    upd(a('skill', 'commit-style', 'コミットメッセージの書式を揃える', ['claude', 'copilot', 'opencode', 'codex', 'strata'], 'user', manual, 'on', '2026-04-09'), {
+      update: 'available',
+      checkedAt: ago(1),
+      info: {
+        method: 'git',
+        canCheck: true,
+        canApply: false,
+        origin: 'github.com/example/dotfiles',
+        gitRef: 'main',
+        current: 'bead123',
+        latest: 'c0ffee1',
+        reason: NOT_YET_GIT,
+        manual: 'git -C "$HOME\\dotfiles" pull --ff-only',
+        network: netGit('github.com'),
+      },
+    }),
 
     mcp(a('mcp', 'playwright', '', ['claude'], 'project', manual, 'on', '2026-10-20'), {
       transport: 'stdio', command: 'npx', argCount: 2, configFile: '~/dev/sample-app/.mcp.json',
@@ -161,10 +295,76 @@ export const fixture: AssetsResponse = {
     a('command', 'triage', '未対応の Issue を分類する', ['opencode'], 'user', manual, 'on', '2026-06-14'),
     a('command', 'standup', '前日の作業から朝会のメモを作る', ['codex'], 'local', manual, 'on', '2026-05-29'),
 
-    a('plugin', 'frontend-design', 'UI 制作の skill とコマンドの詰め合わせ', ['claude'], 'user', plugin('claude-plugins-official'), 'on', '2026-10-03'),
-    a('plugin', 'independent-review', '独立したレビュー手順を追加', ['copilot'], 'user', plugin('awesome-copilot'), 'available', '2026-11-08'),
-    a('plugin', 'security-guidance', '編集時にセキュリティ上の注意を出す', ['claude'], 'user', plugin('claude-plugins-official'), 'on', '2026-09-21'),
-    unknownState(a('plugin', 'docs-helper', 'ドキュメントの雛形と校正', ['copilot'], 'user', plugin('awesome-copilot'), 'on', '2026-08-30')),
-    a('plugin', 'llm-wiki', 'ナレッジ wiki の参照と取り込み', ['codex'], 'user', plugin('local-marketplace'), 'on', '2026-10-17'),
+    // 手元の写しでは新しい版が見つからない(「最新」とは言わない)
+    upd(a('plugin', 'frontend-design', 'UI 制作の skill とコマンドの詰め合わせ', ['claude'], 'user', plugin('claude-plugins-official'), 'on', '2026-10-03'), {
+      update: 'unchecked',
+      checkedAt: ago(1),
+      info: pluginInfo('claudePlugin', 'frontend-design@claude-plugins-official', { current: '1.0.0' }),
+    }),
+    // 手元の写しに違う版がある
+    upd(a('plugin', 'independent-review', '独立したレビュー手順を追加', ['copilot'], 'user', plugin('awesome-copilot'), 'available', '2026-11-08'), {
+      checkedAt: ago(1),
+      info: pluginInfo('copilotPlugin', 'independent-review@awesome-copilot', { current: '1.2.0', latest: '1.3.0' }),
+    }),
+    // 確かめる手段が無い(CLI に任せる)
+    upd(a('plugin', 'security-guidance', '編集時にセキュリティ上の注意を出す', ['claude'], 'user', plugin('claude-plugins-official'), 'on', '2026-09-21'), {
+      info: pluginInfo('claudePlugin', 'security-guidance@claude-plugins-official', {
+        canCheck: false,
+        current: '0.4.1',
+        network: undefined,
+        reason: text(
+          'marketplace がこのプラグインを GitHub から取るため、手元の写しでは確かめられません(CLI に任せます)',
+          'acm cannot check it against the local copy, because the marketplace fetches this plugin from GitHub (the CLI handles it)',
+        ),
+      }),
+    }),
+    unknownState(
+      upd(a('plugin', 'docs-helper', 'ドキュメントの雛形と校正', ['copilot'], 'user', plugin('awesome-copilot'), 'on', '2026-08-30'), {
+        info: pluginInfo('copilotPlugin', 'docs-helper@awesome-copilot', { current: '2.0.0' }),
+      }),
+    ),
+    // Codex のプラグイン(公式の CLI に 1 件ずつの更新が無い)
+    upd(a('plugin', 'llm-wiki', 'ナレッジ wiki の参照と取り込み', ['codex'], 'user', plugin('local-marketplace'), 'on', '2026-10-17'), {
+      info: {
+        canCheck: false,
+        canApply: false,
+        reason: text('Codex の公式の CLI には、プラグインを 1 件ずつ更新するコマンドがありません', 'Codex’s official CLI has no command to update a single plugin'),
+      },
+    }),
   ],
 };
+
+/**
+ * 更新の確認の全体(サーバーの UpdatesSummary の代わり)。失敗の一覧と問い合わせの数は、資産の今の記録から作り直す。
+ * 確かめた日時・古さ・回数の上限は、前の値を引き継ぐ
+ */
+export function summarize(data: AssetsResponse, prev?: UpdatesSummary): UpdatesSummary {
+  const lockRepos = new Set(
+    data.assets.filter((x) => x.updateInfo?.method === 'skillLock' && x.updateInfo.canCheck).map((x) => `${x.updateInfo?.origin}@${x.updateInfo?.gitRef ?? 'HEAD'}`),
+  );
+  const gitRepos = new Set(data.assets.filter((x) => x.updateInfo?.method === 'git' && x.updateInfo.canCheck).map((x) => x.updateInfo?.origin));
+  return {
+    checkedAt: prev?.checkedAt,
+    stale: prev?.stale,
+    rateLimitedUntil: prev?.rateLimitedUntil,
+    githubQueries: lockRepos.size,
+    gitRepos: gitRepos.size,
+    failed: data.assets.filter((x) => x.updateInfo?.problem).map((x) => ({ assetId: x.id, name: x.name, problem: x.updateInfo!.problem! })),
+  };
+}
+
+/** まだ何も確かめていない状態に戻す(?mode=updates の最初の一覧) */
+export function forgetChecks(data: AssetsResponse) {
+  for (const x of data.assets) {
+    if (!x.updateInfo) continue;
+    x.checkedAt = null;
+    x.update = 'unchecked';
+    x.updateInfo.latest = undefined;
+    x.updateInfo.problem = undefined;
+    x.updateInfo.stale = false;
+  }
+  data.updates = { githubQueries: 0, gitRepos: 0, failed: [] };
+  data.updates = summarize(data, undefined);
+}
+
+fixture.updates = summarize(fixture, { checkedAt: ago(1), githubQueries: 0, gitRepos: 0, failed: [] });

@@ -8,6 +8,10 @@ import type {
   Plan,
   PlanRequest,
   Prefs,
+  UpdateCancelResponse,
+  UpdateCheckRequest,
+  UpdateCheckResponse,
+  UpdatePlanRequest,
 } from './types';
 import { readPrefs } from './boot';
 import { readProblem, type Problem } from './problem';
@@ -31,7 +35,10 @@ async function req(path: string, init?: RequestInit): Promise<Response> {
   return res;
 }
 
-/** 開発サーバーでは ?mode=empty / ?mode=error / ?mode=partial で空・失敗・一部失敗の表示を確かめられる */
+/**
+ * 開発サーバーでは ?mode=empty / ?mode=error / ?mode=partial で空・失敗・一部失敗の表示を、
+ * ?mode=updates などで更新の表示を確かめられる(ui/dev の合成データ)
+ */
 function withMode(path: string): string {
   const mode = import.meta.env.DEV ? new URLSearchParams(location.search).get('mode') : null;
   return mode ? `${path}${path.includes('?') ? '&' : '?'}mode=${encodeURIComponent(mode)}` : path;
@@ -40,12 +47,15 @@ function withMode(path: string): string {
 export async function fetchAssets(): Promise<AssetsResponse> {
   const res = await req(withMode('/api/assets'));
   const body = (await res.json()) as Partial<AssetsResponse>;
-  return { assets: body.assets ?? [], harnesses: body.harnesses ?? [], errors: body.errors ?? [] };
+  return { assets: body.assets ?? [], harnesses: body.harnesses ?? [], errors: body.errors ?? [], updates: body.updates };
 }
 
-/** 書き込みの API。失敗は WriteError(401 は AuthError)にする */
-async function write<T>(path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method: 'POST', credentials: 'same-origin' };
+/**
+ * 書き込みの API(更新の確認と計画も同じ形)。失敗は WriteError(401 は AuthError)にする。
+ * signal で途中でやめたときも WriteError('network') になるので、呼び出し側が signal.aborted で見分ける
+ */
+async function write<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const init: RequestInit = { method: 'POST', credentials: 'same-origin', signal };
   if (body !== undefined) {
     init.headers = { 'Content-Type': 'application/json' };
     init.body = JSON.stringify(body);
@@ -54,7 +64,7 @@ async function write<T>(path: string, body?: unknown): Promise<T> {
   try {
     res = await fetch(withMode(path), init);
   } catch {
-    throw new WriteError('network', { lines: [], left: [] });
+    throw new WriteError('network', { lines: [], left: [], paths: [] });
   }
   if (res.status === 401) throw new AuthError('unauthorized');
   const data: unknown = await res.json().catch(() => ({}));
@@ -73,6 +83,36 @@ export function createPlan(r: PlanRequest): Promise<Plan> {
 /** 確認した計画を、その digest を付けて適用する */
 export function applyPlan(p: Plan): Promise<ApplyResult> {
   return write<ApplyResult>(`/api/plans/${encodeURIComponent(p.id)}/apply`, { digest: p.digest });
+}
+
+/**
+ * 更新を確認する(assetIds を省くと、確かめられるものすべて)。押したときだけ呼ぶ。
+ * 結果の状態そのものは、この後に fetchAssets で読み直して描く
+ */
+export function checkUpdates(r: UpdateCheckRequest, signal?: AbortSignal): Promise<UpdateCheckResponse> {
+  return write<UpdateCheckResponse>('/api/updates/check', r, signal);
+}
+
+/**
+ * 走っている確認に、残りの読み取りをやめさせる(確かめた分は記録される)。
+ * 届かなかった・この経路が無い(古い acm.exe)ときは false(呼び出し側が待つのをやめる)
+ */
+export async function cancelUpdateCheck(): Promise<boolean> {
+  let res: Response;
+  try {
+    res = await fetch(withMode('/api/updates/cancel'), { method: 'POST', credentials: 'same-origin' });
+  } catch {
+    return false;
+  }
+  if (res.status === 401) throw new AuthError('unauthorized');
+  if (!res.ok) return false;
+  const body = (await res.json().catch(() => null)) as Partial<UpdateCancelResponse> | null;
+  return body?.ok !== false;
+}
+
+/** 1 つの資産を更新する計画を作る(新しい版を取得して差分を出すだけで、まだ書かない) */
+export function createUpdatePlan(r: UpdatePlanRequest): Promise<Plan> {
+  return write<Plan>('/api/update-plans', r);
 }
 
 export async function fetchBackups(): Promise<BackupsResponse> {
