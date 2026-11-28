@@ -36,8 +36,28 @@ use crate::model::{
 };
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs, normalize, real_path};
-use crate::text::Text;
+use crate::text;
+use crate::text::{Text, common};
 use util::Display;
+
+/// `key` of the file `p` is not shaped as expected (an object, a list, ...).
+fn unexpected_key(p: &str, key: &str) -> Text {
+    text!(
+        "{p} の {key} を読めませんでした(形式が想定と違います)",
+        "Could not read {key} in {p} (it is not in the expected form)",
+        p = p,
+        key = key,
+    )
+}
+
+/// The file `p` parses but is not shaped as expected.
+fn unexpected_file(p: &str) -> Text {
+    text!(
+        "{p} を読めませんでした(形式が想定と違います)",
+        "Could not read {p} (it is not in the expected form)",
+        p = p,
+    )
+}
 
 /// Upper bound for configuration files (JSON).
 const MAX_CONFIG_BYTES: u64 = 32 * 1024 * 1024;
@@ -242,8 +262,7 @@ impl<'a> Ctx<'a> {
         self.detected[h.index()]
     }
 
-    fn error(&mut self, h: HarnessId, msg: impl Into<Text>) {
-        let msg = msg.into();
+    fn error(&mut self, h: HarnessId, msg: Text) {
         let list = &mut self.errors[h.index()];
         if !list.contains(&msg) {
             list.push(msg);
@@ -376,13 +395,9 @@ impl<'a> Ctx<'a> {
     fn read_failure(&self, path: &Path, e: &ReadError) -> Text {
         let shown = self.display.path(path);
         match e {
-            ReadError::Denied => {
-                Text::from(format!("{shown} は読みません(認証情報の可能性があるため)"))
-            }
-            ReadError::TooLarge => Text::from(format!(
-                "{shown} を読めませんでした(ファイルが大きすぎます)"
-            )),
-            _ => Text::from(format!("{shown} を読めませんでした")),
+            ReadError::Denied => common::read_denied(&shown),
+            ReadError::TooLarge => common::read_too_large(&shown),
+            _ => common::read_failed(&shown),
         }
     }
 
@@ -423,10 +438,7 @@ impl<'a> Ctx<'a> {
         };
         if parsed.is_none() {
             let kind = if jsonc { "JSONC" } else { "JSON" };
-            let msg = format!(
-                "{} を読めませんでした({kind} の形式が正しくありません)",
-                self.display.path(path)
-            );
+            let msg = common::invalid_json(&self.display.path(path), kind);
             self.error(h, msg);
         }
         parsed
@@ -447,10 +459,7 @@ impl<'a> Ctx<'a> {
         };
         let parsed = parse_toml(&bytes);
         if parsed.is_none() {
-            let msg = format!(
-                "{} を読めませんでした(TOML の形式が正しくありません)",
-                self.display.path(path)
-            );
+            let msg = common::invalid_toml(&self.display.path(path));
             self.error(h, msg);
         }
         parsed
@@ -464,12 +473,13 @@ impl<'a> Ctx<'a> {
         let path = self.paths.skill_lock();
         let owners = self.shared_readers();
         let owner = owners.first().copied().unwrap_or(HarnessId::Copilot);
+        let before = self.errors[owner.index()].len();
         let Some(lock) = self.read_json::<Lock>(owner, &path, false) else {
-            // Copy a parse error to every harness that reads the shared folder.
-            if let Some(msg) = self.errors[owner.index()].last().cloned()
-                && msg.ja().contains(".skill-lock.json")
-            {
-                for h in owners.iter().skip(1) {
+            // Copy the error about this file (if any) to every harness that
+            // reads the shared folder.
+            let added = self.errors[owner.index()][before..].to_vec();
+            for h in owners.iter().skip(1) {
+                for msg in &added {
                     self.error(*h, msg.clone());
                 }
             }
@@ -518,9 +528,11 @@ impl<'a> Ctx<'a> {
         self.nested_cut = false;
         self.walk(kind, dir, layout, readers, err_owner, extra, false, depth);
         if self.nested_cut {
-            let msg = format!(
-                "{} の下が大きすぎるため、途中までしか読んでいません",
-                self.display.path(dir)
+            let p = self.display.path(dir);
+            let msg = text!(
+                "{p} の下が大きすぎるため、途中までしか読んでいません",
+                "{p} holds too many folders, so acm read only part of it",
+                p = p,
             );
             let mut owners: Vec<HarnessId> = extra.nested.iter().map(|(h, _)| *h).collect();
             owners.dedup();
@@ -547,7 +559,7 @@ impl<'a> Ctx<'a> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(_) => {
                 if dir.exists() {
-                    let msg = format!("{} を読めませんでした", self.display.path(dir));
+                    let msg = common::dir_unreadable(&self.display.path(dir));
                     self.error(err_owner, msg);
                 }
                 return;
@@ -565,7 +577,7 @@ impl<'a> Ctx<'a> {
                 .unwrap_or(false);
             let Some(real) = real_path(&path) else {
                 if is_link {
-                    let msg = format!("{} のリンク先が見つかりません", self.display.path(&path));
+                    let msg = common::link_broken(&self.display.path(&path));
                     self.error(err_owner, msg);
                 }
                 continue;
@@ -613,12 +625,18 @@ impl<'a> Ctx<'a> {
                             .and_then(|t| t.parent().map(|d| normalize(d) != normalize(&real)))
                             .unwrap_or(true);
                         if outside {
-                            notes.push(Text::from(format!(
-                                "SKILL.md はフォルダーの外のファイル({})へのリンクです",
-                                real_path(&skill_md)
-                                    .map(|t| self.display.path(&t))
-                                    .unwrap_or_else(|| "不明".into())
-                            )));
+                            let target = real_path(&skill_md).map(|t| self.display.path(&t));
+                            notes.push(match target {
+                                Some(t) => text!(
+                                    "SKILL.md はフォルダーの外のファイル({t})へのリンクです",
+                                    "SKILL.md is a link to a file outside its folder ({t})",
+                                    t = t,
+                                ),
+                                None => text!(
+                                    "SKILL.md はフォルダーの外のファイル(不明)へのリンクです",
+                                    "SKILL.md is a link to a file outside its folder (acm cannot tell which)"
+                                ),
+                            });
                         }
                     }
                     (file_name.clone(), skill_md)
@@ -776,9 +794,7 @@ impl<'a> Ctx<'a> {
                             )
                         }
                         None => {
-                            warnings.push(Text::from(format!(
-                                "{file_label} を読めませんでした(TOML の形式が正しくありません)"
-                            )));
+                            warnings.push(common::invalid_toml(&file_label));
                             (None, String::new())
                         }
                     },
@@ -797,15 +813,19 @@ impl<'a> Ctx<'a> {
                                 (f.name, f.description.unwrap_or_default())
                             }
                             frontmatter::Parsed::Missing => {
-                                warnings.push(Text::from(format!(
-                                    "{file_label} に frontmatter がありません"
-                                )));
+                                warnings.push(text!(
+                                    "{file} に frontmatter がありません",
+                                    "{file} has no frontmatter",
+                                    file = file_label,
+                                ));
                                 (None, String::new())
                             }
                             frontmatter::Parsed::Invalid(f) => {
-                                warnings.push(Text::from(format!(
-                                    "{file_label} の frontmatter を解釈できませんでした(YAML の形式が正しくありません)"
-                                )));
+                                warnings.push(text!(
+                                    "{file} の frontmatter を解釈できませんでした(YAML の形式が正しくありません)",
+                                    "Could not read the frontmatter of {file} (it is not valid YAML)",
+                                    file = file_label,
+                                ));
                                 fm_disabled = f.disabled == Some(true);
                                 (f.name, f.description.unwrap_or_default())
                             }
@@ -1011,10 +1031,7 @@ impl<'a> Ctx<'a> {
         let config = self.display.path(config_file);
         let probe = &self.probe;
         let Some(summary) = shape.map(|s| s.summary(&config, &|p| probe.is_file(p))) else {
-            self.error(
-                harness,
-                format!("{config} の MCP サーバー「{name}」の設定が想定と違う形式です"),
-            );
+            self.error(harness, common::mcp_shape(&config, name));
             return;
         };
         let project_key = project.and_then(|p| p.to_str()).map(str::to_string);
@@ -1073,10 +1090,7 @@ impl<'a> Ctx<'a> {
     ) {
         let Some(servers) = servers else { return };
         let Some(map) = servers.as_object() else {
-            let msg = format!(
-                "{} の {key_name} を読めませんでした(形式が想定と違います)",
-                self.display.path(config_file)
-            );
+            let msg = unexpected_key(&self.display.path(config_file), key_name);
             self.error(harness, msg);
             return;
         };
@@ -1210,10 +1224,7 @@ impl<'a> Ctx<'a> {
                 }
             };
             let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-                warnings.push(Text::from(format!(
-                    "{} を読めませんでした(JSON の形式が正しくありません)",
-                    self.display.path(c)
-                )));
+                warnings.push(common::invalid_json(&self.display.path(c), "JSON"));
                 continue;
             };
             let desc = v
@@ -1353,6 +1364,10 @@ name: {rel}
             .map(Text::ja)
             .collect();
         assert_eq!(oc, [cut], "{oc:?}");
+        assert_eq!(
+            r.harnesses[HarnessId::Opencode.index()].errors[0].en(),
+            "~/.agents/skills holds too many folders, so acm read only part of it"
+        );
         assert!(
             !r.assets.iter().any(|a| a.name == "zz/deep"),
             "cut before zz"

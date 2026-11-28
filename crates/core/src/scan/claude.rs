@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::Ctx;
 use crate::model::{HarnessId, McpForm, Origin, Scope};
+use crate::text;
 use crate::text::Text;
 
 const H: HarnessId = HarnessId::Claude;
@@ -194,15 +195,20 @@ impl Ctx<'_> {
             for n in &self.claude_mcpjson.rejected {
                 rejected.push((
                     n.clone(),
-                    Text::from(format!(
-                        "ユーザーの設定({shown} の disabledMcpjsonServers)で無効になっています。すべてのプロジェクトに効くため、acm では切り替えません"
-                    )),
+                    text!(
+                        "ユーザーの設定({shown} の disabledMcpjsonServers)で無効になっています。すべてのプロジェクトに効くため、acm では切り替えません",
+                        "Disabled in the user settings (disabledMcpjsonServers in {shown}). That applies to every project, so acm does not switch it",
+                        shown = shown,
+                    ),
                 ));
             }
             for n in string_set(project.disabled_mcpjson_servers.as_ref()) {
                 rejected.push((
                     n,
-                    "~/.claude.json の旧形式の記録(disabledMcpjsonServers)で無効になっています。Claude Code が次に起動したときにプロジェクトの設定へ移すため、acm では切り替えません".into(),
+                    text!(
+                        "~/.claude.json の旧形式の記録(disabledMcpjsonServers)で無効になっています。Claude Code が次に起動したときにプロジェクトの設定へ移すため、acm では切り替えません",
+                        "Disabled by an old-style record in ~/.claude.json (disabledMcpjsonServers). Claude Code moves it to the project settings the next time it starts, so acm does not switch it"
+                    ),
                 ));
             }
             for name in ["settings.local.json", "settings.json"] {
@@ -214,9 +220,11 @@ impl Ctx<'_> {
                 for n in string_set(s.disabled_mcpjson_servers.as_ref()) {
                     rejected.push((
                         n,
-                        Text::from(format!(
-                            "プロジェクトの設定({shown})で無効になっています。acm はプロジェクトのファイルを書き換えません"
-                        )),
+                        text!(
+                            "プロジェクトの設定({shown})で無効になっています。acm はプロジェクトのファイルを書き換えません",
+                            "Disabled in the project settings ({shown}). acm does not rewrite the project's files",
+                            shown = shown,
+                        ),
                     ));
                 }
                 approved.extend(string_set(s.enabled_mcpjson_servers.as_ref()));
@@ -310,10 +318,7 @@ impl Ctx<'_> {
             return;
         };
         let Some(plugins) = v.get("plugins").and_then(Value::as_object) else {
-            let msg = format!(
-                "{} を読めませんでした(形式が想定と違います)",
-                self.display.path(&path)
-            );
+            let msg = super::unexpected_file(&self.display.path(&path));
             self.error(H, msg);
             return;
         };
@@ -345,9 +350,12 @@ impl Ctx<'_> {
                     .and_then(Value::as_str)
                     .map(PathBuf::from)
                 else {
-                    let msg = format!(
-                        "{} の「{key}」に installPath がありません",
-                        self.display.path(&path)
+                    let p = self.display.path(&path);
+                    let msg = text!(
+                        "{p} の「{key}」に installPath がありません",
+                        "“{key}” in {p} has no installPath",
+                        p = p,
+                        key = key,
                     );
                     self.error(H, msg);
                     continue;

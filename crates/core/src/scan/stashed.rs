@@ -116,10 +116,10 @@ impl Ctx<'_> {
                 .any(|a| a.id == e.asset_id && a.kind == e.kind);
             let a = self.assets.last_mut().expect("pushed above");
             a.id = if clash {
-                a.warnings.push(
-                    "同じものが元の場所にもあります。戻すと重なるため、このままでは有効にできません"
-                        .into(),
-                );
+                a.warnings.push(crate::text!(
+                    "同じものが元の場所にもあります。戻すと重なるため、このままでは有効にできません",
+                    "The same item is in its old place too. Putting it back would overlap it, so acm cannot enable it as it is"
+                ));
                 util::asset_id(e.kind.as_str(), &format!("stash:{}", e.id))
             } else {
                 e.asset_id.clone()

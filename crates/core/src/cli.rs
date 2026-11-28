@@ -22,7 +22,13 @@
 //! an emptied one ([`ChildEnv`], used for a fake home).
 
 use std::ffi::OsString;
+use std::fmt;
 use std::path::{Component, Path, PathBuf};
+
+use crate::paths::Paths;
+use crate::scan::util::{self, mask_user_dirs};
+use crate::text;
+use crate::text::Text;
 
 /// Commands acm is allowed to resolve (and, in later phases, launch).
 pub const ALLOWED_COMMANDS: &[&str] = &["claude", "copilot", "opencode", "codex", "git", "gh"];
@@ -41,25 +47,165 @@ pub struct LaunchSpec {
     pub found: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Why a command could not be resolved. `Display` is the Japanese of
+/// [`ResolveError::text`] with the paths as they are (user folders masked),
+/// for logs and tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveError {
-    #[error("許可されていないコマンドです: {0}")]
+    /// Not in [`ALLOWED_COMMANDS`].
     NotAllowed(String),
-    #[error("CLI が見つかりません: {0}")]
+    /// Not on `PATH`.
     NotFound(String),
-    #[error("{} の起動方法を解釈できません: {reason}", path.display())]
-    Unsupported { path: PathBuf, reason: String },
-    #[error("node.exe が見つかりません(シム: {})", shim.display())]
+    /// Found, but acm cannot tell how to start it without a shell.
+    Unsupported {
+        path: PathBuf,
+        reason: UnsupportedReason,
+    },
+    /// An npm shim whose `node.exe` is neither next to it nor on `PATH`.
     NodeNotFound { shim: PathBuf },
 }
 
-impl ResolveError {
-    /// The sentence for the screen. For now the Japanese of `Display` in
-    /// both languages; the paths are to be shown in the `~` form.
-    pub fn text(&self, _paths: &crate::paths::Paths) -> crate::text::Text {
-        crate::text::Text::from(self.to_string())
+/// Why a file found on `PATH` cannot be started directly (the shim parsers'
+/// errors included).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsupportedReason {
+    /// Neither an exe nor a shim acm reads.
+    FileType,
+    ShimUnreadable,
+    ShimTooLarge,
+    ShimNotUtf8,
+    /// The shim has no parent folder.
+    ShimLocation,
+    /// The target cannot be joined onto the shim's folder (or leaves it).
+    TargetPath,
+    TargetMissing,
+    /// A shim that runs its target directly, but the target is no exe.
+    TargetNotExe,
+    /// No launch line at all.
+    NotAShim,
+    /// The launch lines point to different targets.
+    Mismatch,
+    /// A launch line without a quoted target.
+    NoTarget,
+    /// The target is not relative to the shim's folder.
+    NotRelative,
+    /// The target holds characters that would be expanded.
+    Expansion,
+    /// The shim runs its target with something other than node.
+    NotNode,
+    /// The interpreter gets arguments of its own.
+    ExtraArgs,
+}
+
+impl UnsupportedReason {
+    /// The reason, without an end (it follows a colon).
+    pub fn text(self) -> Text {
+        use UnsupportedReason::*;
+        match self {
+            FileType => text!(
+                "対応していない種類のファイルです",
+                "acm does not support this kind of file"
+            ),
+            ShimUnreadable => text!("シムを読めません", "acm cannot read the shim"),
+            ShimTooLarge => text!("シムとしては大きすぎます", "it is too large to be a shim"),
+            ShimNotUtf8 => text!("シムが UTF-8 ではありません", "the shim is not UTF-8"),
+            ShimLocation => text!("シムの場所が不正です", "the shim's location is not valid"),
+            TargetPath => text!(
+                "シムの参照先パスを解釈できません",
+                "acm cannot read the path the shim points to"
+            ),
+            TargetMissing => text!(
+                "シムの参照先が見つかりません",
+                "the file the shim points to was not found"
+            ),
+            TargetNotExe => text!(
+                "参照先が exe ではありません",
+                "the file it points to is not an .exe"
+            ),
+            NotAShim => text!(
+                "npm のシムとして認識できません",
+                "it is not recognised as an npm shim"
+            ),
+            Mismatch => text!(
+                "シム内の起動先が一致しません",
+                "the launch lines of the shim point to different files"
+            ),
+            NoTarget => text!(
+                "起動行に参照先がありません",
+                "a launch line names no file to run"
+            ),
+            NotRelative => text!(
+                "参照先がシムからの相対パスではありません",
+                "the file it points to is not given relative to the shim"
+            ),
+            Expansion => text!(
+                "参照先に展開が含まれています",
+                "the path it points to holds characters that would be expanded"
+            ),
+            NotNode => text!(
+                "node 以外のインタープリタを使うシムです",
+                "the shim uses an interpreter other than node"
+            ),
+            ExtraArgs => text!(
+                "インタープリタの引数などを含むシムには未対応です",
+                "acm does not support shims that pass arguments to the interpreter"
+            ),
+        }
     }
 }
+
+/// A path for the screen: the home as `~`, other user folders masked.
+fn shown_path(paths: &Paths) -> impl Fn(&Path) -> String {
+    let d = util::Display::new(paths.home());
+    move |p| mask_user_dirs(&d.path(p))
+}
+
+/// A path for logs and tests: as it is, user folders masked.
+fn logged_path(p: &Path) -> String {
+    mask_user_dirs(&p.to_string_lossy())
+}
+
+impl ResolveError {
+    /// The sentence for the screen (no end): paths in the `~` form, other
+    /// user folders masked.
+    pub fn text(&self, paths: &Paths) -> Text {
+        self.sentence(&shown_path(paths))
+    }
+
+    fn sentence(&self, show: &dyn Fn(&Path) -> String) -> Text {
+        match self {
+            ResolveError::NotAllowed(name) => text!(
+                "許可されていないコマンドです: {name}",
+                "Not a command acm may run: {name}",
+                name = name,
+            ),
+            ResolveError::NotFound(name) => text!(
+                "CLI が見つかりません: {name}",
+                "The CLI was not found: {name}",
+                name = name,
+            ),
+            ResolveError::Unsupported { path, reason } => text!(
+                "{p} の起動方法を解釈できません: {reason}",
+                "acm cannot tell how to start {p}: {reason}",
+                p = show(path),
+                reason = reason.text(),
+            ),
+            ResolveError::NodeNotFound { shim } => text!(
+                "node.exe が見つかりません(シム: {shim})",
+                "node.exe was not found (shim: {shim})",
+                shim = show(shim),
+            ),
+        }
+    }
+}
+
+impl fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.sentence(&logged_path).ja())
+    }
+}
+
+impl std::error::Error for ResolveError {}
 
 /// The parts of the environment that drive the search.
 #[derive(Debug, Clone, Default)]
@@ -130,7 +276,7 @@ pub fn resolve_in(name: &str, env: &SearchEnv) -> Result<LaunchSpec, ResolveErro
             let target = parse_ps1_shim(&text).map_err(|reason| unsupported(&found, reason))?;
             launch_from_target(&found, target, env)
         }
-        _ => Err(unsupported(&found, "対応していない種類のファイルです")),
+        _ => Err(unsupported(&found, UnsupportedReason::FileType)),
     }
 }
 
@@ -157,20 +303,21 @@ fn extension_lower(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn unsupported(path: &Path, reason: &str) -> ResolveError {
+fn unsupported(path: &Path, reason: UnsupportedReason) -> ResolveError {
     ResolveError::Unsupported {
         path: path.to_path_buf(),
-        reason: reason.to_string(),
+        reason,
     }
 }
 
 fn read_shim(path: &Path) -> Result<String, ResolveError> {
-    let meta = std::fs::metadata(path).map_err(|_| unsupported(path, "シムを読めません"))?;
+    use UnsupportedReason::*;
+    let meta = std::fs::metadata(path).map_err(|_| unsupported(path, ShimUnreadable))?;
     if meta.len() > MAX_SHIM_BYTES {
-        return Err(unsupported(path, "シムとしては大きすぎます"));
+        return Err(unsupported(path, ShimTooLarge));
     }
-    let bytes = std::fs::read(path).map_err(|_| unsupported(path, "シムを読めません"))?;
-    String::from_utf8(bytes).map_err(|_| unsupported(path, "シムが UTF-8 ではありません"))
+    let bytes = std::fs::read(path).map_err(|_| unsupported(path, ShimUnreadable))?;
+    String::from_utf8(bytes).map_err(|_| unsupported(path, ShimNotUtf8))
 }
 
 /// What an npm shim points at.
@@ -188,17 +335,18 @@ fn launch_from_target(
     target: ShimTarget,
     env: &SearchEnv,
 ) -> Result<LaunchSpec, ResolveError> {
+    use UnsupportedReason::*;
     let shim_dir = shim
         .parent()
-        .ok_or_else(|| unsupported(shim, "シムの場所が不正です"))?;
-    let entry = join_relative(shim_dir, &target.relative)
-        .ok_or_else(|| unsupported(shim, "シムの参照先パスを解釈できません"))?;
+        .ok_or_else(|| unsupported(shim, ShimLocation))?;
+    let entry =
+        join_relative(shim_dir, &target.relative).ok_or_else(|| unsupported(shim, TargetPath))?;
     if !entry.is_file() {
-        return Err(unsupported(shim, "シムの参照先が見つかりません"));
+        return Err(unsupported(shim, TargetMissing));
     }
     if !target.via_node {
         if extension_lower(&entry) != "exe" {
-            return Err(unsupported(shim, "参照先が exe ではありません"));
+            return Err(unsupported(shim, TargetNotExe));
         }
         return Ok(LaunchSpec {
             program: entry,
@@ -271,37 +419,38 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 /// Picks the single consistent target out of all invocation lines.
-fn single_target(targets: Vec<ShimTarget>) -> Result<ShimTarget, &'static str> {
+fn single_target(targets: Vec<ShimTarget>) -> Result<ShimTarget, UnsupportedReason> {
     let first = targets
         .first()
         .cloned()
-        .ok_or("npm のシムとして認識できません")?;
+        .ok_or(UnsupportedReason::NotAShim)?;
     if targets.iter().all(|t| t == &first) {
         Ok(first)
     } else {
-        Err("シム内の起動先が一致しません")
+        Err(UnsupportedReason::Mismatch)
     }
 }
 
 /// Parses a `.cmd` shim written by npm's cmd-shim (current and older layouts).
-pub fn parse_cmd_shim(text: &str) -> Result<ShimTarget, &'static str> {
+pub fn parse_cmd_shim(text: &str) -> Result<ShimTarget, UnsupportedReason> {
+    use UnsupportedReason::*;
     let lower = text.to_ascii_lowercase();
     let mut targets = Vec::new();
     for line in text.lines() {
         let Some(idx) = line.find("%*") else { continue };
-        let (rest, token) = split_last_quoted(&line[..idx]).ok_or("起動行に参照先がありません")?;
+        let (rest, token) = split_last_quoted(&line[..idx]).ok_or(NoTarget)?;
         let relative = strip_prefix_ci(token, "%dp0%\\")
             .or_else(|| strip_prefix_ci(token, "%~dp0\\"))
-            .ok_or("参照先がシムからの相対パスではありません")?;
+            .ok_or(NotRelative)?;
         if relative.is_empty() || has_expansion(relative) {
-            return Err("参照先に展開が含まれています");
+            return Err(Expansion);
         }
         let rest = rest.trim_end();
         let rest_lower = rest.to_ascii_lowercase();
         let via_node = if rest_lower.ends_with("\"%_prog%\"") {
             // Current layout: `_prog` is the local node.exe or `node` on PATH.
             if !lower.contains("\"_prog=node\"") {
-                return Err("node 以外のインタープリタを使うシムです");
+                return Err(NotNode);
             }
             true
         } else if rest_lower.ends_with("\"%dp0%\\node.exe\"")
@@ -314,7 +463,7 @@ pub fn parse_cmd_shim(text: &str) -> Result<ShimTarget, &'static str> {
         } else if rest.is_empty() || rest == "@" {
             false
         } else {
-            return Err("インタープリタの引数などを含むシムには未対応です");
+            return Err(ExtraArgs);
         };
         targets.push(ShimTarget {
             relative: relative.to_string(),
@@ -325,18 +474,19 @@ pub fn parse_cmd_shim(text: &str) -> Result<ShimTarget, &'static str> {
 }
 
 /// Parses a `.ps1` shim written by npm's cmd-shim.
-pub fn parse_ps1_shim(text: &str) -> Result<ShimTarget, &'static str> {
+pub fn parse_ps1_shim(text: &str) -> Result<ShimTarget, UnsupportedReason> {
+    use UnsupportedReason::*;
     let mut targets = Vec::new();
     for line in text.lines() {
         let Some(idx) = line.find("$args") else {
             continue;
         };
-        let (rest, token) = split_last_quoted(&line[..idx]).ok_or("起動行に参照先がありません")?;
+        let (rest, token) = split_last_quoted(&line[..idx]).ok_or(NoTarget)?;
         let relative = strip_prefix_ci(token, "$basedir/")
             .or_else(|| strip_prefix_ci(token, "$basedir\\"))
-            .ok_or("参照先がシムからの相対パスではありません")?;
+            .ok_or(NotRelative)?;
         if relative.is_empty() || has_expansion(relative) {
-            return Err("参照先に展開が含まれています");
+            return Err(Expansion);
         }
         let rest_lower = rest.trim_end().to_ascii_lowercase();
         let via_node = if rest_lower.ends_with("\"$basedir/node$exe\"")
@@ -346,7 +496,7 @@ pub fn parse_ps1_shim(text: &str) -> Result<ShimTarget, &'static str> {
         } else if rest_lower.ends_with('&') {
             false
         } else {
-            return Err("インタープリタの引数などを含むシムには未対応です");
+            return Err(ExtraArgs);
         };
         targets.push(ShimTarget {
             relative: relative.to_string(),
@@ -391,25 +541,56 @@ pub struct RunOutput {
     pub truncated: bool,
 }
 
-#[derive(Debug, thiserror::Error)]
+/// Why a run failed. `Display` is the Japanese of [`RunError::text`] (see
+/// [`ResolveError`] for its paths).
+#[derive(Debug)]
 pub enum RunError {
-    #[error(transparent)]
-    Resolve(#[from] ResolveError),
-    #[error("{0} を起動できませんでした")]
+    Resolve(ResolveError),
+    /// The command (its name) could not be started.
     Spawn(String),
-    #[error("{0} を止める仕組み(ジョブオブジェクト)に入れられなかったため、実行しませんでした")]
+    /// It could not be put in a job object, so it was not run.
     Job(String),
-    #[error("{0} が {1} 秒以内に終わらなかったため、止めました")]
+    /// It did not end within the time limit (seconds) and was stopped.
     Timeout(String, u64),
 }
 
+impl From<ResolveError> for RunError {
+    fn from(e: ResolveError) -> Self {
+        RunError::Resolve(e)
+    }
+}
+
 impl RunError {
-    /// The sentence for the screen. For now the Japanese of `Display` in
-    /// both languages.
-    pub fn text(&self, paths: &crate::paths::Paths) -> crate::text::Text {
+    /// The sentence for the screen (no end).
+    pub fn text(&self, paths: &Paths) -> Text {
+        self.sentence(&shown_path(paths))
+    }
+
+    fn sentence(&self, show: &dyn Fn(&Path) -> String) -> Text {
         match self {
-            RunError::Resolve(e) => e.text(paths),
-            other => crate::text::Text::from(other.to_string()),
+            RunError::Resolve(e) => e.sentence(show),
+            RunError::Spawn(name) => text!(
+                "{name} を起動できませんでした",
+                "Could not start {name}",
+                name = name,
+            ),
+            RunError::Job(name) => text!(
+                "{name} を止める仕組み(ジョブオブジェクト)に入れられなかったため、実行しませんでした",
+                "acm did not run {name}: it could not be put in a job object (which lets acm stop it)",
+                name = name,
+            ),
+            RunError::Timeout(name, 1) => text!(
+                "{name} が {secs} 秒以内に終わらなかったため、止めました",
+                "{name} did not finish within {secs} second, so acm stopped it",
+                name = name,
+                secs = 1u64,
+            ),
+            RunError::Timeout(name, secs) => text!(
+                "{name} が {secs} 秒以内に終わらなかったため、止めました",
+                "{name} did not finish within {secs} seconds, so acm stopped it",
+                name = name,
+                secs = secs,
+            ),
         }
     }
 
@@ -422,6 +603,14 @@ impl RunError {
         }
     }
 }
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.sentence(&logged_path).ja())
+    }
+}
+
+impl std::error::Error for RunError {}
 
 /// Variables a started command keeps from acm's environment when the rest
 /// is cleared ([`ChildEnv::clear`]): what Windows programs and node need to
@@ -886,15 +1075,28 @@ mod tests {
 
     #[test]
     fn rejects_non_node_interpreters_extra_args_and_non_shims() {
+        use UnsupportedReason::*;
         let python = modern_cmd("x.py").replace("\"_prog=node\"", "\"_prog=python\"");
-        assert!(parse_cmd_shim(&python).is_err());
+        assert_eq!(parse_cmd_shim(&python), Err(NotNode));
         let with_flag = modern_cmd("x.js").replace("\"%_prog%\"  ", "\"%_prog%\" --harmony ");
-        assert!(parse_cmd_shim(&with_flag).is_err());
-        assert!(parse_cmd_shim("@echo off\r\necho hello\r\n").is_err());
-        assert!(parse_cmd_shim("@\"C:\\abs\\tool.exe\" %*\r\n").is_err());
-        assert!(parse_cmd_shim("@\"%dp0%\\%OTHER%\\x.exe\" %*\r\n").is_err());
-        assert!(parse_ps1_shim("Write-Host hi\n").is_err());
-        assert!(parse_ps1_shim("& \"$env:TEMP/x.exe\" $args\n").is_err());
+        assert_eq!(parse_cmd_shim(&with_flag), Err(ExtraArgs));
+        assert_eq!(parse_cmd_shim("@echo off\r\necho hello\r\n"), Err(NotAShim));
+        assert_eq!(
+            parse_cmd_shim("@\"C:\\abs\\tool.exe\" %*\r\n"),
+            Err(NotRelative)
+        );
+        assert_eq!(
+            parse_cmd_shim("@\"%dp0%\\%OTHER%\\x.exe\" %*\r\n"),
+            Err(Expansion)
+        );
+        assert_eq!(parse_cmd_shim("@echo %*\r\n"), Err(NoTarget));
+        let two = format!("{}\"%dp0%\\other.exe\" %*\r\n", legacy_cmd("x.js"));
+        assert_eq!(parse_cmd_shim(&two), Err(Mismatch));
+        assert_eq!(parse_ps1_shim("Write-Host hi\n"), Err(NotAShim));
+        assert_eq!(
+            parse_ps1_shim("& \"$env:TEMP/x.exe\" $args\n"),
+            Err(NotRelative)
+        );
     }
 
     #[test]

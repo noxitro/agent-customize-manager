@@ -15,8 +15,10 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Ctx, Extra, Layout, Role, mcp, util, wildcard};
+use super::{Ctx, Extra, Layout, Role, mcp, unexpected_key, util, wildcard};
 use crate::model::{HarnessId, Kind, McpForm, Scope};
+use crate::text;
+use crate::text::common;
 
 const H: HarnessId = HarnessId::Opencode;
 
@@ -268,7 +270,7 @@ impl Ctx<'_> {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(_) => {
-                let msg = format!("{} を読めませんでした", self.display.path(dir));
+                let msg = common::dir_unreadable(&self.display.path(dir));
                 self.error(H, msg);
                 return;
             }
@@ -319,9 +321,11 @@ impl Ctx<'_> {
                     for spec in list {
                         let Some(spec) = spec.as_str().map(str::trim).filter(|s| !s.is_empty())
                         else {
-                            let msg = format!(
-                                "{} の plugin に文字列でない項目があります",
-                                self.display.path(path)
+                            let p = self.display.path(path);
+                            let msg = text!(
+                                "{p} の plugin に文字列でない項目があります",
+                                "The plugin list in {p} has an item that is not a string",
+                                p = p,
                             );
                             self.error(H, msg);
                             continue;
@@ -343,10 +347,7 @@ impl Ctx<'_> {
                     }
                 }
                 Some(_) => {
-                    let msg = format!(
-                        "{} の plugin を読めませんでした(形式が想定と違います)",
-                        self.display.path(path)
-                    );
+                    let msg = unexpected_key(&self.display.path(path), "plugin");
                     self.error(H, msg);
                 }
             }
@@ -355,10 +356,7 @@ impl Ctx<'_> {
 
     fn scan_opencode_mcp(&mut self, path: &Path, m: &Value) {
         let Some(obj) = m.as_object() else {
-            let msg = format!(
-                "{} の mcp を読めませんでした(形式が想定と違います)",
-                self.display.path(path)
-            );
+            let msg = unexpected_key(&self.display.path(path), "mcp");
             self.error(H, msg);
             return;
         };
@@ -378,10 +376,7 @@ impl Ctx<'_> {
             if is_server(v) {
                 entries.push((name, v, McpForm::OpencodeV1));
             } else if v.is_object() {
-                let msg = format!(
-                    "{} の MCP サーバー「{name}」の設定が想定と違う形式です",
-                    self.display.path(path)
-                );
+                let msg = common::mcp_shape(&self.display.path(path), name);
                 self.error(H, msg);
             }
             // Scalars are format-wide settings, not servers.

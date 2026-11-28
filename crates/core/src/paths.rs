@@ -56,19 +56,32 @@ pub const COPILOT_HOME_ENV: &str = "COPILOT_HOME";
 /// Name of the state directory under the home root.
 pub const STATE_DIR_NAME: &str = ".acm";
 
-#[derive(Debug, thiserror::Error)]
+/// The path table could not be made. `Display` is the Japanese of
+/// [`PathsError::text`].
+#[derive(Debug)]
 pub enum PathsError {
-    #[error("ホームディレクトリが見つかりません(ACM_HOME も未設定です)")]
     NoHome,
 }
 
 impl PathsError {
-    /// The sentence for a message box. For now the Japanese of `Display`
-    /// in both languages.
+    /// The sentence for a message box (no end).
     pub fn text(&self) -> crate::text::Text {
-        crate::text::Text::from(self.to_string())
+        match self {
+            PathsError::NoHome => crate::text!(
+                "ホームディレクトリが見つかりません(ACM_HOME も未設定です)",
+                "The home folder was not found (ACM_HOME is not set either)"
+            ),
+        }
     }
 }
+
+impl std::fmt::Display for PathsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text().ja())
+    }
+}
+
+impl std::error::Error for PathsError {}
 
 /// Resolved path table.
 #[derive(Debug, Clone, PartialEq, Eq)]
