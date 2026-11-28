@@ -50,6 +50,7 @@
     type Plan,
     type Kind,
     type MarketKind,
+    type UpdateMethod,
   } from './lib/types';
   import type { Text } from './lib/text';
 
@@ -90,6 +91,8 @@
     sub?: string;
     /** どの操作の確認か(主ボタンの名前を決める) */
     action: 'toggle' | 'restore' | 'undo' | 'update';
+    /** 更新の方法(計画を読むまでの文。git は計画を作るときにコミットを取得する) */
+    method?: UpdateMethod;
     make: () => Promise<Plan>;
     /** バックアップの一覧から開いた(やめたら一覧へ戻る) */
     fromBackups?: boolean;
@@ -264,9 +267,12 @@
   /** 更新の確認の画面(計画を作るときに新しい版を取得する。適用するまでは書かない) */
   function update(a: Asset) {
     remember();
+    const method = a.updateInfo?.method;
     confirm = {
-      heading: t('cf.titleUpdate', { name: a.name }),
+      // 計画を読むまでの題名も、サーバーの題名と同じ形にする(git はリポジトリを更新する)
+      heading: t(method === 'git' ? 'cf.titleGitUpdate' : 'cf.titleUpdate', { name: a.name }),
       action: 'update',
+      method,
       make: () => createUpdatePlan({ assetId: a.id }),
       undoable: true,
     };
@@ -358,7 +364,8 @@
     backupsOpen = false;
     confirm = {
       heading: t('cf.titleRestore'),
-      sub: t('cf.restoreSub', { date: fmtDateTime(b.createdAt), title: tx(b.title) }),
+      // git の記録はファイルを写していないので、「ファイルを戻す」ではなく作業ツリーを前のコミットへ戻すと言う
+      sub: t(b.git ? 'cf.restoreSubGit' : 'cf.restoreSub', { date: fmtDateTime(b.createdAt), title: tx(b.title) }),
       action: 'restore',
       make: () => restorePlan(b.id),
       fromBackups: true,
@@ -827,6 +834,8 @@
         heading={confirm.heading}
         sub={confirm.sub}
         action={confirm.action}
+        method={confirm.method}
+        assetName={(id) => byId.get(id)?.name}
         make={confirm.make}
         onclose={closeModal}
         oncancel={confirm.fromBackups ? backToBackups : undefined}

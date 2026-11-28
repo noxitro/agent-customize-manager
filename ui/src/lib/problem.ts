@@ -96,7 +96,8 @@ const KNOWN: Record<string, Key> = {
 
 /**
  * 更新(P5)の失敗で、サーバーの行が無いときの見出し(acm のエラーは必ず lines を持つ。形の崩れた本文への備え)。
- * サーバーの行があれば、そちらを出す。git_* はまとめて 1 つの文にする
+ * サーバーの行があれば、そちらを出す。git の更新を断る理由(段 2)はコードごとの文にし、
+ * 残りの git_*(確認のときの状態)はまとめて 1 つの文にする
  */
 const FALLBACK: Record<string, Key> = {
   rate_limited: 'cf.err.rateLimited',
@@ -107,10 +108,33 @@ const FALLBACK: Record<string, Key> = {
   cli_refused_command: 'cf.err.cliRefused',
   not_updatable: 'cf.err.notUpdatable',
   not_restorable: 'cf.err.notRestorable',
+  git_dirty: 'cf.err.gitDirty',
+  git_diverged: 'cf.err.gitDiverged',
+  git_locked: 'cf.err.gitLocked',
+  git_auth: 'cf.err.gitAuth',
+  git_shallow: 'cf.err.gitShallow',
+  git_lfs: 'cf.err.gitLfs',
+  git_gitlink: 'cf.err.gitGitlink',
+  git_symlink: 'cf.err.gitSymlink',
+  git_filter: 'cf.err.gitFilter',
 };
 
 const fallbackOf = (code: string): Key | undefined =>
   Object.hasOwn(FALLBACK, code) ? FALLBACK[code] : code.startsWith('git_') ? 'cf.err.git' : undefined;
+
+/**
+ * 該当するファイルの見出し(Problem.paths。元に戻していないパスとは別の欄)。git の更新を断る理由では、
+ * そのファイルが何なのか(未コミットの変更・リンクになる・filter・LFS・submodule)を見出しで言う
+ */
+const PATHS_HEAD: Record<string, Key> = {
+  git_dirty: 'cf.err.dirtyPaths',
+  git_symlink: 'cf.err.symlinkPaths',
+  git_filter: 'cf.err.filterPaths',
+  git_lfs: 'cf.err.lfsPaths',
+  git_gitlink: 'cf.err.gitlinkPaths',
+};
+
+const pathsHeadOf = (code: string): Key => (Object.hasOwn(PATHS_HEAD, code) ? PATHS_HEAD[code] : 'cf.err.paths');
 
 /** 失敗の枠に出すもの。backupDir があるときだけ「バックアップを開く」を出す */
 export interface ErrorView {
@@ -151,14 +175,16 @@ export function errorView(
   let detail: string[];
   let state = '';
   if (code === 'stale') {
-    // ファイルが変わった・CLI の起動先が変わったの両方がこのコード。どちらかはサーバーの行が言う
+    // ファイルが変わった・CLI の起動先が変わった・git の HEAD が動いたのどれもこのコード。どれかはサーバーの行が言う
     head = lines[0] ?? t('cf.err.stale');
     detail = [...lines.slice(1), t('cf.err.staleNothing')];
-  } else if (code === 'verify_failed') {
-    // どのファイルが違ったかは、サーバーの行が言う
+  } else if (code === 'verify_failed' && !p.backupDir) {
+    // acm が書いたファイルの確かめ(元に戻した)。どのファイルが違ったかは、サーバーの行が言う。
+    // 外部のコマンド(git・CLI)の確かめは巻き戻さず、写しの場所を持って届くので、下の一般の形で
+    // サーバーの行と state(元に戻していません)を出す(「すべて元に戻しました」と言わない)
     head = t('cf.err.verify');
     detail = lines;
-  } else if (known) {
+  } else if (known && code !== 'verify_failed') {
     head = t(known);
     detail = [];
   } else {
@@ -168,7 +194,7 @@ export function errorView(
     if (!isRetryable(code)) state = tx(p.state);
   }
   const retry = code === 'rate_limited' && p.retryAt ? t('cf.err.retryAt', { time: time(p.retryAt) }) : '';
-  const pathsHead = p.paths.length ? t(code === 'git_dirty' ? 'cf.err.dirtyPaths' : 'cf.err.paths') : '';
+  const pathsHead = p.paths.length ? t(pathsHeadOf(code)) : '';
   return {
     head,
     detail,

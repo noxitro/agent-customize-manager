@@ -68,9 +68,23 @@
               <span class="status" class:dashed={b.status !== 'applied'}>{t(statusKey(b.status))}</span>
             </div>
             <p class="title">{tx(b.title)}</p>
-            <ul class="paths">
-              {#each b.files as f, i (i)}<li class="path" translate="no">{f}</li>{/each}
-            </ul>
+            {#if b.git}
+              <!-- git の更新: ファイルは写さず、作業ツリーと元のコミットだけを記録する(戻すのは reset --keep) -->
+              <p class="git">
+                <span>{t('cf.upd.worktree')}</span>
+                <span class="path" translate="no">{b.git.toplevel}</span>{#if b.git.branch}<span class="dot">{t('sep.dot')}</span><span
+                    class="path"
+                    translate="no">{b.git.branch}</span
+                  >{/if}<span class="dot">{t('sep.dot')}</span><span class="path num" translate="no">{b.git.from}..{b.git.to}</span>
+              </p>
+            {/if}
+            {#if b.files.length}
+              <ul class="paths">
+                {#each b.files as f, i (i)}<li class="path" translate="no">{f}</li>{/each}
+              </ul>
+            {:else if b.kind === 'update' || b.git}
+              <p class="none">{t('bk.noFiles')}</p>
+            {/if}
             <p class="where"><span>{t('bk.where')}</span> <span class="path" translate="no">{b.dir}</span></p>
             {#if b.status === 'applied' && b.restorable === false}
               <!-- acm では戻せない記録(公式の CLI による更新など): 押せなくし、理由を添える -->
@@ -179,6 +193,27 @@
     color: var(--ink-2);
   }
   .where {
+    margin-top: 4px;
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+  }
+  /* git の更新の記録: 作業ツリー・枝・コミットの範囲(区切りの所で折り返す) */
+  .git {
+    margin-top: 4px;
+    font-size: var(--fs-1);
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+  .git > span:first-child {
+    margin-right: 6px;
+  }
+  .git .path {
+    color: var(--ink);
+  }
+  .dot {
+    color: var(--ink-3);
+  }
+  .none {
     margin-top: 4px;
     font-size: var(--fs-1);
     color: var(--ink-2);

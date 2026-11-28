@@ -25,10 +25,17 @@ export const isUnknownState = (a: Asset) => a.enabled == null;
 export const hasUpdate = (a: Asset) => a.enabled !== false && a.update === 'available';
 
 /**
- * acm が適用まで受け持つ更新の方法。段 2 で git、段 3 で公式の CLI のプラグインを足す
- * (足すまでは、詳細に状態と手で実行するコマンドだけを出す)
+ * acm が適用まで受け持つ更新の方法。段 2 で git(早送り)を足した。段 3 で公式の CLI のプラグインを足す
+ * (足すまでは、詳細に状態と手で実行するコマンドだけを出す)。
+ * サーバーが canApply を偽で送るあいだ(git_dirty・git_diverged などの理由、段 2 のサーバーの前)は、
+ * ここにあっても「更新する」は出さない
  */
-export const APPLY_METHODS: ReadonlySet<UpdateMethod> = new Set<UpdateMethod>(['skillLock']);
+export const APPLY_METHODS: ReadonlySet<UpdateMethod> = new Set<UpdateMethod>(['skillLock', 'git']);
+
+/** 計画が実行するコマンドがすべて git(git の更新と、その取り消しの reset --keep) */
+export function gitOnly(commands: readonly { program: string }[] | undefined): boolean {
+  return !!commands?.length && commands.every((c) => c.program === 'git');
+}
 
 /** 詳細の「更新する」を出すか: 新しい版があり、サーバーが適用できると言い、acm が受け持つ方法 */
 export function canUpdate(a: Asset): boolean {
