@@ -23,11 +23,40 @@
 //! back): the three values are always those of the backup's copy. Its title
 //! counts (`×2`), from the update the subject keeps (`update_base`).
 //!
-//! An update by an official CLI cannot be restored by acm ([`restorable`]).
-//! The undo of a git update comes with the git updates (a later stage).
+//! A git working tree ([`UpdateMethod::Git`]): no file was copied, the
+//! backup's subject records where the update moved `HEAD` (`GitUndo`). Its
+//! restore is one git command, run in the toplevel like the update's:
+//!
+//! - the update's backup, or one an even number of restores deep: the
+//!   undo, `git reset --keep <from>` ([`Expect::GitResetKeep`]), only while
+//!   `HEAD` is still the update's commit on its branch (nothing was
+//!   committed after it). Never `reset --hard`, never `ORIG_HEAD`;
+//! - the backup of an undo (an odd number deep): the update again, the
+//!   same fast-forward to its commit ([`Expect::GitFastForward`]), only
+//!   while `HEAD` is the commit before it and the tracked files are clean.
+//!
+//! The plan reads the working tree first (as [`super::git`] does, nothing
+//! written) and refuses with the reason: the tree is gone, another git is
+//! running, `HEAD` is on another branch, has commits after it or was moved
+//! elsewhere, the commit it goes to is gone, files it writes have a
+//! filter; when `HEAD` is where the restore goes already, there is nothing
+//! to restore. An undo also stops
+//! for uncommitted changes in the files it changes, and for those git only
+//! sees as touched (`--keep` would stop at both, measured with Git 2.53;
+//! they are named), and for files that are not tracked where it puts files
+//! back (`--keep` overwrites an ignored one). The confirmation says
+//! that git rewrites the working tree the links point into, where `HEAD`
+//! goes and which files change. Right before the command and after it,
+//! [`super::git::precheck`] and [`super::git::verify`] check `HEAD` and the
+//! branch again (the plan's starting commit, then where it goes); a failure
+//! is not undone.
+//!
+//! An update by an official CLI cannot be restored by acm ([`restorable`]),
+//! nor a git update whose record does not say where it was.
 //!
 //! Older versions of acm know none of this: they restore such a backup as
-//! a switch, the whole lock file included.
+//! a switch, the whole lock file included; a git update's backup has no
+//! entries, so they find nothing to restore and stop.
 
 use std::path::PathBuf;
 
@@ -38,14 +67,16 @@ use crate::paths::Paths;
 use crate::safefs::SafeFs;
 use crate::scan::util::Display;
 use crate::text::Text;
+use crate::text::update::{git_plan, git_restore};
 use crate::write::engine::{
-    self, BackupEntry, Change, Format, Manifest, Plan, PlanKind, Role, Snap, WriteError,
+    self, BackupEntry, Change, Expect, Format, Manifest, Plan, PlanKind, Role, Snap, WriteError,
 };
 use crate::write::jsonc_edit::{EditError, Seg};
-use crate::write::subject::{LockUndo, Subject, UpdateSubject};
+use crate::write::subject::{GitUndo, LockUndo, Subject, UpdateSubject};
 use crate::write::value_ops::{JsonWork, ordered_eq};
 
-use super::names;
+use super::git::{self, GitLimits};
+use super::{UpdateError, names};
 
 /// The values of a lock entry an update writes, and a restore puts back.
 pub const LOCK_VALUES: [&str; 3] = ["skillFolderHash", "updatedAt", "commit"];
@@ -63,16 +94,44 @@ pub fn update_subject(m: &Manifest) -> Option<&UpdateSubject> {
     }
 }
 
-/// `Err` with the reason when acm cannot restore the backup `m` (an update
-/// by an official CLI: it would disagree with the CLI's own records).
+/// `Err` with the reason when acm cannot restore the backup `m`: an update
+/// by an official CLI (it would disagree with the CLI's own records), or a
+/// git update whose record does not say where it was (or not in the shape
+/// acm writes). Read from the record only (nothing is started): whether
+/// the working tree still allows it is for the plan to find out.
 pub fn restorable(m: &Manifest) -> Result<(), Text> {
-    match update_subject(m).map(|u| u.method) {
-        Some(UpdateMethod::ClaudePlugin | UpdateMethod::CopilotPlugin) => Err(crate::text!(
-            "公式の CLI で更新したものは、acm では戻せません(CLI の記録と食い違うため)",
-            "acm cannot restore an update made by the official CLI (it would disagree with the CLI’s own records)"
-        )),
+    match update_subject(m) {
+        Some(u)
+            if matches!(
+                u.method,
+                UpdateMethod::ClaudePlugin | UpdateMethod::CopilotPlugin
+            ) =>
+        {
+            Err(crate::text!(
+                "公式の CLI で更新したものは、acm では戻せません(CLI の記録と食い違うため)",
+                "acm cannot restore an update made by the official CLI (it would disagree with the CLI’s own records)"
+            ))
+        }
+        Some(u) if u.method == UpdateMethod::Git && git_record(u).is_none() => {
+            Err(git_restore::no_record())
+        }
         _ => Ok(()),
     }
+}
+
+/// The record of a git update ([`GitUndo`]) when it has the shape acm
+/// writes: two different commits, a branch name acm passes to git, an
+/// absolute toplevel acm can name, and its `.git` folder right in it.
+fn git_record(u: &UpdateSubject) -> Option<&GitUndo> {
+    u.git.as_ref().filter(|g| {
+        git::valid_sha(&g.from)
+            && git::valid_sha(&g.to)
+            && g.from != g.to
+            && git::valid_branch(&g.branch)
+            && g.toplevel.is_absolute()
+            && g.toplevel.to_str().is_some()
+            && names::same(&g.git_dir, &g.toplevel.join(".git"))
+    })
 }
 
 /// A plan that restores the backup `id` of an update (see the module
@@ -98,7 +157,8 @@ pub fn plan_holding(
     };
     match (u.method, &u.lock) {
         (UpdateMethod::SkillLock, Some(undo)) => lock_skill(paths, id, m, u, undo, before_holding),
-        (UpdateMethod::Git, _) => Err(WriteError::Unsupported(super::not_yet())),
+        // One command, no file held: `before_holding` is not called.
+        (UpdateMethod::Git, _) => git_tree(paths, id, m, u),
         // An update that recorded no lock entry: every file whole, in the
         // folders it declared.
         _ => {
@@ -122,6 +182,238 @@ fn roots_of(paths: &Paths, u: &UpdateSubject) -> Result<Vec<PathBuf>, WriteError
         return Err(engine::broken_record());
     }
     Ok(u.dir_roots.clone())
+}
+
+/// `true` when restoring `m` puts its git update back: `m` is the backup of
+/// an undo, or of a restore an odd number deep. The update's own backup,
+/// and one an even number deep, undo it.
+fn puts_back(m: &Manifest) -> bool {
+    matches!(&m.subject, Some(Subject::Restore { depth, .. }) if (*depth).max(1) % 2 == 1)
+}
+
+/// acm does not restore it, for a reason with its code.
+fn refused(code: UpdateCode, reason: Text) -> WriteError {
+    WriteError::Refused {
+        code: code.as_str(),
+        reason,
+    }
+}
+
+/// A refusal of the git side (`filters`) as the restore's.
+fn from_update(e: UpdateError) -> WriteError {
+    use crate::text::Describe;
+    match e {
+        UpdateError::Write(w) => w,
+        e => WriteError::Refused {
+            code: e.code(),
+            reason: e
+                .problem()
+                .lines
+                .into_iter()
+                .next()
+                .unwrap_or_else(git_plan::not_a_plan_of_acm),
+        },
+    }
+}
+
+/// The restore of a git update's backup (see the module docs): starts git
+/// in the working tree to read it (blocking), writes nothing.
+fn git_tree(paths: &Paths, id: &str, m: &Manifest, u: &UpdateSubject) -> Result<Plan, WriteError> {
+    let g = git_record(u).ok_or_else(engine::broken_record)?;
+    let top = g.toplevel.as_path();
+    // The home, or a folder above it, is not a working tree acm updates.
+    if paths
+        .git_search_ceilings()
+        .iter()
+        .any(|c| names::contains(top, c))
+    {
+        return Err(engine::broken_record());
+    }
+    let shown = git::shown(paths, top);
+    let dot_git = top.join(".git");
+    if !top.is_dir() || !dot_git.is_dir() || git::is_link(&dot_git) {
+        return Err(WriteError::Unsupported(git_restore::tree_gone(&shown)));
+    }
+    let forward = puts_back(m);
+    // Where `HEAD` must be, and where the command takes it.
+    let (cur, target) = if forward {
+        (g.from.as_str(), g.to.as_str())
+    } else {
+        (g.to.as_str(), g.from.as_str())
+    };
+    let r = git::Reading::new(paths, top)?;
+    let git = r.git(top);
+    let limits = GitLimits::default();
+    let read_failed = |f: git::Failed| match f.code() {
+        UpdateCode::GitTooOld => {
+            refused(UpdateCode::GitTooOld, git::code_text(UpdateCode::GitTooOld))
+        }
+        _ => r.failed(f),
+    };
+    git::version_ok(&git, limits).map_err(read_failed)?;
+
+    // `HEAD` where the backup left it, on its branch.
+    let h = r.head(top)?;
+    if h.locked {
+        return Err(refused(UpdateCode::GitLocked, git_restore::locked()));
+    }
+    if h.branch.as_deref() != Some(g.branch.as_str()) {
+        return Err(refused(
+            UpdateCode::NotRestorable,
+            git_restore::other_branch(&shown, &g.branch),
+        ));
+    }
+    if h.head == target {
+        return Err(engine::nothing_to_restore());
+    }
+    if h.head != cur {
+        let now = git::short(&h.head);
+        let reason = if git::is_ancestor(&git, cur, &h.head, limits).map_err(read_failed)? {
+            git_restore::commits_after(&now)
+        } else {
+            git_restore::moved(&shown, &now, &git::short(cur))
+        };
+        return Err(refused(UpdateCode::NotRestorable, reason));
+    }
+    if !git::has_commit(&git, target, limits).map_err(read_failed)? {
+        return Err(refused(
+            UpdateCode::NotRestorable,
+            git_restore::commit_gone(&git::short(target)),
+        ));
+    }
+    if !git::is_ancestor(&git, &g.from, &g.to, limits).map_err(read_failed)? {
+        return Err(refused(
+            UpdateCode::NotRestorable,
+            git_restore::not_in_history(),
+        ));
+    }
+
+    // The files it writes, and what of the person's is in the way.
+    let diff = git::diff(&git, cur, target, limits).map_err(read_failed)?;
+    if diff.iter().any(|d| d.path.contains('\u{FFFD}')) {
+        return Err(refused(
+            UpdateCode::NotRestorable,
+            git_plan::name_not_unicode(),
+        ));
+    }
+    let (lfs, filtered) = git::filters(&git, target, &diff, limits).map_err(from_update)?;
+    if !lfs.is_empty() {
+        return Err(refused(
+            UpdateCode::GitLfs,
+            git_restore::lfs(&git_plan::names(&lfs)),
+        ));
+    }
+    if !filtered.is_empty() {
+        return Err(refused(
+            UpdateCode::GitFilter,
+            git_restore::filter(&git_plan::names(&filtered)),
+        ));
+    }
+    if forward {
+        // The update again, as it was made: on clean tracked files only.
+        if !h.changed.is_empty() {
+            return Err(refused(
+                UpdateCode::GitDirty,
+                git_restore::dirty_redo(&git_plan::names(&h.changed)),
+            ));
+        }
+    } else {
+        // `--keep` stops at a change in a file it changes: named here first.
+        let touched: Vec<String> = h
+            .changed
+            .iter()
+            .filter(|c| diff.iter().any(|d| d.path == **c))
+            .cloned()
+            .collect();
+        if !touched.is_empty() {
+            return Err(refused(
+                UpdateCode::GitDirty,
+                git_restore::dirty_undo(&git_plan::names(&touched)),
+            ));
+        }
+        // ... and at one only touched since git last looked (same bytes,
+        // a new time), which `status` does not list.
+        let seen: Vec<String> = git::touched(&git, limits)
+            .map_err(read_failed)?
+            .into_iter()
+            .filter(|p| diff.iter().any(|d| d.path == *p))
+            .collect();
+        if !seen.is_empty() {
+            return Err(refused(
+                UpdateCode::GitDirty,
+                git_restore::touched(&git_plan::names(&seen)),
+            ));
+        }
+    }
+    let way = git::in_the_way(top, &diff);
+    if !forward && !way.is_empty() {
+        return Err(refused(
+            UpdateCode::NotRestorable,
+            git_restore::in_the_way(&git_plan::names(&way)),
+        ));
+    }
+
+    // What the confirmation says besides the command.
+    let (now, goes) = (git::short(cur), git::short(target));
+    let mut notes = vec![
+        git_plan::rewrites_link_target(&shown),
+        if forward {
+            git_restore::redo_moves(&g.branch, &now, &goes)
+        } else {
+            git_restore::undo_moves(&g.branch, &now, &goes)
+        },
+    ];
+    if !diff.is_empty() {
+        let files: Vec<String> = diff.iter().map(|d| d.path.clone()).collect();
+        notes.push(git_restore::files(&git_plan::names(&files)));
+    }
+    if forward && !way.is_empty() {
+        // git stops without overwriting them (`--no-overwrite-ignore`).
+        notes.push(git_plan::untracked_in_the_way(&git_plan::names(&way)));
+    }
+    if !forward && !h.changed.is_empty() {
+        notes.push(git_restore::others_stay());
+    }
+    let (toplevel, branch) = (top.to_path_buf(), g.branch.clone());
+    let (from, to) = (cur.to_string(), target.to_string());
+    let expect = if forward {
+        Expect::GitFastForward {
+            toplevel,
+            branch,
+            from,
+            to,
+        }
+    } else {
+        Expect::GitResetKeep {
+            toplevel,
+            branch,
+            from,
+            to,
+        }
+    };
+    let cmd = git::command(paths, expect, m.asset_id.as_deref().unwrap_or_default())?;
+    let subject = Subject::restore_of(id, m.subject.as_ref(), &m.title);
+    log::info!(
+        "git の更新を{}計画を作りました({now} → {goes}、ファイル {} 件)",
+        if forward {
+            "もう一度当てる"
+        } else {
+            "取り消す"
+        },
+        diff.len()
+    );
+    Ok(Plan::new(
+        PlanKind::Restore,
+        subject.title(),
+        m.asset_id.clone(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        notes,
+    )
+    .with_subject(subject)
+    .with_commands(vec![cmd]))
 }
 
 /// The restore of a lock-file skill's update (see the module docs).

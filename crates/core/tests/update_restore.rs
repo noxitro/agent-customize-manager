@@ -1,23 +1,44 @@
-//! Restoring the update of a lock-file skill (P5, `update::restore`), in a
-//! fake home: the files of its folder go back to the byte, the lock file
-//! gets back the three values of the skill only (a `commit` the update
+//! Restoring updates (P5, `update::restore`), in a fake home.
+//!
+//! A lock-file skill: the files of its folder go back to the byte, the lock
+//! file gets back the three values of the skill only (a `commit` the update
 //! removed back in its place), the folder is declared again so a folder
 //! that is gone can be made again, and folders are never removed. A restore
-//! of the restore puts the update back, with a counted title. Nothing here
-//! touches the real profile or the network.
+//! of the restore puts the update back, with a counted title.
+//!
+//! A git working tree (with the real git; skipped when git is not on
+//! `PATH`): the undo is `git reset --keep` back to the commit before the
+//! update, planned only while `HEAD` is the update's commit on its branch,
+//! refused with the reason otherwise (local changes in the files it
+//! changes named); the restore of the undo is the fast-forward again; older
+//! versions of acm find nothing to restore in either backup.
+//!
+//! Nothing here touches the real profile or the network: the repositories
+//! are in a fake home under cargo's folder for test files, git runs with an
+//! emptied environment (a temporary `HOME`, no system settings, a temporary
+//! global settings file, a ceiling above which it looks for no repository),
+//! and the remote is a bare repository in the fake home.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::AtomicBool;
+use std::time::SystemTime;
 
-use acm_core::model::{UpdateCode, UpdateMethod};
+use acm_core::cli::{self, KEPT_VARS};
+use acm_core::model::{Kind, UpdateCode, UpdateMethod};
 use acm_core::paths::Paths;
-use acm_core::update::restore;
+use acm_core::scan;
+use acm_core::text::Describe;
+use acm_core::update::{CheckCtx, GithubBase, OutcomeKind, git, restore};
+use acm_core::write::display;
 use acm_core::write::engine::{
-    self, Change, Format, Hooks, Plan, PlanKind, Role, Snap, WriteError,
+    self, Applied, Change, Expect, Format, Hooks, Plan, PlanKind, Role, Snap, WriteError,
 };
 use acm_core::write::jsonc_edit::Seg;
-use acm_core::write::subject::{LockUndo, Subject, UpdateSubject};
+use acm_core::write::subject::{GitUndo, LockUndo, Subject, UpdateSubject};
 use acm_core::write::value_ops::{JsonWork, ordered_eq};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 const OLD_HASH: &str = "1111111111111111111111111111111111111111";
@@ -495,8 +516,9 @@ fn what_acm_does_not_restore() {
     assert_eq!(err.code(), "unsupported", "{err:?}");
 }
 
-/// Updates by an official CLI are not restored by acm; the undo of a git
-/// update comes later.
+/// Updates by an official CLI are not restored by acm, nor a git update
+/// whose record does not say where it was (read from the record, before
+/// anything is started).
 #[test]
 fn other_methods() {
     let h = Home::new();
@@ -512,11 +534,53 @@ fn other_methods() {
         panic!()
     };
     u.method = UpdateMethod::Git;
+    let why = restore::restorable(&m).unwrap_err();
+    assert!(
+        why.en().contains("does not say where the git update was"),
+        "{}",
+        why.en()
+    );
+    let err = restore::plan(&h.paths, &m.id, &m).unwrap_err();
+    assert_eq!(err.code(), UpdateCode::NotRestorable.as_str());
+    assert!(matches!(err, WriteError::Refused { .. }), "{err:?}");
+    // A record in the shape acm writes can be restored (as far as the
+    // record says; the working tree is the plan's to read).
+    let Some(Subject::Update(u)) = &mut m.subject else {
+        panic!()
+    };
+    let top = h.paths.home().join("src").join("tools");
+    let undo = GitUndo {
+        git_dir: top.join(".git"),
+        toplevel: top,
+        branch: "main".into(),
+        remote: "origin".into(),
+        host: String::new(),
+        from: OLD_HASH.into(),
+        to: NEW_HASH.into(),
+    };
+    u.git = Some(undo.clone());
     assert!(restore::restorable(&m).is_ok());
-    assert!(matches!(
-        restore::plan(&h.paths, &m.id, &m),
-        Err(WriteError::Unsupported(_))
-    ));
+    // ... and not one whose `.git` is elsewhere, or with one commit.
+    for broken in [
+        GitUndo {
+            git_dir: h.paths.home().join(".git"),
+            ..undo.clone()
+        },
+        GitUndo {
+            to: OLD_HASH.into(),
+            ..undo.clone()
+        },
+        GitUndo {
+            branch: "-x".into(),
+            ..undo.clone()
+        },
+    ] {
+        let Some(Subject::Update(u)) = &mut m.subject else {
+            panic!()
+        };
+        u.git = Some(broken);
+        assert!(restore::restorable(&m).is_err());
+    }
 }
 
 /// Older versions of acm read the backup as a switch's and put every file
@@ -539,4 +603,785 @@ fn older_versions_put_the_whole_lock_file_back() {
     let r = engine::restore_entries(&h.paths, &id, &m).unwrap();
     let c = lock_change(&r, &h).unwrap();
     assert_eq!(c.after, Snap::File(lock));
+}
+
+// ---- git working trees (P5c) -------------------------------------------------------------
+
+/// A fake home under cargo's folder for test files, and git.
+struct GitHome {
+    _tmp: tempfile::TempDir,
+    /// The test's folder (the fake home is `root/home`).
+    root: PathBuf,
+    home: PathBuf,
+    paths: Paths,
+    git: PathBuf,
+}
+
+/// The remote (bare), the working tree with the skills `a` and `b`, and
+/// another clone of the remote to push from.
+struct Repos {
+    up: PathBuf,
+    work: PathBuf,
+    other: PathBuf,
+}
+
+/// An applied git update of `a`: its backup, the commits before and after.
+struct Updated {
+    backup: String,
+    from: String,
+    to: String,
+}
+
+/// `None` (the test is skipped) when git is not on `PATH`.
+fn git_home() -> Option<GitHome> {
+    let Ok(spec) = cli::resolve_in("git", &cli::SearchEnv::from_process()) else {
+        eprintln!("git が見つからないため飛ばします");
+        return None;
+    };
+    let tmp = tempfile::Builder::new()
+        .prefix("update_restore-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    let root = tmp.path().to_path_buf();
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join(".gitconfig"),
+        "[user]\n\tname = acm test\n\temail = acm-test\n\
+         [init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n",
+    )
+    .unwrap();
+    let paths = Paths::from_home(&home);
+    Some(GitHome {
+        _tmp: tmp,
+        root,
+        home,
+        paths,
+        git: spec.program,
+    })
+}
+
+fn skill_md(name: &str) -> String {
+    format!("---\nname: {name}\ndescription: Skill {name}\n---\n\nBody of {name}.\n")
+}
+
+impl GitHome {
+    /// git in `dir` with an emptied environment (see the module docs).
+    fn raw(&self, dir: &Path, args: &[&str]) -> Output {
+        let mut c = Command::new(&self.git);
+        c.arg("-C").arg(dir).args(args).env_clear();
+        for k in KEPT_VARS {
+            if let Some(v) = std::env::var_os(k) {
+                c.env(k, v);
+            }
+        }
+        c.env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("XDG_CONFIG_HOME", self.home.join(".config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.home.join(".gitconfig"))
+            .env("GIT_CEILING_DIRECTORIES", &self.root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C");
+        c.output().unwrap()
+    }
+
+    /// [`GitHome::raw`] that must succeed; its output.
+    fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let out = self.raw(dir, args);
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn head(&self, dir: &Path) -> String {
+        self.git(dir, &["rev-parse", "HEAD"])
+    }
+
+    fn branch(&self, dir: &Path) -> String {
+        self.git(dir, &["branch", "--show-current"])
+    }
+
+    /// A commit of `file` with `text` in `dir`.
+    fn commit(&self, dir: &Path, file: &str, text: &str) {
+        let p = dir.join(file);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+        self.git(dir, &["add", "-A"]);
+        self.git(dir, &["commit", "-q", "-m", file]);
+    }
+
+    /// The remote, the working tree (skills `a`, with `old.md`, and `b`)
+    /// pushed and tracking `origin/main`, and `other`, read by acm through
+    /// junctions `~/.claude/skills/{a,b}`.
+    fn repos(&self) -> Repos {
+        let up = self.home.join("remotes").join("up.git");
+        let src = self.home.join("src");
+        fs::create_dir_all(&up).unwrap();
+        self.git(&up, &["init", "-q", "--bare", "-b", "main"]);
+        let work = src.join("work");
+        fs::create_dir_all(&work).unwrap();
+        self.git(&work, &["init", "-q", "-b", "main"]);
+        self.commit(&work, "skills/a/SKILL.md", &skill_md("a"));
+        self.commit(&work, "skills/a/old.md", "old\n");
+        self.commit(&work, "skills/b/SKILL.md", &skill_md("b"));
+        self.git(&work, &["remote", "add", "origin", up.to_str().unwrap()]);
+        self.git(&work, &["push", "-q", "-u", "origin", "main"]);
+        self.git(&src, &["clone", "-q", up.to_str().unwrap(), "other"]);
+        for name in ["a", "b"] {
+            let link = self.home.join(".claude").join("skills").join(name);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            junction::create(work.join("skills").join(name), &link).unwrap();
+        }
+        Repos {
+            up,
+            work,
+            other: src.join("other"),
+        }
+    }
+
+    /// The update of `a` as acm plans it, from a fresh scan.
+    fn plan_update(&self) -> Plan {
+        let resp = scan::scan(&self.paths);
+        let a = resp
+            .assets
+            .iter()
+            .find(|a| a.kind == Kind::Skill && a.name == "a")
+            .expect("skill a");
+        let cancel = AtomicBool::new(false);
+        let github = GithubBase::production();
+        let ctx = CheckCtx {
+            paths: &self.paths,
+            github: &github,
+            now: SystemTime::now(),
+            cancel: &cancel,
+        };
+        git::plan(&ctx, &resp, a).unwrap()
+    }
+
+    /// The remote gets a commit that changes `a/SKILL.md`, adds `a/new.md`
+    /// and removes `a/old.md`; acm fast-forwards to it.
+    fn updated(&self, r: &Repos) -> Updated {
+        let from = self.head(&r.work);
+        let other = &r.other;
+        fs::write(
+            other.join("skills/a/SKILL.md"),
+            format!("{}New.\n", skill_md("a")),
+        )
+        .unwrap();
+        fs::write(other.join("skills/a/new.md"), "new\n").unwrap();
+        fs::remove_file(other.join("skills/a/old.md")).unwrap();
+        self.git(other, &["add", "-A"]);
+        self.git(other, &["commit", "-q", "-m", "update a"]);
+        self.git(other, &["push", "-q"]);
+        let to = self.head(other);
+        let applied = self.apply(&self.plan_update()).unwrap();
+        assert_eq!(self.head(&r.work), to);
+        Updated {
+            backup: applied.backup_id,
+            from,
+            to,
+        }
+    }
+
+    fn apply(&self, plan: &Plan) -> Result<Applied, WriteError> {
+        engine::apply(&self.paths, plan, &Hooks::default())
+    }
+
+    fn restore(&self, backup: &str) -> Result<Plan, WriteError> {
+        engine::plan_restore(&self.paths, backup)
+    }
+
+    /// The manifest of the backup `id`, as it is on disk.
+    fn manifest(&self, id: &str) -> Value {
+        let p = self.paths.backups_dir().join(id).join("manifest.json");
+        serde_json::from_slice(&fs::read(p).unwrap()).unwrap()
+    }
+
+    fn backups(&self) -> usize {
+        fs::read_dir(self.paths.backups_dir()).map_or(0, |d| d.count())
+    }
+}
+
+/// The code and the English message of a refused plan.
+fn refusal(r: Result<Plan, WriteError>) -> (String, String) {
+    match r {
+        Err(e) => (e.code().to_string(), e.problem().message().en().to_string()),
+        Ok(p) => panic!("a plan was made: {}", p.title.en()),
+    }
+}
+
+fn notes_en(p: &Plan) -> String {
+    p.notes
+        .iter()
+        .map(|n| n.en().to_string())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// The last arguments of the plan's one command.
+fn tail(p: &Plan, n: usize) -> Vec<String> {
+    let [c] = p.commands.as_slice() else {
+        panic!("{:?}", p.commands)
+    };
+    c.args[c.args.len() - n..].to_vec()
+}
+
+/// A program that writes `marker` when git starts it (through its shell).
+fn marker_hook(dir: &Path, name: &str, marker: &Path) {
+    let m = marker.to_str().unwrap().replace('\\', "/");
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join(name),
+        format!("#!/bin/sh\necho ran > '{m}'\nexit 0\n"),
+    )
+    .unwrap();
+}
+
+/// The undo: `reset --keep` back to the commit before the update, in the
+/// toplevel, with no hook and no fsmonitor program; no file is copied; the
+/// screen gets the folder in the `~` form and what changes.
+#[test]
+fn a_git_update_is_undone_with_reset_keep() {
+    let Some(e) = git_home() else { return };
+    let r = e.repos();
+    let ran = e.root.join("hook-ran");
+    let hooks = r.work.join(".git/hooks");
+    for h in ["post-checkout", "post-merge", "reference-transaction"] {
+        marker_hook(&hooks, h, &ran);
+    }
+    let fsmon = e.root.join("fsmonitor-ran");
+    marker_hook(&e.root, "fsmon.sh", &fsmon);
+    let script = e.root.join("fsmon.sh").to_str().unwrap().replace('\\', "/");
+    e.git(&r.work, &["config", "core.fsmonitor", &script]);
+    let u = e.updated(&r);
+    assert!(!ran.exists() && !fsmon.exists());
+
+    let plan = e.restore(&u.backup).unwrap();
+    assert_eq!(plan.kind, PlanKind::Restore);
+    assert_eq!(plan.title.ja(), "「a」の git の更新を取り消す");
+    assert_eq!(plan.title.en(), "Undo the git update of “a”");
+    assert!(plan.changes.is_empty() && plan.kept.is_empty() && plan.dir_roots.is_empty());
+    assert_eq!(plan.held_bytes(), 0);
+    let c = &plan.commands[0];
+    assert_eq!((c.program.as_str(), c.harness), ("git", None));
+    assert_eq!(tail(&plan, 3), ["reset", "--keep", u.from.as_str()]);
+    assert!(
+        !c.args
+            .iter()
+            .any(|a| a == "--hard" || a.contains("ORIG_HEAD") || a == "-C"),
+        "{:?}",
+        c.args
+    );
+    for pair in [
+        ["-c", "core.hooksPath=/dev/null"],
+        ["-c", "core.fsmonitor=false"],
+    ] {
+        assert!(c.args.windows(2).any(|w| w == pair), "{pair:?}");
+    }
+    assert_eq!(c.cwd_shown.as_deref(), Some("~/src/work"));
+    let top = fs::canonicalize(&r.work).unwrap();
+    assert_eq!(
+        c.expect,
+        Expect::GitResetKeep {
+            toplevel: top,
+            branch: "main".into(),
+            from: u.to.clone(),
+            to: u.from.clone(),
+        }
+    );
+    let Some(Subject::Restore {
+        of_id,
+        depth,
+        update_base,
+        legacy_title,
+        ..
+    }) = &plan.subject
+    else {
+        panic!("{:?}", plan.subject)
+    };
+    assert_eq!((of_id.as_deref(), *depth), (Some(u.backup.as_str()), 1));
+    assert_eq!(
+        update_base.as_ref().map(|b| b.method),
+        Some(UpdateMethod::Git)
+    );
+    assert_eq!(
+        legacy_title.as_deref(),
+        Some("「a」のリポジトリを git で更新する")
+    );
+    let notes = notes_en(&plan);
+    let (from7, to7) = (git::short(&u.from), git::short(&u.to));
+    for want in [
+        "git rewrites the working tree that the links point into (~/src/work)".to_string(),
+        format!("git reset --keep moves HEAD of the branch “main” back from {to7} to {from7}"),
+        "Files that change: skills/a/SKILL.md, skills/a/new.md, skills/a/old.md".to_string(),
+    ] {
+        assert!(notes.contains(&want), "{want}: {notes}");
+    }
+    assert!(!notes.contains("stay in the working tree"), "{notes}");
+    // On the screen: a restore, the command in the toplevel, no full path.
+    let v = serde_json::to_value(display::view(&e.paths, &plan)).unwrap();
+    assert_eq!(v["kind"], "restore");
+    assert_eq!(v["commands"][0]["cwd"], "~/src/work");
+    assert!(v["files"].as_array().unwrap().is_empty());
+    assert!(v.get("update").is_none(), "{v}");
+    let json = v.to_string();
+    assert!(!json.contains("update_restore-"), "a full path: {json}");
+
+    let undone = e.apply(&plan).unwrap();
+    assert_eq!(e.head(&r.work), u.from);
+    assert_eq!(e.branch(&r.work), "main");
+    assert!(
+        undone.outcome.is_none() && undone.notes.is_empty(),
+        "{undone:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(r.work.join("skills/a/SKILL.md")).unwrap(),
+        skill_md("a")
+    );
+    assert_eq!(
+        fs::read_to_string(r.work.join("skills/a/old.md")).unwrap(),
+        "old\n"
+    );
+    assert!(!r.work.join("skills/a/new.md").exists());
+    assert!(!ran.exists(), "a hook ran");
+    assert!(!fsmon.exists(), "the fsmonitor program ran");
+    // The undo's backup: no file copied, a restore of the git update.
+    let names: Vec<String> = fs::read_dir(&undone.backup_dir)
+        .unwrap()
+        .map(|d| d.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["manifest.json"]);
+    let m = e.manifest(&undone.backup_id);
+    assert_eq!(
+        (m["kind"].as_str(), m["status"].as_str()),
+        (Some("restore"), Some("applied"))
+    );
+    assert_eq!(m["entries"], json!([]));
+    assert_eq!(m["commands"], json!(["git"]));
+    assert_eq!(m["subject"]["type"], "restore");
+    assert_eq!(m["subject"]["updateBase"]["method"], "git");
+    assert_eq!(m["subject"]["updateBase"]["git"]["from"], u.from.as_str());
+    // Both backups can be restored, as far as their records say.
+    let list = engine::list_backups(&e.paths);
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|m| restore::restorable(m).is_ok()));
+    // The undo again: nothing to do.
+    let (code, msg) = refusal(e.restore(&u.backup));
+    assert_eq!(code, "unsupported", "{msg}");
+    assert!(msg.contains("nothing to restore"), "{msg}");
+    // Plain git runs the hooks acm keeps off.
+    e.git(&r.work, &["reset", "-q", "--keep", &u.to]);
+    assert!(ran.exists(), "the hooks are not in effect");
+}
+
+/// The restore of the undo is the update again (the same fast-forward,
+/// its commits here already), with a counted title; the restore of that
+/// undoes it again.
+#[test]
+fn the_restore_of_the_undo_puts_the_update_back() {
+    let Some(e) = git_home() else { return };
+    let r = e.repos();
+    let u = e.updated(&r);
+    let undone = e.apply(&e.restore(&u.backup).unwrap()).unwrap();
+    assert_eq!(e.head(&r.work), u.from);
+
+    // A change of a tracked file stops it first: a fast-forward is made on
+    // clean tracked files only.
+    fs::write(r.work.join("skills/b/SKILL.md"), "mine\n").unwrap();
+    let (code, msg) = refusal(e.restore(&undone.backup_id));
+    assert_eq!(code, "git_dirty", "{msg}");
+    assert!(msg.contains("skills/b/SKILL.md"), "{msg}");
+    e.git(&r.work, &["checkout", "-q", "--", "skills/b/SKILL.md"]);
+
+    let again = e.restore(&undone.backup_id).unwrap();
+    assert_eq!(
+        again.title.ja(),
+        "バックアップから戻す(×2): 「a」のリポジトリを git で更新する"
+    );
+    assert_eq!(
+        again.title.en(),
+        "Restore from backup (×2): Update the repository of “a” with git"
+    );
+    assert_eq!(
+        tail(&again, 6),
+        [
+            "merge",
+            "--ff-only",
+            "--no-overwrite-ignore",
+            "--no-edit",
+            "--no-stat",
+            u.to.as_str()
+        ]
+    );
+    assert!(matches!(
+        &again.commands[0].expect,
+        Expect::GitFastForward { from, to, .. } if *from == u.from && *to == u.to
+    ));
+    let notes = notes_en(&again);
+    let (from7, to7) = (git::short(&u.from), git::short(&u.to));
+    assert!(
+        notes.contains(&format!(
+            "git fast-forwards the branch “main” from {from7} to {to7} again"
+        )),
+        "{notes}"
+    );
+    let done = e.apply(&again).unwrap();
+    assert_eq!(e.head(&r.work), u.to);
+    assert!(r.work.join("skills/a/new.md").is_file());
+    let o = done.outcome.unwrap();
+    assert_eq!((o.kind, o.to), (OutcomeKind::Updated, Some(to7.clone())));
+
+    let third = e.restore(&done.backup_id).unwrap();
+    assert_eq!(
+        third.title.en(),
+        "Restore from backup (×3): Update the repository of “a” with git"
+    );
+    assert_eq!(tail(&third, 3), ["reset", "--keep", u.from.as_str()]);
+    e.apply(&third).unwrap();
+    assert_eq!(e.head(&r.work), u.from);
+}
+
+/// What stops the plan of an undo, each with its reason; a refused plan
+/// runs and writes nothing.
+#[test]
+fn what_stops_an_undo() {
+    let Some(e) = git_home() else { return };
+    let r = e.repos();
+    let u = e.updated(&r);
+    let to7 = git::short(&u.to);
+    let w = &r.work;
+
+    // Commits after the update.
+    e.commit(w, "skills/a/later.md", "later\n");
+    let (code, msg) = refusal(e.restore(&u.backup));
+    assert_eq!(code, "not_restorable", "{msg}");
+    let head7 = git::short(&e.head(w));
+    assert!(
+        msg.contains(&format!(
+            "commits were added to the branch after this backup (HEAD is at {head7})"
+        )),
+        "{msg}"
+    );
+    e.git(w, &["reset", "-q", "--keep", &u.to]);
+
+    // Another branch, or none.
+    e.git(w, &["checkout", "-q", "-b", "side"]);
+    let (code, msg) = refusal(e.restore(&u.backup));
+    assert_eq!(code, "not_restorable", "{msg}");
+    assert!(
+        msg.contains("is not on the branch “main” any more"),
+        "{msg}"
+    );
+    e.git(w, &["checkout", "-q", "--detach"]);
+    assert_eq!(refusal(e.restore(&u.backup)).0, "not_restorable");
+    e.git(w, &["checkout", "-q", "main"]);
+
+    // HEAD moved elsewhere (not after the update's commit).
+    e.git(w, &["checkout", "-q", "-b", "elsewhere", &u.from]);
+    e.commit(w, "skills/b/x.md", "x\n");
+    let elsewhere = e.head(w);
+    e.git(w, &["checkout", "-q", "main"]);
+    e.git(w, &["reset", "-q", "--keep", &elsewhere]);
+    let (code, msg) = refusal(e.restore(&u.backup));
+    assert_eq!(code, "not_restorable", "{msg}");
+    let now7 = git::short(&elsewhere);
+    assert!(
+        msg.contains(&format!(
+            "is at {now7}, not at {to7} where this backup left it"
+        )),
+        "{msg}"
+    );
+    e.git(w, &["reset", "-q", "--keep", &u.to]);
+
+    // Another git running.
+    let lock = w.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    let (code, msg) = refusal(e.restore(&u.backup));
+    assert_eq!(code, "git_locked", "{msg}");
+    fs::remove_file(&lock).unwrap();
+
+    // A change of the person's in a file the undo changes: named.
+    let skill = w.join("skills/a/SKILL.md");
+    let theirs = fs::read_to_string(&skill).unwrap();
+    fs::write(&skill, format!("{theirs}Mine.\n")).unwrap();
+    let (code, msg) = refusal(e.restore(&u.backup));
+    assert_eq!(code, "git_dirty", "{msg}");
+    assert!(
+        msg.contains("files the undo changes have uncommitted changes")
+            && msg.ends_with("skills/a/SKILL.md."),
+        "{msg}"
+    );
+    // The same bytes again, at a new time: `status` sees no change, but
+    // `--keep` would stop at it; named too, until git looks again.
+    fs::write(&skill, &theirs).unwrap();
+    let (code, msg) = refusal(e.restore(&u.backup));
+    assert_eq!(code, "git_dirty", "{msg}");
+    assert!(
+        msg.contains("git sees files the undo changes as touched")
+            && msg.ends_with("skills/a/SKILL.md."),
+        "{msg}"
+    );
+    e.git(w, &["status", "--porcelain"]);
+
+    // A file that is not tracked (an ignored one too) where the undo puts
+    // a file back: `--keep` would overwrite the ignored one.
+    let old = w.join("skills/a/old.md");
+    for ignored in [false, true] {
+        let exclude = if ignored { "old.md\n" } else { "" };
+        fs::write(w.join(".git/info/exclude"), exclude).unwrap();
+        fs::write(&old, "mine\n").unwrap();
+        let (code, msg) = refusal(e.restore(&u.backup));
+        assert_eq!(code, "not_restorable", "{msg}");
+        assert!(
+            msg.contains("files that are not tracked are where the undo puts files back")
+                && msg.contains("skills/a/old.md"),
+            "{msg}"
+        );
+        assert_eq!(fs::read_to_string(&old).unwrap(), "mine\n");
+    }
+    fs::remove_file(&old).unwrap();
+
+    // Already undone by hand: nothing to restore.
+    e.git(w, &["reset", "-q", "--keep", &u.from]);
+    let (code, msg) = refusal(e.restore(&u.backup));
+    assert_eq!(code, "unsupported", "{msg}");
+    e.git(w, &["reset", "-q", "--keep", &u.to]);
+
+    // The working tree is gone.
+    let moved = w.with_file_name("moved");
+    fs::rename(w, &moved).unwrap();
+    let (code, msg) = refusal(e.restore(&u.backup));
+    assert_eq!(code, "unsupported", "{msg}");
+    assert!(msg.contains("the working tree ~/src/work is gone"), "{msg}");
+    fs::rename(&moved, w).unwrap();
+    assert_eq!(e.head(w), u.to);
+
+    // Records acm does not write.
+    let path = e.paths.backups_dir().join(&u.backup).join("manifest.json");
+    let good = fs::read(&path).unwrap();
+    let mut m: Value = serde_json::from_slice(&good).unwrap();
+    m["subject"]["git"] = Value::Null;
+    fs::write(&path, serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    let (code, msg) = refusal(e.restore(&u.backup));
+    assert_eq!(code, "not_restorable", "{msg}");
+    let listed = engine::read_backup(&e.paths, &u.backup).unwrap();
+    assert!(restore::restorable(&listed).is_err());
+    let mut m: Value = serde_json::from_slice(&good).unwrap();
+    m["subject"]["git"]["toplevel"] = json!(e.home);
+    m["subject"]["git"]["gitDir"] = json!(e.home.join(".git"));
+    fs::write(&path, serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    assert_eq!(refusal(e.restore(&u.backup)).0, "backup_failed");
+    fs::write(&path, &good).unwrap();
+
+    // Through all of it, nothing was run that changes the tree.
+    assert_eq!(e.head(w), u.to);
+    assert_eq!(e.backups(), 1);
+    // A change in a file the undo leaves alone stays (and the plan says so).
+    let b = w.join("skills/b/SKILL.md");
+    fs::write(&b, "mine\n").unwrap();
+    let plan = e.restore(&u.backup).unwrap();
+    assert!(
+        notes_en(&plan).contains("Uncommitted changes in other files stay in the working tree"),
+        "{}",
+        notes_en(&plan)
+    );
+    e.apply(&plan).unwrap();
+    assert_eq!(e.head(w), u.from);
+    assert_eq!(fs::read_to_string(&b).unwrap(), "mine\n");
+}
+
+/// What changes after the plan of an undo stops it before git runs
+/// (`stale`, no backup made), or git itself stops (`--keep`) and nothing
+/// changes; acm repairs nothing.
+#[test]
+fn changes_after_the_plan_stop_the_undo() {
+    let Some(e) = git_home() else { return };
+    let r = e.repos();
+    let u = e.updated(&r);
+    let w = &r.work;
+
+    // A commit.
+    let plan = e.restore(&u.backup).unwrap();
+    e.commit(w, "skills/b/later.md", "later\n");
+    let err = e.apply(&plan).unwrap_err();
+    assert_eq!(err.code(), "stale", "{err:?}");
+    assert_eq!(e.backups(), 1, "no backup for a plan that did not run");
+    e.git(w, &["reset", "-q", "--keep", &u.to]);
+
+    // An ignored file where the undo puts a file back.
+    let plan = e.restore(&u.backup).unwrap();
+    fs::write(w.join(".git/info/exclude"), "old.md\n").unwrap();
+    let old = w.join("skills/a/old.md");
+    fs::write(&old, "mine\n").unwrap();
+    let err = e.apply(&plan).unwrap_err();
+    assert_eq!(err.code(), "stale", "{err:?}");
+    assert_eq!(fs::read_to_string(&old).unwrap(), "mine\n");
+    assert_eq!((e.head(w), e.backups()), (u.to.clone(), 1));
+    fs::remove_file(&old).unwrap();
+
+    // A change in a file the undo changes: git stops, nothing changes.
+    let plan = e.restore(&u.backup).unwrap();
+    let skill = w.join("skills/a/SKILL.md");
+    let mine = format!("{}Mine.\n", fs::read_to_string(&skill).unwrap());
+    fs::write(&skill, &mine).unwrap();
+    let err = e.apply(&plan).unwrap_err();
+    assert_eq!(err.code(), "cli_failed", "{err:?}");
+    let msg = err.problem().message().en().to_string();
+    assert!(
+        msg.contains(
+            "git stopped without undoing the update because files it would change have changes of yours"
+        ) && msg.contains("acm has not undone anything"),
+        "{msg}"
+    );
+    assert_eq!(e.head(w), u.to);
+    assert_eq!(fs::read_to_string(&skill).unwrap(), mine);
+    let list = engine::list_backups(&e.paths);
+    let undo = list.iter().find(|m| m.id != u.backup).unwrap();
+    assert_eq!(undo.status, "failed");
+}
+
+// ---- older versions of acm -------------------------------------------------------------
+
+// `manifest.json` as the versions before P5 read it: their definitions,
+// frozen here (the current types would accept what they refuse).
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[allow(dead_code)]
+enum OldPlanKind {
+    Toggle,
+    Restore,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[allow(dead_code)]
+enum OldRole {
+    Config,
+    File,
+    Stash,
+    Ledger,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+struct OldEntry {
+    path: PathBuf,
+    role: OldRole,
+    before: String,
+    blob: Option<String>,
+    link_target: Option<PathBuf>,
+    link_kind: Option<Value>,
+    before_digest: String,
+    after_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+struct OldToggleSubject {
+    asset_name: String,
+    harnesses: Vec<acm_core::model::HarnessId>,
+    enabled: bool,
+}
+
+fn one() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+#[allow(dead_code)]
+enum OldSubject {
+    Toggle(OldToggleSubject),
+    #[serde(rename_all = "camelCase")]
+    Restore {
+        #[serde(default)]
+        of_id: Option<String>,
+        #[serde(default)]
+        base: Option<OldToggleSubject>,
+        #[serde(default = "one")]
+        depth: u32,
+        #[serde(default)]
+        legacy_title: Option<String>,
+    },
+}
+
+/// The older versions' lenient reading of `subject`.
+fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<OldSubject>, D::Error> {
+    let v = Option::<Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+struct OldManifest {
+    version: u32,
+    id: String,
+    created_at: String,
+    kind: OldPlanKind,
+    title: String,
+    #[serde(default, deserialize_with = "lenient")]
+    subject: Option<OldSubject>,
+    asset_id: Option<String>,
+    status: String,
+    entries: Vec<OldEntry>,
+    #[serde(default)]
+    commands: Vec<String>,
+}
+
+/// The older versions' restore puts every entry back; with none, it says
+/// "nothing to restore" and stops.
+fn old_rule_restores_something(m: &OldManifest) -> bool {
+    !m.entries.is_empty()
+}
+
+/// A git update's backup and its undo's stay in the list of older
+/// versions (kinds they know, their Japanese titles), and there they have
+/// no entries: the older rule finds nothing to restore and stops.
+#[test]
+fn older_versions_stop_at_a_git_update() {
+    let Some(e) = git_home() else { return };
+    let r = e.repos();
+    let u = e.updated(&r);
+    let undone = e.apply(&e.restore(&u.backup).unwrap()).unwrap();
+    let read = |id: &str| -> OldManifest {
+        let p = e.paths.backups_dir().join(id).join("manifest.json");
+        serde_json::from_slice(&fs::read(p).unwrap()).unwrap()
+    };
+    let update = read(&u.backup);
+    assert!(matches!(update.kind, OldPlanKind::Toggle));
+    assert_eq!(update.subject, None, "an update is not a subject they know");
+    assert_eq!(update.title, "「a」のリポジトリを git で更新する");
+    assert_eq!(update.commands, ["git"]);
+    assert!(!old_rule_restores_something(&update));
+
+    let undo = read(&undone.backup_id);
+    assert!(matches!(undo.kind, OldPlanKind::Restore));
+    assert_eq!(
+        undo.subject,
+        Some(OldSubject::Restore {
+            of_id: Some(u.backup.clone()),
+            base: None,
+            depth: 1,
+            legacy_title: Some("「a」のリポジトリを git で更新する".into()),
+        })
+    );
+    assert_eq!(undo.title, "「a」の git の更新を取り消す");
+    assert!(!old_rule_restores_something(&undo));
+    // The new acm's rule for entries alone says the same.
+    for id in [&u.backup, &undone.backup_id] {
+        let m = engine::read_backup(&e.paths, id).unwrap();
+        let err = engine::restore_entries(&e.paths, id, &m).unwrap_err();
+        assert_eq!(err.code(), "unsupported", "{err:?}");
+    }
+    // The remote was never written to.
+    assert_eq!(e.head(&r.up), u.to);
 }

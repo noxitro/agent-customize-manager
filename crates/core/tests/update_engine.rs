@@ -747,12 +747,14 @@ fn older_versions_restore_nothing_of_a_command_update() {
         "the older rule finds nothing to restore"
     );
     assert_eq!(old.title, "「pdf」のリポジトリを git で更新する");
-    // And the new acm (skeleton of the restores) says the same.
+    // The new acm undoes a git update with `reset --keep` from where its
+    // record says (`update_restore.rs`); this record says nowhere, so it
+    // is not restored either.
     let dir = h.paths.backups_dir().join(&m.id);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("manifest.json"), &text).unwrap();
     let err = engine::plan_restore(&h.paths, &m.id).unwrap_err();
-    assert_eq!(err.code(), "unsupported", "{err}");
+    assert_eq!(err.code(), UpdateCode::NotRestorable.as_str(), "{err}");
 }
 
 // ---- the codes ---------------------------------------------------------------------

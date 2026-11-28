@@ -84,9 +84,13 @@
 //! the history and the reflog, and the backup's subject records where
 //! (`GitUndo`: toplevel, `.git`, branch, remote, host, from, to, the
 //! assets). Its undo is `git reset --keep <from>`
-//! ([`Expect::GitResetKeep`], made by [`command`] as well; [`precheck`]
-//! and [`verify`] check it the same way, without asking for clean files:
-//! `--keep` itself stops before it would lose a change).
+//! ([`Expect::GitResetKeep`], made by [`command`] as well, planned by
+//! [`super::restore`]; [`precheck`] and [`verify`] check it the same way,
+//! without asking for clean files: `--keep` itself stops before it would
+//! lose a change to a file it changes). `--keep` does overwrite an ignored
+//! file where it puts a file back (measured with Git 2.53), so right before
+//! it nothing may be at the paths it creates (`stale` otherwise); when git
+//! stops for a change of the person's, [`verify`] says so.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -106,7 +110,7 @@ use crate::scan::frontmatter::{self, Parsed};
 use crate::scan::mcp::mask_url;
 use crate::scan::util::{Display, iso8601, mask_user_dirs, strip_verbatim};
 use crate::text::Text;
-use crate::text::update::git_plan;
+use crate::text::update::{git_plan, git_restore};
 use crate::write::display::MAX_FOLDER_PATHS;
 use crate::write::engine::{CliCommand, Expect, Plan, PlanKind, WriteError};
 use crate::write::subject::{GitUndo, Subject, UpdateSubject};
@@ -350,7 +354,7 @@ pub fn parse_version(out: &str) -> Option<(u32, u32)> {
 /// Why a git command gave no answer: the code, the step (a git command or
 /// what was checked, for the log) and git's message (masked).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Failed {
+pub(crate) struct Failed {
     code: UpdateCode,
     step: &'static str,
     output: String,
@@ -378,6 +382,10 @@ impl Failed {
         }
     }
 
+    pub(crate) fn code(&self) -> UpdateCode {
+        self.code
+    }
+
     /// For the log: the code, the step and git's message (masked).
     fn logged(&self) -> String {
         format!(
@@ -394,7 +402,7 @@ impl Failed {
 }
 
 /// git, resolved once, run in one working tree.
-struct Git<'a> {
+pub(crate) struct Git<'a> {
     spec: &'a LaunchSpec,
     search: &'a cli::SearchEnv,
     env: &'a ChildEnv,
@@ -487,7 +495,7 @@ fn resolve(paths: &Paths) -> Result<(cli::SearchEnv, LaunchSpec), UpdateCode> {
 }
 
 /// `git version` is [`MIN_VERSION`] or later.
-fn version_ok(git: &Git<'_>, limits: GitLimits) -> Result<(), Failed> {
+pub(crate) fn version_ok(git: &Git<'_>, limits: GitLimits) -> Result<(), Failed> {
     let out = git.ok("version", &["version"], limits.local)?;
     match parse_version(&out) {
         Some(v) if v >= MIN_VERSION => Ok(()),
@@ -540,11 +548,12 @@ fn parse_status(out: &str) -> Status {
 /// What steps 1 and 2 read: `HEAD`, its branch, the tracked files that
 /// changed, and whether another git holds the index.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Head {
-    head: String,
-    branch: Option<String>,
-    changed: Vec<String>,
-    locked: bool,
+pub(crate) struct Head {
+    pub(crate) head: String,
+    pub(crate) branch: Option<String>,
+    /// Tracked files with changes (relative to the toplevel, with `/`).
+    pub(crate) changed: Vec<String>,
+    pub(crate) locked: bool,
 }
 
 /// Steps 1 and 2 in the tree `top` (whose `.git` folder is `git_dir`).
@@ -672,10 +681,29 @@ fn remote_tip(git: &Git<'_>, up: &Upstream, limits: GitLimits) -> Result<String,
 }
 
 /// The commit `sha` is in the repository.
-fn has_commit(git: &Git<'_>, sha: &str, limits: GitLimits) -> Result<bool, Failed> {
+pub(crate) fn has_commit(git: &Git<'_>, sha: &str, limits: GitLimits) -> Result<bool, Failed> {
     let probe = format!("{sha}^{{commit}}");
     let out = git.run("cat-file", &["cat-file", "-e", &probe], limits.local)?;
     Ok(out.code == Some(0))
+}
+
+/// `a` is `b` or one of its ancestors (`merge-base --is-ancestor`).
+pub(crate) fn is_ancestor(
+    git: &Git<'_>,
+    a: &str,
+    b: &str,
+    limits: GitLimits,
+) -> Result<bool, Failed> {
+    let out = git.run(
+        "merge-base",
+        &["merge-base", "--is-ancestor", a, b],
+        limits.local,
+    )?;
+    match out.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(Failed::from_output("merge-base", &out)),
+    }
 }
 
 // ---- checks ----------------------------------------------------------------------------
@@ -951,7 +979,7 @@ fn unchecked_tree(f: &GitFacts, ceilings: &[PathBuf]) -> Option<Skip> {
     None
 }
 
-fn is_link(p: &Path) -> bool {
+pub(crate) fn is_link(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
 }
 
@@ -1213,13 +1241,13 @@ fn mask_config_name(name: &str) -> String {
 
 /// One file of `diff --raw -z --no-renames`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct DiffEntry {
+pub(crate) struct DiffEntry {
     src_mode: String,
     dst_mode: String,
     /// `A`, `D`, `M`, `T` (a change of type).
     status: char,
     /// In the repository, with `/`.
-    path: String,
+    pub(crate) path: String,
 }
 
 impl DiffEntry {
@@ -1255,6 +1283,77 @@ fn parse_diff_raw(out: &str) -> Option<Vec<DiffEntry>> {
         });
     }
     Some(v)
+}
+
+/// The files that change from the commit `from` to `to` (`diff --raw -z
+/// --no-renames`, submodules included, no program of the settings run).
+pub(crate) fn diff(
+    git: &Git<'_>,
+    from: &str,
+    to: &str,
+    limits: GitLimits,
+) -> Result<Vec<DiffEntry>, Failed> {
+    let out = git.ok(
+        "diff",
+        &[
+            "diff",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--no-ext-diff",
+            "--no-textconv",
+            from,
+            to,
+        ],
+        limits.local,
+    )?;
+    parse_diff_raw(&out).ok_or_else(|| Failed::new(UpdateCode::GitFailed, "diff-output"))
+}
+
+/// The tracked files git sees as changed without looking at their
+/// contents again (`diff-files --name-only -z`: no refresh, nothing
+/// written): those with changes, and those only touched since git last
+/// looked (same bytes, a new time). `status` reads the contents and lists
+/// the first only; `reset --keep` stops at both (measured with Git 2.53).
+pub(crate) fn touched(git: &Git<'_>, limits: GitLimits) -> Result<Vec<String>, Failed> {
+    let out = git.ok(
+        "diff-files",
+        &["diff-files", "--name-only", "-z", "--ignore-submodules=all"],
+        limits.local,
+    )?;
+    Ok(out
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// The files of `diff` that git creates (`A`) where something is in the
+/// working tree `top` already, or would be on the way to them (a file or a
+/// link where a folder goes): files that are not tracked, ignored ones
+/// included. Names that are not plain relative paths are left to git.
+pub(crate) fn in_the_way(top: &Path, diff: &[DiffEntry]) -> Vec<String> {
+    diff.iter()
+        .filter(|d| d.status == 'A')
+        .filter(|d| {
+            let Ok(p) = names::join_checked(top, &d.path) else {
+                return false;
+            };
+            if std::fs::symlink_metadata(&p).is_ok() {
+                return true;
+            }
+            // A folder on the way that is not one (inside the toplevel).
+            p.ancestors()
+                .skip(1)
+                .take_while(|a| names::inside(top, a))
+                .any(|a| {
+                    std::fs::symlink_metadata(a)
+                        .is_ok_and(|m| !m.is_dir() || m.file_type().is_symlink())
+                })
+        })
+        .map(|d| line(&d.path, MAX_LINE))
+        .collect()
 }
 
 /// `<sha> NUL <subject> NUL`, repeated (`log -z --format=%H%x00%s`).
@@ -1422,7 +1521,7 @@ fn refused_paths(code: UpdateCode, paths: &[String]) -> UpdateError {
 }
 
 /// The `~` form of `p`, user folders masked.
-fn shown(paths: &Paths, p: &Path) -> String {
+pub(crate) fn shown(paths: &Paths, p: &Path) -> String {
     mask_user_dirs(&Display::new(paths.home()).path(p))
 }
 
@@ -1518,17 +1617,8 @@ pub fn plan_with(
     if !has_commit(&git, &to, limits).map_err(refused)? {
         return Err(refused(Failed::new(UpdateCode::RemoteMoved, "cat-file")));
     }
-    let out = git
-        .run(
-            "merge-base",
-            &["merge-base", "--is-ancestor", &from, &to],
-            limits.local,
-        )
-        .map_err(refused)?;
-    match out.code {
-        Some(0) => {}
-        Some(1) => return Err(refused(Failed::new(UpdateCode::GitDiverged, "merge-base"))),
-        _ => return Err(refused(Failed::from_output("merge-base", &out))),
+    if !is_ancestor(&git, &from, &to, limits).map_err(refused)? {
+        return Err(refused(Failed::new(UpdateCode::GitDiverged, "merge-base")));
     }
 
     // 4. What the fast-forward brings.
@@ -1558,25 +1648,7 @@ pub fn plan_with(
         .map_err(refused)?;
     let list =
         parse_log(&out).ok_or_else(|| refused(Failed::new(UpdateCode::GitFailed, "log-output")))?;
-    let out = git
-        .ok(
-            "diff",
-            &[
-                "diff",
-                "--raw",
-                "-z",
-                "--no-renames",
-                "--ignore-submodules=none",
-                "--no-ext-diff",
-                "--no-textconv",
-                &from,
-                &to,
-            ],
-            limits.local,
-        )
-        .map_err(refused)?;
-    let diff = parse_diff_raw(&out)
-        .ok_or_else(|| refused(Failed::new(UpdateCode::GitFailed, "diff-output")))?;
+    let diff = diff(&git, &from, &to, limits).map_err(refused)?;
     // A name acm could not read as it is would be passed back to git wrong.
     if diff.iter().any(|d| d.path.contains('\u{FFFD}')) {
         return Err(UpdateError::not_updatable(git_plan::name_not_unicode()));
@@ -1790,7 +1862,7 @@ pub fn plan_with(
 /// those with `lfs`, and those with any other filter. The paths go in as
 /// many runs as a Windows command line needs; one that does not fit on a
 /// line of its own refuses the plan.
-fn filters(
+pub(crate) fn filters(
     git: &Git<'_>,
     to: &str,
     diff: &[DiffEntry],
@@ -2061,8 +2133,9 @@ pub fn command(paths: &Paths, expect: Expect, asset_id: &str) -> Result<CliComma
 }
 
 /// git resolved to read the working tree of a command, right before and
-/// after it runs (for reading: no optional locks, nowhere above the tree).
-struct Reading {
+/// after it runs, or of a backup to restore (for reading: no optional
+/// locks, nowhere above the tree).
+pub(crate) struct Reading {
     search: cli::SearchEnv,
     spec: LaunchSpec,
     env: ChildEnv,
@@ -2071,7 +2144,7 @@ struct Reading {
 }
 
 impl Reading {
-    fn new(paths: &Paths, top: &Path) -> Result<Self, WriteError> {
+    pub(crate) fn new(paths: &Paths, top: &Path) -> Result<Self, WriteError> {
         let search = paths.cli_search();
         let spec = cli::resolve_in("git", &search).map_err(|e| WriteError::CliStart {
             code: RunError::Resolve(e.clone()).code(),
@@ -2085,7 +2158,7 @@ impl Reading {
         })
     }
 
-    fn git<'a>(&'a self, top: &'a Path) -> Git<'a> {
+    pub(crate) fn git<'a>(&'a self, top: &'a Path) -> Git<'a> {
         Git {
             spec: &self.spec,
             search: &self.search,
@@ -2096,7 +2169,7 @@ impl Reading {
     }
 
     /// A read that failed: nothing was run (logged).
-    fn failed(&self, f: Failed) -> WriteError {
+    pub(crate) fn failed(&self, f: Failed) -> WriteError {
         log::warn!("git の作業ツリーを読めませんでした({})", f.logged());
         WriteError::CliStart {
             code: f.code.as_str(),
@@ -2106,7 +2179,7 @@ impl Reading {
 
     /// `HEAD`, the branch and the changed tracked files of `top`, as a
     /// check reads them; `stale` when `top` has no `.git` folder any more.
-    fn head(&self, top: &Path) -> Result<Head, WriteError> {
+    pub(crate) fn head(&self, top: &Path) -> Result<Head, WriteError> {
         let dot_git = top.join(".git");
         if !dot_git.is_dir() || is_link(&dot_git) {
             return Err(WriteError::Stale(self.shown.clone()));
@@ -2116,9 +2189,11 @@ impl Reading {
 }
 
 /// Right before the merge (or the reset): `HEAD` is the plan's starting
-/// commit on the same branch, nothing else holds `.git/index.lock`, and
-/// for a fast-forward the tracked files are clean and the commit it moves
-/// to is here. Otherwise `stale` (or `git_locked`) and nothing is run.
+/// commit on the same branch, nothing else holds `.git/index.lock`, the
+/// commit it moves to is here, for a fast-forward the tracked files are
+/// clean, and for a reset nothing is where it puts a file (`--keep` would
+/// overwrite an ignored one). Otherwise `stale` (or `git_locked`) and
+/// nothing is run.
 pub fn precheck(paths: &Paths, cmd: &CliCommand) -> Result<GitBefore, WriteError> {
     let g = checked(&cmd.expect)?;
     let r = Reading::new(paths, g.toplevel)?;
@@ -2131,21 +2206,34 @@ pub fn precheck(paths: &Paths, cmd: &CliCommand) -> Result<GitBefore, WriteError
         log::info!("ほかの git が作業中です(.git/index.lock があります)");
         return Err(WriteError::Refused {
             code: UpdateCode::GitLocked.as_str(),
-            reason: code_text(UpdateCode::GitLocked),
+            reason: if g.forward {
+                code_text(UpdateCode::GitLocked)
+            } else {
+                git_restore::locked()
+            },
         });
     }
-    if g.forward {
-        if !h.changed.is_empty() {
+    if g.forward && !h.changed.is_empty() {
+        log::info!(
+            "追跡しているファイルに、計画の後の変更が {} 件あります",
+            h.changed.len()
+        );
+        return Err(WriteError::Stale(r.shown));
+    }
+    let git = r.git(g.toplevel);
+    let limits = GitLimits::default();
+    if !has_commit(&git, g.to, limits).map_err(|f| r.failed(f))? {
+        log::info!("計画の後に、移る先のコミットが見つからなくなりました");
+        return Err(WriteError::Stale(r.shown));
+    }
+    if !g.forward {
+        let files = diff(&git, g.from, g.to, limits).map_err(|f| r.failed(f))?;
+        let way = in_the_way(g.toplevel, &files);
+        if !way.is_empty() {
             log::info!(
-                "追跡しているファイルに、計画の後の変更が {} 件あります",
-                h.changed.len()
+                "計画の後に、取り消しで戻すファイルの場所に {} 件のファイルが置かれました",
+                way.len()
             );
-            return Err(WriteError::Stale(r.shown));
-        }
-        let here =
-            has_commit(&r.git(g.toplevel), g.to, GitLimits::default()).map_err(|f| r.failed(f))?;
-        if !here {
-            log::info!("計画の後に、取得したコミットが見つからなくなりました");
             return Err(WriteError::Stale(r.shown));
         }
     }
@@ -2178,7 +2266,15 @@ pub fn verify(
     if out.code != Some(0) {
         let code = out.code.unwrap_or(-1);
         let reason = if h.head == before.head {
-            if out.stderr.contains("would be overwritten by merge") {
+            // `reset --keep` stops for a change of the person's in a file
+            // it changes ("not uptodate"), or for a file of theirs where
+            // it puts one ("would be overwritten").
+            if !g.forward
+                && (out.stderr.contains("not uptodate")
+                    || out.stderr.contains("would be overwritten"))
+            {
+                git_plan::reset_blocked()
+            } else if out.stderr.contains("would be overwritten by merge") {
                 git_plan::merge_blocked()
             } else {
                 git_plan::command_failed_unchanged(code)

@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use acm_core::model::{HarnessId, Scope, UpdateCode, UpdateMethod};
 use acm_core::paths::Paths;
 use acm_core::text::update::{
-    already_latest, check_problem, git_plan, manual, network, note, reason, upstream_changed,
+    already_latest, check_problem, git_plan, git_restore, manual, network, note, reason,
+    upstream_changed,
 };
 use acm_core::text::{Describe, Problem, Text, has_japanese};
 use acm_core::update::git::ConfigName;
@@ -351,6 +352,50 @@ fn git_plan_sentences() -> Vec<(String, Text)> {
         ("dirty_after 1".into(), git_plan::dirty_after(1)),
         ("dirty_after n".into(), git_plan::dirty_after(2)),
         ("not_a_plan_of_acm".into(), git_plan::not_a_plan_of_acm()),
+        ("reset_blocked".into(), git_plan::reset_blocked()),
+        // Its restore: the undo, and the update again.
+        ("restore no_record".into(), git_restore::no_record()),
+        (
+            "restore tree_gone".into(),
+            git_restore::tree_gone("~/src/tools"),
+        ),
+        ("restore locked".into(), git_restore::locked()),
+        (
+            "restore other_branch".into(),
+            git_restore::other_branch("~/src/tools", "main"),
+        ),
+        (
+            "restore commits_after".into(),
+            git_restore::commits_after("abc1234"),
+        ),
+        (
+            "restore moved".into(),
+            git_restore::moved("~/src/tools", "abc1234", "def5678"),
+        ),
+        (
+            "restore commit_gone".into(),
+            git_restore::commit_gone("abc1234"),
+        ),
+        (
+            "restore not_in_history".into(),
+            git_restore::not_in_history(),
+        ),
+        ("restore dirty_undo".into(), git_restore::dirty_undo(&list)),
+        ("restore touched".into(), git_restore::touched(&list)),
+        ("restore dirty_redo".into(), git_restore::dirty_redo(&list)),
+        ("restore in_the_way".into(), git_restore::in_the_way(&list)),
+        ("restore lfs".into(), git_restore::lfs(&list)),
+        ("restore filter".into(), git_restore::filter(&list)),
+        (
+            "restore undo_moves".into(),
+            git_restore::undo_moves("main", "def5678", "abc1234"),
+        ),
+        (
+            "restore redo_moves".into(),
+            git_restore::redo_moves("main", "abc1234", "def5678"),
+        ),
+        ("restore files".into(), git_restore::files(&list)),
+        ("restore others_stay".into(), git_restore::others_stay()),
     ];
     for c in UpdateCode::ALL {
         if let Some(t) = git_plan::refused(c) {

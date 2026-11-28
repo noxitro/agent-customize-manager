@@ -733,6 +733,16 @@ pub mod git_plan {
         )
     }
 
+    /// `git reset --keep` (the undo) stopped before it changed anything:
+    /// a file it changes has a change of the person's (or git sees it as
+    /// touched), or a file of theirs is where it puts one.
+    pub fn reset_blocked() -> Text {
+        text!(
+            "変わるファイルに手元の変更(未コミットの変更・ステージした変更・追跡していないファイル)があるか、git がそのファイルを触られたものと見ているため、git は取り消さずに止まりました。何も変わっていません",
+            "git stopped without undoing the update because files it would change have changes of yours (uncommitted or staged changes, or files that are not tracked), or git sees them as touched. Nothing changed"
+        )
+    }
+
     /// The fast-forward (or its undo) failed with `code` and left `HEAD`
     /// where it was.
     pub fn command_failed_unchanged(code: i32) -> Text {
@@ -809,6 +819,201 @@ pub mod git_plan {
         text!(
             "git のコマンドが acm の作る形ではありません",
             "The git command is not one acm makes"
+        )
+    }
+}
+
+/// The restore of a git update's backup (P5c, `crate::update::restore`):
+/// its undo (`git reset --keep` back to the commit before the update) and,
+/// for the backup of an undo, the update again (a fast-forward to the
+/// commit after it). Why acm makes no plan, and what the confirmation says
+/// besides the command. Paths come in the `~` form, commits in 7 digits;
+/// names from the repository are cut to one line (lists by
+/// [`git_plan::names`]). One clause each, without an end.
+pub mod git_restore {
+    use super::*;
+
+    // ---- why no plan --------------------------------------------------------------
+
+    /// The backup's record does not say where the git update was
+    /// (`Backup.reason`, and the refusal of a plan).
+    pub fn no_record() -> Text {
+        text!(
+            "バックアップの記録に git の更新の場所がないため、戻せません",
+            "acm cannot restore it because the record of the backup does not say where the git update was"
+        )
+    }
+
+    /// The working tree `p`, or its `.git` folder, is gone.
+    pub fn tree_gone(p: &str) -> Text {
+        text!(
+            "作業ツリー {p} が無いため、戻せません",
+            "acm cannot restore it because the working tree {p} is gone",
+            p = p,
+        )
+    }
+
+    /// Another git holds `.git/index.lock`.
+    pub fn locked() -> Text {
+        text!(
+            "ほかの git が作業中のため(.git/index.lock があります)、戻しません",
+            "acm does not restore it because another git process is running (.git/index.lock exists)"
+        )
+    }
+
+    /// `HEAD` of `p` is not on `branch` any more (another branch, or
+    /// detached).
+    pub fn other_branch(p: &str, branch: &str) -> Text {
+        let branch = name(branch);
+        text!(
+            "{p} の HEAD が枝「{branch}」の上にないため、戻せません",
+            "acm cannot restore it because HEAD of {p} is not on the branch “{branch}” any more",
+            p = p,
+            branch = branch,
+        )
+    }
+
+    /// Commits were added to the branch after the backup; `HEAD` is at
+    /// `head` now.
+    pub fn commits_after(head: &str) -> Text {
+        text!(
+            "このバックアップの後に枝にコミットが加わったため、戻せません(HEAD は {head} にあります)",
+            "acm cannot restore it because commits were added to the branch after this backup (HEAD is at {head})",
+            head = head,
+        )
+    }
+
+    /// `HEAD` of `p` is at `head`, not at `want` where the backup left it
+    /// (and not after it either).
+    pub fn moved(p: &str, head: &str, want: &str) -> Text {
+        text!(
+            "{p} の HEAD が、このバックアップの時点の {want} ではなく {head} にあるため、戻せません",
+            "acm cannot restore it because HEAD of {p} is at {head}, not at {want} where this backup left it",
+            p = p,
+            head = head,
+            want = want,
+        )
+    }
+
+    /// The commit `sha` the restore goes to is not in the repository.
+    pub fn commit_gone(sha: &str) -> Text {
+        text!(
+            "戻す先のコミット {sha} がリポジトリに無いため、戻せません",
+            "acm cannot restore it because the commit it goes to ({sha}) is not in the repository any more",
+            sha = sha,
+        )
+    }
+
+    /// The commit from before the update is not an ancestor of the one
+    /// after it (the history was rewritten).
+    pub fn not_in_history() -> Text {
+        text!(
+            "更新の前のコミットが、更新の後のコミットの履歴にないため、戻せません(履歴が書き換えられたようです)",
+            "acm cannot restore it because the commit from before the update is not in the history of the one after it (the history seems to have been rewritten)"
+        )
+    }
+
+    /// Files the undo changes have uncommitted changes (`list`).
+    pub fn dirty_undo(list: &Text) -> Text {
+        text!(
+            "取り消しで変わるファイルに未コミットの変更があるため、戻しません(git reset --keep はそこで止まります): {list}",
+            "acm does not restore it because files the undo changes have uncommitted changes (git reset --keep would stop there): {list}",
+            list = list,
+        )
+    }
+
+    /// git sees files the undo changes as touched since it last looked at
+    /// them (`list`; their bytes may be the same): `--keep` would stop
+    /// there. A `git status` of the person's own makes git look again.
+    pub fn touched(list: &Text) -> Text {
+        text!(
+            "取り消しで変わるファイルを、git が最後に調べた後に触られたものと見ているため、戻しません(中身は同じかもしれませんが、git reset --keep はそこで止まります。作業ツリーで git status を実行すると、git が調べ直します): {list}",
+            "acm does not restore it because git sees files the undo changes as touched since it last looked at them (their contents may be the same, but git reset --keep would stop there; a git status in the working tree makes git look again): {list}",
+            list = list,
+        )
+    }
+
+    /// Tracked files have uncommitted changes (`list`): the update is put
+    /// back as it was made, on clean tracked files only.
+    pub fn dirty_redo(list: &Text) -> Text {
+        text!(
+            "追跡しているファイルに未コミットの変更があるため、戻しません(早送りは、追跡しているファイルが綺麗なときだけ行います): {list}",
+            "acm does not restore it because tracked files have uncommitted changes (acm fast-forwards only while tracked files are clean): {list}",
+            list = list,
+        )
+    }
+
+    /// Files that are not tracked are where the undo puts files back
+    /// (`list`): `--keep` would overwrite an ignored one.
+    pub fn in_the_way(list: &Text) -> Text {
+        text!(
+            "取り消しで戻るファイルの場所に、追跡していないファイルがあるため、戻しません(git は無視しているファイルを上書きします): {list}",
+            "acm does not restore it because files that are not tracked are where the undo puts files back (git would overwrite ignored ones): {list}",
+            list = list,
+        )
+    }
+
+    /// Files the restore writes are Git LFS files (`list`).
+    pub fn lfs(list: &Text) -> Text {
+        text!(
+            "書き戻すファイルに Git LFS のファイルが含まれるため、戻しません: {list}",
+            "acm does not restore it because files it writes back are Git LFS files: {list}",
+            list = list,
+        )
+    }
+
+    /// Files the restore writes have a git filter other than LFS (`list`),
+    /// which would run a program.
+    pub fn filter(list: &Text) -> Text {
+        text!(
+            "書き戻すファイルに LFS のほかの git の filter が設定されていて、取り出すときにプログラムが動くため、戻しません: {list}",
+            "acm does not restore it because files it writes back use a git filter other than LFS, which would run a program when they are checked out: {list}",
+            list = list,
+        )
+    }
+
+    // ---- what the confirmation says ---------------------------------------------------
+
+    /// The undo moves `HEAD` of `branch` from `head` back to `target`.
+    pub fn undo_moves(branch: &str, head: &str, target: &str) -> Text {
+        let branch = name(branch);
+        text!(
+            "git reset --keep で、枝「{branch}」の HEAD を {head} から {target} に戻します。更新で入ったコミットは枝から外れますが、git の reflog に残ります",
+            "git reset --keep moves HEAD of the branch “{branch}” back from {head} to {target}. The commits of the update leave the branch; git’s reflog keeps them",
+            branch = branch,
+            head = head,
+            target = target,
+        )
+    }
+
+    /// The update is put back: a fast-forward of `branch` from `head` to
+    /// `target`, with the commits already here.
+    pub fn redo_moves(branch: &str, head: &str, target: &str) -> Text {
+        let branch = name(branch);
+        text!(
+            "枝「{branch}」を {head} から {target} へ、もう一度早送りします(コミットは手元にあるため、通信しません)",
+            "git fast-forwards the branch “{branch}” from {head} to {target} again (the commits are here already, so no network is used)",
+            branch = branch,
+            head = head,
+            target = target,
+        )
+    }
+
+    /// The files that change (`list`).
+    pub fn files(list: &Text) -> Text {
+        text!(
+            "変わるファイル: {list}",
+            "Files that change: {list}",
+            list = list,
+        )
+    }
+
+    /// The undo keeps the person's changes in the files it does not change;
+    /// what they staged is no longer staged.
+    pub fn others_stay() -> Text {
+        text!(
+            "ほかのファイルの未コミットの変更は、作業ツリーにそのまま残ります(ステージした変更は、ステージから外れます)",
+            "Uncommitted changes in other files stay in the working tree (staged changes become unstaged)"
         )
     }
 }

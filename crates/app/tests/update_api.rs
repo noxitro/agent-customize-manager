@@ -956,7 +956,7 @@ async fn refusals_say_why() {
         .await;
     assert_eq!(res.status, 422, "{}", res.text());
     assert_eq!(json(&res)["error"], "not_restorable");
-    // A git update's undo comes with the git updates (a later stage).
+    // A git update's undo needs its working tree, which is not there.
     let res = c
         .post_empty("/api/backups/20260101-000000-00000b/restore-plan")
         .await;

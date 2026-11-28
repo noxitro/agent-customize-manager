@@ -1285,7 +1285,10 @@ fn the_undo_keeps_a_later_change() {
     let err = e.apply(&e.undo(&plan)).unwrap_err();
     assert_eq!(err.code(), "cli_failed", "{err:?}");
     let msg = err.problem().message().en().to_string();
-    assert!(msg.contains("HEAD is where it was"), "{msg}");
+    assert!(
+        msg.contains("git stopped without undoing the update") && msg.contains("Nothing changed"),
+        "{msg}"
+    );
     assert_eq!(e.head(&r.work), to);
     assert_eq!(
         fs::read_to_string(r.work.join("skills/a/SKILL.md")).unwrap(),
