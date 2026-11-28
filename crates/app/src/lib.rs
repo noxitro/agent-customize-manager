@@ -2,17 +2,25 @@
 
 pub mod auth;
 pub mod instance;
+pub mod lang;
 pub mod logging;
 pub mod notify;
 pub mod prefs;
 pub mod rawhttp;
 pub mod server;
 
+use std::fmt;
+use std::io;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use acm_core::paths::Paths;
+use acm_core::paths::{Paths, PathsError};
+use acm_core::text;
+use acm_core::text::{Lang, Text};
 use tokio::net::TcpListener;
+
+use crate::auth::RandomError;
+use crate::instance::RelaunchError;
 
 /// Idle time after which the server stops by itself.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -26,8 +34,6 @@ const RELAUNCH_WAIT: Duration = Duration::from_secs(5);
 /// Upper bound on draining connections after a shutdown request.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
-pub type Error = Box<dyn std::error::Error + Send + Sync>;
-
 /// Command-line options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
@@ -39,10 +45,75 @@ pub struct Args {
     pub idle_timeout_secs: Option<u64>,
 }
 
-pub const USAGE: &str = "使い方: acm [--no-browser] [--port <番号>] [--idle-timeout-secs <秒>]";
+/// The usage line, shown after an argument acm does not know.
+pub fn usage() -> Text {
+    text!(
+        "使い方: acm [--no-browser] [--port <番号>] [--idle-timeout-secs <秒>]",
+        "Usage: acm [--no-browser] [--port <number>] [--idle-timeout-secs <seconds>]",
+    )
+}
+
+/// A command line acm does not accept.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ArgError {
+    /// `--port` without a value.
+    PortMissing,
+    /// `--port` with a value that is not a port number.
+    PortInvalid(String),
+    /// `--idle-timeout-secs` without a value.
+    IdleMissing,
+    /// `--idle-timeout-secs` with a value that is not a number of seconds.
+    IdleInvalid(String),
+    /// `--idle-timeout-secs 0`.
+    IdleZero,
+    /// `--idle-timeout-secs` over [`MAX_IDLE_TIMEOUT_SECS`].
+    IdleTooLong,
+    /// An argument acm does not know.
+    Unknown(String),
+}
+
+impl ArgError {
+    /// The sentence (without the usage line; see [`StartError::text`]).
+    pub fn text(&self) -> Text {
+        match self {
+            ArgError::PortMissing => text!("--port には番号が必要です", "--port needs a number"),
+            ArgError::PortInvalid(v) => text!(
+                "--port の値が不正です: {v}",
+                "--port has an invalid value: {v}",
+                v = v,
+            ),
+            ArgError::IdleMissing => text!(
+                "--idle-timeout-secs には秒数が必要です",
+                "--idle-timeout-secs needs a number of seconds",
+            ),
+            ArgError::IdleInvalid(v) => text!(
+                "--idle-timeout-secs の値が不正です: {v}",
+                "--idle-timeout-secs has an invalid value: {v}",
+                v = v,
+            ),
+            ArgError::IdleZero => text!(
+                "--idle-timeout-secs は 1 以上にしてください",
+                "--idle-timeout-secs must be 1 or more",
+            ),
+            ArgError::IdleTooLong => text!(
+                "--idle-timeout-secs は {max}(7 日)以下にしてください",
+                "--idle-timeout-secs must be {max} (7 days) or less",
+                max = MAX_IDLE_TIMEOUT_SECS,
+            ),
+            ArgError::Unknown(a) => text!("不明な引数です: {a}", "Unknown argument: {a}", a = a),
+        }
+    }
+}
+
+/// Japanese (the logs and the tests).
+impl fmt::Display for ArgError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text().ja())
+    }
+}
 
 /// Parses command-line arguments (without the program name).
-pub fn parse_args<I, S>(args: I) -> Result<Args, String>
+pub fn parse_args<I, S>(args: I) -> Result<Args, ArgError>
 where
     I: IntoIterator<Item = S>,
     S: Into<String>,
@@ -57,46 +128,158 @@ where
         match arg.as_str() {
             "--no-browser" => out.no_browser = true,
             "--port" => {
-                let v = it.next().ok_or("--port には番号が必要です")?;
-                out.port = Some(
-                    v.parse()
-                        .map_err(|_| format!("--port の値が不正です: {v}"))?,
-                );
+                let v = it.next().ok_or(ArgError::PortMissing)?;
+                out.port = Some(v.parse().map_err(|_| ArgError::PortInvalid(v))?);
             }
             "--idle-timeout-secs" => {
-                let v = it.next().ok_or("--idle-timeout-secs には秒数が必要です")?;
-                let secs: u64 = v
-                    .parse()
-                    .map_err(|_| format!("--idle-timeout-secs の値が不正です: {v}"))?;
+                let v = it.next().ok_or(ArgError::IdleMissing)?;
+                let secs: u64 = v.parse().map_err(|_| ArgError::IdleInvalid(v))?;
                 if secs == 0 {
-                    return Err("--idle-timeout-secs は 1 以上にしてください".into());
+                    return Err(ArgError::IdleZero);
                 }
                 if secs > MAX_IDLE_TIMEOUT_SECS {
-                    return Err(format!(
-                        "--idle-timeout-secs は {MAX_IDLE_TIMEOUT_SECS}(7 日)以下にしてください"
-                    ));
+                    return Err(ArgError::IdleTooLong);
                 }
                 out.idle_timeout_secs = Some(secs);
             }
-            other => return Err(format!("不明な引数です: {other}\n{USAGE}")),
+            _ => return Err(ArgError::Unknown(arg)),
         }
     }
     Ok(out)
+}
+
+/// Why acm could not start (or stopped with an error).
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// The command line.
+    Args(ArgError),
+    /// No home folder was found.
+    NoHome(PathsError),
+    /// The log file could not be opened.
+    Logging(io::Error),
+    /// Another acm holds the lock but gave no launch code.
+    Relaunch(RelaunchError),
+    /// The port could not be opened.
+    Bind(io::Error),
+    /// The OS gave no random numbers.
+    Random(RandomError),
+    /// The server failed to start, or stopped with an error.
+    Server(io::Error),
+    /// `server.json` could not be written.
+    Info(io::Error),
+    /// The async runtime could not be made.
+    Runtime(io::Error),
+}
+
+impl StartError {
+    /// The headline: what failed. An unknown argument gets the usage on
+    /// the next line.
+    pub fn text(&self) -> Text {
+        match self {
+            StartError::Args(e @ ArgError::Unknown(_)) => text!(
+                "{e}\n{usage}",
+                "{e}\n{usage}",
+                e = e.text(),
+                usage = usage(),
+            ),
+            StartError::Args(e) => e.text(),
+            StartError::NoHome(e) => e.text(),
+            StartError::Logging(_) => text!(
+                "ログファイル ~/.acm/acm.log を開けませんでした",
+                "Could not open the log file ~/.acm/acm.log",
+            ),
+            StartError::Relaunch(e) => e.text(),
+            StartError::Bind(_) => text!(
+                "127.0.0.1 で待ち受けられませんでした",
+                "Could not listen on 127.0.0.1",
+            ),
+            StartError::Random(e) => e.text(),
+            StartError::Server(_) => {
+                text!("サーバーを動かせませんでした", "Could not run the server")
+            }
+            StartError::Info(_) => text!(
+                "~/.acm/server.json を書き込めませんでした",
+                "Could not write ~/.acm/server.json",
+            ),
+            StartError::Runtime(_) => text!(
+                "非同期の実行環境を用意できませんでした",
+                "Could not set up the async runtime",
+            ),
+        }
+    }
+
+    /// What the OS said about it, in the OS's language (not translated).
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            StartError::Args(_) | StartError::NoHome(_) | StartError::Random(_) => None,
+            StartError::Relaunch(e) => e.detail(),
+            StartError::Logging(e)
+            | StartError::Bind(e)
+            | StartError::Server(e)
+            | StartError::Info(e)
+            | StartError::Runtime(e) => Some(e.to_string()),
+        }
+    }
+
+    /// The headline and, when there is one, the detail on the next line
+    /// (stderr).
+    pub fn message(&self) -> Text {
+        match self.detail() {
+            Some(d) => text!(
+                "{t}\n詳細: {d}",
+                "{t}\nDetails: {d}",
+                t = self.text(),
+                d = d,
+            ),
+            None => self.text(),
+        }
+    }
+}
+
+/// Japanese (the logs and the tests).
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message().ja())
+    }
+}
+
+/// A launch that failed, and the language to say it in.
+#[derive(Debug)]
+pub struct Failure {
+    /// The language of the launch ([`lang::startup_lang`]).
+    pub lang: Lang,
+    pub error: StartError,
+}
+
+/// The message in the language of the launch (stderr).
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.error.message().pick(self.lang))
+    }
+}
+
+impl std::error::Error for Failure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
 }
 
 /// Resolved runtime configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
     pub paths: Paths,
+    /// The language of the notices of this launch.
+    pub lang: Lang,
     pub port: u16,
     pub open_browser: bool,
     pub idle_timeout: Duration,
 }
 
 impl Config {
-    pub fn from_args(args: &Args, paths: Paths) -> Self {
+    pub fn from_args(args: &Args, paths: Paths, lang: Lang) -> Self {
         Self {
             paths,
+            lang,
             port: args.port.unwrap_or(0),
             open_browser: !args.no_browser,
             idle_timeout: args
@@ -114,9 +297,9 @@ pub fn launch_url(port: u16, code: &str) -> String {
 
 /// Opens the browser at `url`, or prints it to stderr with `--no-browser`.
 /// When the browser cannot be started the URL is printed and, in release builds
-/// (no console), shown in a message box; `wait` blocks until it is closed (the
-/// caller is about to exit), otherwise the box runs on its own thread.
-fn open_ui(url: &str, open_browser: bool, wait: bool) {
+/// (no console), shown in a message box in `lang`; `wait` blocks until it is
+/// closed (the caller is about to exit), otherwise the box runs on its own thread.
+fn open_ui(url: &str, open_browser: bool, wait: bool, lang: Lang) {
     if open_browser {
         match open::that_detached(url) {
             Ok(()) => return,
@@ -124,7 +307,7 @@ fn open_ui(url: &str, open_browser: bool, wait: bool) {
                 log::error!("ブラウザを開けませんでした: {e}");
                 if notify::ENABLED {
                     // The URL carries a one-time code: show it, never log it.
-                    let text = notify::browser_failed_text(url);
+                    let text = notify::browser_failed_text(url, lang);
                     if wait {
                         notify::message_box("acm", &text, false);
                     } else {
@@ -139,34 +322,43 @@ fn open_ui(url: &str, open_browser: bool, wait: bool) {
 }
 
 /// Full launch: reuse a running instance, or become the server.
-pub async fn run(config: Config) -> Result<(), Error> {
+pub async fn run(config: Config) -> Result<(), StartError> {
     let lock = match instance::acquire_or_ask(&config.paths, RELAUNCH_WAIT)
         .await
-        .map_err(|e| format!("起動中の acm に接続できませんでした: {e}"))?
+        .map_err(StartError::Relaunch)?
     {
         instance::Launch::Serve(lock) => *lock,
         instance::Launch::Running { port, code } => {
             log::info!("起動中の acm(ポート {port})の画面を開き直します");
-            open_ui(&launch_url(port, &code), config.open_browser, true);
+            open_ui(
+                &launch_url(port, &code),
+                config.open_browser,
+                true,
+                config.lang,
+            );
             return Ok(());
         }
     };
 
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
-    let secret = auth::random_token()?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port))
+        .await
+        .map_err(StartError::Bind)?;
+    let secret = auth::random_token().map_err(StartError::Random)?;
     let server = server::start(
         listener,
         secret.clone(),
         config.idle_timeout,
         config.paths.clone(),
     )
-    .await?;
+    .await
+    .map_err(StartError::Server)?;
     let pid = std::process::id();
     lock.write_info(&instance::ServerInfo {
         pid,
         port: server.port,
         relaunch_secret: secret,
-    })?;
+    })
+    .map_err(StartError::Info)?;
     log::info!(
         "acm {} を 127.0.0.1:{} で起動しました",
         env!("CARGO_PKG_VERSION"),
@@ -176,6 +368,7 @@ pub async fn run(config: Config) -> Result<(), Error> {
         &launch_url(server.port, &server.initial_code),
         config.open_browser,
         false,
+        config.lang,
     );
 
     let state = server.state.clone();
@@ -202,33 +395,51 @@ pub async fn run(config: Config) -> Result<(), Error> {
         log::warn!("server.json を削除できませんでした: {e}");
     }
     log::info!("acm を停止しました");
-    result.map_err(Into::into)
+    result.map_err(StartError::Server)
 }
 
-/// Entry point used by `main`: parses args, sets up logging and runs.
-pub fn main_entry<I, S>(args: I) -> Result<(), Error>
+/// Entry point used by `main`: decides the language, parses args, sets up
+/// logging and runs. A failure carries the language to tell it in.
+pub fn main_entry<I, S>(args: I) -> Result<(), Failure>
 where
     I: IntoIterator<Item = S>,
     S: Into<String>,
 {
-    let args = parse_args(args)?;
-    let paths = Paths::resolve()?;
-    logging::init(&paths, !cfg!(debug_assertions))?;
-    let config = Config::from_args(&args, paths);
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // The language comes first, so that every failure below is told in it.
+    let paths = Paths::resolve();
+    let lang = lang::startup_lang(paths.as_ref().ok());
+    let fail = |error| Failure { lang, error };
+    let args = parse_args(args).map_err(|e| fail(StartError::Args(e)))?;
+    let paths = paths.map_err(|e| fail(StartError::NoHome(e)))?;
+    logging::init(&paths, !cfg!(debug_assertions)).map_err(|e| fail(StartError::Logging(e)))?;
+    let config = Config::from_args(&args, paths, lang);
+    let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?;
-    let result = runtime.block_on(run(config));
+        .build()
+        .map_err(StartError::Runtime)
+        .and_then(|runtime| runtime.block_on(run(config)));
     if let Err(e) = &result {
-        log::error!("{e}");
+        // Logs stay in Japanese, whatever the language of the launch.
+        match e.detail() {
+            Some(d) => log::error!("{}(詳細: {d})", e.text().ja()),
+            None => log::error!("{}", e.text().ja()),
+        }
     }
     log::logger().flush();
-    result
+    result.map_err(fail)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use acm_core::text::has_japanese;
+
+    /// Both languages are there, and the English holds no Japanese.
+    pub(crate) fn assert_english(t: &Text, what: &str) {
+        assert!(!t.ja().is_empty(), "{what}: no Japanese");
+        assert!(!t.en().is_empty(), "{what}: no English");
+        assert!(!has_japanese(t.en()), "{what}: {}", t.en());
+    }
 
     #[test]
     fn parses_flags() {
@@ -245,21 +456,202 @@ mod tests {
                 idle_timeout_secs: None
             }
         );
-        assert!(parse_args(["--port"]).is_err());
-        assert!(parse_args(["--port", "x"]).is_err());
-        assert!(parse_args(["--idle-timeout-secs", "0"]).is_err());
+        assert_eq!(parse_args(["--port"]), Err(ArgError::PortMissing));
+        assert_eq!(
+            parse_args(["--port", "x"]),
+            Err(ArgError::PortInvalid("x".into()))
+        );
+        assert_eq!(
+            parse_args(["--idle-timeout-secs"]),
+            Err(ArgError::IdleMissing)
+        );
+        assert_eq!(
+            parse_args(["--idle-timeout-secs", "0"]),
+            Err(ArgError::IdleZero)
+        );
         assert!(parse_args(["--idle-timeout-secs", "604800"]).is_ok());
-        assert!(parse_args(["--idle-timeout-secs", "604801"]).is_err());
-        assert!(parse_args(["--idle-timeout-secs", "18446744073709551615"]).is_err());
-        assert!(parse_args(["--bogus"]).is_err());
+        assert_eq!(
+            parse_args(["--idle-timeout-secs", "604801"]),
+            Err(ArgError::IdleTooLong)
+        );
+        assert_eq!(
+            parse_args(["--idle-timeout-secs", "18446744073709551615"]),
+            Err(ArgError::IdleTooLong)
+        );
+        assert_eq!(
+            parse_args(["--idle-timeout-secs", "-1"]),
+            Err(ArgError::IdleInvalid("-1".into()))
+        );
+        assert_eq!(
+            parse_args(["--bogus"]),
+            Err(ArgError::Unknown("--bogus".into()))
+        );
+    }
+
+    #[test]
+    fn argument_errors_read_as_before_in_japanese() {
+        assert_eq!(
+            ArgError::PortInvalid("x".into()).to_string(),
+            "--port の値が不正です: x"
+        );
+        assert_eq!(
+            ArgError::IdleTooLong.to_string(),
+            "--idle-timeout-secs は 604800(7 日)以下にしてください"
+        );
+        let t = StartError::Args(ArgError::Unknown("--bogus".into())).text();
+        assert_eq!(
+            t.ja(),
+            "不明な引数です: --bogus\n使い方: acm [--no-browser] [--port <番号>] [--idle-timeout-secs <秒>]"
+        );
+        assert_eq!(
+            t.en(),
+            "Unknown argument: --bogus\nUsage: acm [--no-browser] [--port <number>] [--idle-timeout-secs <seconds>]"
+        );
+        // Only an unknown argument gets the usage.
+        assert_eq!(
+            StartError::Args(ArgError::PortMissing).text(),
+            ArgError::PortMissing.text()
+        );
     }
 
     #[test]
     fn config_defaults() {
         let a = parse_args(Vec::<String>::new()).unwrap();
-        let c = Config::from_args(&a, Paths::from_home("h"));
+        let c = Config::from_args(&a, Paths::from_home("h"), Lang::En);
         assert_eq!(c.port, 0);
         assert!(c.open_browser);
         assert_eq!(c.idle_timeout, DEFAULT_IDLE_TIMEOUT);
+        assert_eq!(c.lang, Lang::En);
+    }
+
+    /// Every variant, with no wildcard: a new variant must be added here.
+    fn arg_index(e: &ArgError) -> usize {
+        match e {
+            ArgError::PortMissing => 0,
+            ArgError::PortInvalid(_) => 1,
+            ArgError::IdleMissing => 2,
+            ArgError::IdleInvalid(_) => 3,
+            ArgError::IdleZero => 4,
+            ArgError::IdleTooLong => 5,
+            ArgError::Unknown(_) => 6,
+        }
+    }
+    const ARG_VARIANTS: usize = 7;
+
+    fn arg_samples() -> Vec<ArgError> {
+        vec![
+            ArgError::PortMissing,
+            ArgError::PortInvalid("x".into()),
+            ArgError::IdleMissing,
+            ArgError::IdleInvalid("y".into()),
+            ArgError::IdleZero,
+            ArgError::IdleTooLong,
+            ArgError::Unknown("--bogus".into()),
+        ]
+    }
+
+    /// Every variant, with no wildcard: a new variant must be added here.
+    fn start_index(e: &StartError) -> usize {
+        match e {
+            StartError::Args(_) => 0,
+            StartError::NoHome(_) => 1,
+            StartError::Logging(_) => 2,
+            StartError::Relaunch(_) => 3,
+            StartError::Bind(_) => 4,
+            StartError::Random(_) => 5,
+            StartError::Server(_) => 6,
+            StartError::Info(_) => 7,
+            StartError::Runtime(_) => 8,
+        }
+    }
+    const START_VARIANTS: usize = 9;
+
+    /// A sample of each variant (ASCII arguments; every argument error and
+    /// every relaunch error).
+    pub(crate) fn start_samples() -> Vec<StartError> {
+        let os = || io::Error::other("os says no");
+        let mut v: Vec<StartError> = arg_samples().into_iter().map(StartError::Args).collect();
+        v.extend(
+            crate::instance::tests::samples()
+                .into_iter()
+                .map(StartError::Relaunch),
+        );
+        v.extend([
+            StartError::NoHome(PathsError::NoHome),
+            StartError::Logging(os()),
+            StartError::Bind(os()),
+            StartError::Random(RandomError("no entropy".into())),
+            StartError::Server(os()),
+            StartError::Info(os()),
+            StartError::Runtime(os()),
+        ]);
+        v
+    }
+
+    #[test]
+    fn every_argument_error_has_english() {
+        let samples = arg_samples();
+        let mut seen: Vec<usize> = samples.iter().map(arg_index).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen, (0..ARG_VARIANTS).collect::<Vec<_>>());
+        for e in &samples {
+            assert_english(&e.text(), &format!("{e:?}"));
+        }
+        assert_english(&usage(), "usage");
+    }
+
+    #[test]
+    fn every_start_error_has_english() {
+        let samples = start_samples();
+        let mut seen: Vec<usize> = samples.iter().map(start_index).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen, (0..START_VARIANTS).collect::<Vec<_>>());
+        for e in &samples {
+            let what = format!("{e:?}");
+            // The sentence of a missing home is `PathsError`'s own; its
+            // English is checked with that type's samples.
+            if matches!(e, StartError::NoHome(_)) {
+                assert!(!e.text().ja().is_empty(), "{what}");
+                continue;
+            }
+            assert_english(&e.text(), &what);
+            assert_english(&e.message(), &what);
+        }
+    }
+
+    #[test]
+    fn the_detail_is_the_os_s_words_on_the_next_line() {
+        let e = StartError::Bind(io::Error::other("address in use"));
+        assert_eq!(e.detail().as_deref(), Some("address in use"));
+        assert_eq!(
+            e.message().en(),
+            "Could not listen on 127.0.0.1\nDetails: address in use"
+        );
+        assert_eq!(
+            e.to_string(),
+            "127.0.0.1 で待ち受けられませんでした\n詳細: address in use"
+        );
+        assert_eq!(StartError::Args(ArgError::IdleZero).detail(), None);
+    }
+
+    #[test]
+    fn a_failure_is_told_in_its_language() {
+        let f = |lang| Failure {
+            lang,
+            error: StartError::Args(ArgError::Unknown("--bogus".into())),
+        };
+        let en = f(Lang::En).to_string();
+        assert!(
+            en.starts_with("Unknown argument: --bogus\nUsage: acm"),
+            "{en}"
+        );
+        assert!(!has_japanese(&en), "{en}");
+        let ja = f(Lang::Ja).to_string();
+        assert!(
+            ja.starts_with("不明な引数です: --bogus\n使い方: acm"),
+            "{ja}"
+        );
     }
 }

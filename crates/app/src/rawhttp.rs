@@ -4,15 +4,102 @@
 //! and by the integration tests (which need full control over `Host`, `Origin`
 //! and friends). It always sends `Connection: close` and reads to EOF.
 
+use std::fmt;
 use std::io;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use acm_core::text;
+use acm_core::text::Text;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// Cap on the response size this client accepts.
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
+
+/// Why a request failed.
+#[derive(Debug, thiserror::Error)]
+pub enum HttpError {
+    /// Connecting, writing or reading failed.
+    Io(io::Error),
+    /// No answer in time, or not an answer this client reads.
+    Proto(ProtoError),
+}
+
+impl From<io::Error> for HttpError {
+    fn from(e: io::Error) -> Self {
+        HttpError::Io(e)
+    }
+}
+
+impl From<ProtoError> for HttpError {
+    fn from(e: ProtoError) -> Self {
+        HttpError::Proto(e)
+    }
+}
+
+/// The OS's words for [`HttpError::Io`], Japanese for [`HttpError::Proto`]
+/// (the logs and the tests).
+impl fmt::Display for HttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HttpError::Io(e) => e.fmt(f),
+            HttpError::Proto(p) => p.fmt(f),
+        }
+    }
+}
+
+/// What was wrong with the answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ProtoError {
+    /// Nothing came back in time.
+    NoResponse,
+    /// Over [`MAX_RESPONSE`].
+    TooLarge,
+    /// The header does not end.
+    HeaderIncomplete,
+    /// The header is not UTF-8.
+    BadHeader,
+    /// The status line has no status code.
+    BadStatus,
+    /// A chunk's size line is broken.
+    BadChunk,
+    /// A chunk's size is not a number (or too large).
+    BadChunkLen,
+    /// A chunk ends before its size.
+    Truncated,
+}
+
+impl ProtoError {
+    /// A reason without an end (it follows a sentence and `: `).
+    pub fn text(&self) -> Text {
+        match self {
+            ProtoError::NoResponse => text!("応答がありません", "no response"),
+            ProtoError::TooLarge => text!("応答が大きすぎます", "the response is too large"),
+            ProtoError::HeaderIncomplete => {
+                text!("HTTP ヘッダーが不完全です", "the HTTP header is incomplete")
+            }
+            ProtoError::BadHeader => {
+                text!("HTTP ヘッダーが不正です", "the HTTP header is not valid")
+            }
+            ProtoError::BadStatus => {
+                text!("ステータス行が不正です", "the status line is not valid")
+            }
+            ProtoError::BadChunk => text!("chunk が不正です", "a chunk is not valid"),
+            ProtoError::BadChunkLen => {
+                text!("chunk の長さが不正です", "a chunk length is not valid")
+            }
+            ProtoError::Truncated => text!("chunk が途中で切れています", "a chunk is cut short"),
+        }
+    }
+}
+
+/// Japanese (the logs and the tests).
+impl fmt::Display for ProtoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text().ja())
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Response {
@@ -71,13 +158,13 @@ impl<'a> Request<'a> {
 }
 
 /// Sends `req` to `127.0.0.1:port` and reads the whole response.
-pub async fn send(port: u16, req: &Request<'_>, timeout: Duration) -> io::Result<Response> {
+pub async fn send(port: u16, req: &Request<'_>, timeout: Duration) -> Result<Response, HttpError> {
     tokio::time::timeout(timeout, send_inner(port, req))
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "応答がありません"))?
+        .map_err(|_| ProtoError::NoResponse)?
 }
 
-async fn send_inner(port: u16, req: &Request<'_>) -> io::Result<Response> {
+async fn send_inner(port: u16, req: &Request<'_>) -> Result<Response, HttpError> {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
     let mut head = format!("{} {} HTTP/1.1\r\n", req.method, req.path);
     if let Some(host) = &req.host {
@@ -106,30 +193,25 @@ async fn send_inner(port: u16, req: &Request<'_>) -> io::Result<Response> {
         }
         raw.extend_from_slice(&buf[..n]);
         if raw.len() > MAX_RESPONSE {
-            return Err(invalid("応答が大きすぎます"));
+            return Err(ProtoError::TooLarge.into());
         }
     }
-    parse_response(&raw)
+    Ok(parse_response(&raw)?)
 }
 
-fn invalid(msg: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
-}
-
-fn parse_response(raw: &[u8]) -> io::Result<Response> {
+fn parse_response(raw: &[u8]) -> Result<Response, ProtoError> {
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| invalid("HTTP ヘッダーが不完全です"))?;
-    let head =
-        std::str::from_utf8(&raw[..split]).map_err(|_| invalid("HTTP ヘッダーが不正です"))?;
+        .ok_or(ProtoError::HeaderIncomplete)?;
+    let head = std::str::from_utf8(&raw[..split]).map_err(|_| ProtoError::BadHeader)?;
     let mut lines = head.split("\r\n");
     let status_line = lines.next().unwrap_or_default();
     let status = status_line
         .split(' ')
         .nth(1)
         .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| invalid("ステータス行が不正です"))?;
+        .ok_or(ProtoError::BadStatus)?;
     let headers: Vec<(String, String)> = lines
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
@@ -150,27 +232,23 @@ fn parse_response(raw: &[u8]) -> io::Result<Response> {
     })
 }
 
-fn decode_chunked(mut data: &[u8]) -> io::Result<Vec<u8>> {
+fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, ProtoError> {
     let mut out = Vec::new();
     loop {
         let line_end = data
             .windows(2)
             .position(|w| w == b"\r\n")
-            .ok_or_else(|| invalid("chunk が不正です"))?;
-        let size_str =
-            std::str::from_utf8(&data[..line_end]).map_err(|_| invalid("chunk が不正です"))?;
+            .ok_or(ProtoError::BadChunk)?;
+        let size_str = std::str::from_utf8(&data[..line_end]).map_err(|_| ProtoError::BadChunk)?;
         let size_hex = size_str.split(';').next().unwrap_or_default().trim();
-        let size =
-            usize::from_str_radix(size_hex, 16).map_err(|_| invalid("chunk の長さが不正です"))?;
+        let size = usize::from_str_radix(size_hex, 16).map_err(|_| ProtoError::BadChunkLen)?;
         data = &data[line_end + 2..];
         if size == 0 {
             return Ok(out);
         }
-        let needed = size
-            .checked_add(2)
-            .ok_or_else(|| invalid("chunk の長さが不正です"))?;
+        let needed = size.checked_add(2).ok_or(ProtoError::BadChunkLen)?;
         if data.len() < needed {
-            return Err(invalid("chunk が途中で切れています"));
+            return Err(ProtoError::Truncated);
         }
         out.extend_from_slice(&data[..size]);
         data = &data[size + 2..];
@@ -178,8 +256,53 @@ fn decode_chunked(mut data: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Every variant, with no wildcard: a new variant must be added here.
+    fn index(e: &ProtoError) -> usize {
+        match e {
+            ProtoError::NoResponse => 0,
+            ProtoError::TooLarge => 1,
+            ProtoError::HeaderIncomplete => 2,
+            ProtoError::BadHeader => 3,
+            ProtoError::BadStatus => 4,
+            ProtoError::BadChunk => 5,
+            ProtoError::BadChunkLen => 6,
+            ProtoError::Truncated => 7,
+        }
+    }
+    const VARIANTS: usize = 8;
+
+    pub(crate) fn samples() -> Vec<ProtoError> {
+        vec![
+            ProtoError::NoResponse,
+            ProtoError::TooLarge,
+            ProtoError::HeaderIncomplete,
+            ProtoError::BadHeader,
+            ProtoError::BadStatus,
+            ProtoError::BadChunk,
+            ProtoError::BadChunkLen,
+            ProtoError::Truncated,
+        ]
+    }
+
+    #[test]
+    fn every_proto_error_has_english() {
+        let samples = samples();
+        let mut seen: Vec<usize> = samples.iter().map(index).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen, (0..VARIANTS).collect::<Vec<_>>());
+        for e in &samples {
+            crate::tests::assert_english(&e.text(), &format!("{e:?}"));
+            assert_eq!(e.to_string(), e.text().ja());
+            assert_eq!(HttpError::from(*e).to_string(), e.text().ja());
+        }
+        // The OS's words are shown as they are.
+        let io = HttpError::from(io::Error::other("refused"));
+        assert_eq!(io.to_string(), "refused");
+    }
 
     #[test]
     fn parses_plain_and_chunked() {
@@ -199,14 +322,70 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert!(parse_response(b"nonsense").is_err());
+        assert_eq!(
+            parse_response(b"nonsense").unwrap_err(),
+            ProtoError::HeaderIncomplete
+        );
         // A chunk size of usize::MAX must not overflow.
-        assert!(
+        assert_eq!(
             parse_response(
                 b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nab\r\n0\r\n\r\n"
             )
-            .is_err()
+            .unwrap_err(),
+            ProtoError::BadChunkLen
         );
-        assert!(parse_response(b"HTTP/1.1 abc\r\n\r\n").is_err());
+        assert_eq!(
+            parse_response(b"HTTP/1.1 abc\r\n\r\n").unwrap_err(),
+            ProtoError::BadStatus
+        );
+        assert_eq!(
+            parse_response(b"HTTP/1.1 200 OK\xff\r\n\r\n").unwrap_err(),
+            ProtoError::BadHeader
+        );
+        assert_eq!(
+            parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nab")
+                .unwrap_err(),
+            ProtoError::Truncated
+        );
+        assert_eq!(
+            parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n")
+                .unwrap_err(),
+            ProtoError::BadChunkLen
+        );
+        assert_eq!(
+            parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3").unwrap_err(),
+            ProtoError::BadChunk
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closed_port_is_the_os_s_error() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let req = Request::new("GET", "/", port);
+        // Windows retries a refused connection for about two seconds.
+        let r = send(port, &req, Duration::from_secs(10)).await;
+        assert!(matches!(r, Err(HttpError::Io(_))), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn no_answer_in_time_is_no_response() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Accepts, then says nothing.
+        let held = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(s);
+        });
+        let req = Request::new("GET", "/", port);
+        let r = send(port, &req, Duration::from_millis(200)).await;
+        assert!(
+            matches!(r, Err(HttpError::Proto(ProtoError::NoResponse))),
+            "{r:?}"
+        );
+        held.abort();
     }
 }

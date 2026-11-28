@@ -5,8 +5,11 @@
 //! cookie. Every secret is 256 bits from the OS RNG and every comparison is done in
 //! constant time. Secrets are never logged.
 
+use std::fmt;
 use std::time::{Duration, Instant};
 
+use acm_core::text;
+use acm_core::text::Text;
 use subtle::ConstantTimeEq;
 
 /// How long an unused launch code stays valid.
@@ -16,10 +19,27 @@ const MAX_CODES: usize = 16;
 /// Upper bound on live sessions; the oldest is dropped beyond this.
 const MAX_SESSIONS: usize = 32;
 
-/// Error from the OS random number generator.
+/// Error from the OS random number generator (with the generator's own
+/// words, not translated).
 #[derive(Debug, thiserror::Error)]
-#[error("OS の乱数を取得できません: {0}")]
-pub struct RandomError(String);
+pub struct RandomError(pub(crate) String);
+
+impl RandomError {
+    pub fn text(&self) -> Text {
+        text!(
+            "OS の乱数を取得できません: {why}",
+            "Could not get random numbers from the OS: {why}",
+            why = self.0,
+        )
+    }
+}
+
+/// Japanese (the logs).
+impl fmt::Display for RandomError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text().ja())
+    }
+}
 
 /// Returns 32 random bytes from the OS, hex encoded (64 chars).
 pub fn random_token() -> Result<String, RandomError> {
@@ -134,6 +154,17 @@ mod tests {
         assert!(auth.is_session(&t));
         assert!(!auth.is_session(""));
         assert!(!auth.is_session(&t[..63]));
+    }
+
+    #[test]
+    fn random_error_reads_in_both_languages() {
+        let e = RandomError("no entropy".into());
+        crate::tests::assert_english(&e.text(), "RandomError");
+        assert_eq!(e.to_string(), "OS の乱数を取得できません: no entropy");
+        assert_eq!(
+            e.text().en(),
+            "Could not get random numbers from the OS: no entropy"
+        );
     }
 
     #[test]

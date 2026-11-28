@@ -1,5 +1,7 @@
 //! Tests that run the real `acm` binary with `--no-browser` and a temporary
-//! `ACM_HOME`: single instance, stale state takeover, shutdown and idle stop.
+//! `ACM_HOME`: single instance, stale state takeover, shutdown, idle stop and
+//! the language of a failed launch. `ACM_LANG=ja` unless a test says
+//! otherwise, so that the Windows display language does not matter.
 
 mod common;
 
@@ -10,8 +12,10 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use acm_app::instance::{ServerInfo, read_info};
+use acm_app::lang::ACM_LANG_ENV;
 use acm_app::rawhttp::Request;
 use acm_core::paths::Paths;
+use acm_core::text::has_japanese;
 use common::{json, login, send};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -39,6 +43,7 @@ fn command(home: &Path, extra: &[&str]) -> Command {
     cmd.arg("--no-browser")
         .args(extra)
         .env("ACM_HOME", home)
+        .env(ACM_LANG_ENV, "ja")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -201,4 +206,53 @@ fn bad_arguments_fail() {
     let output = command(home.path(), &["--bogus"]).output().unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("不明な引数です"));
+}
+
+/// Runs `acm --bogus` and returns its stderr.
+fn bogus(cmd: &mut Command) -> String {
+    let output = cmd.output().unwrap();
+    assert!(!output.status.success());
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn bad_arguments_in_english() {
+    let home = tempfile::tempdir().unwrap();
+    let stderr = bogus(command(home.path(), &["--bogus"]).env(ACM_LANG_ENV, "en"));
+    assert!(
+        stderr.contains("acm: Unknown argument: --bogus\nUsage: acm [--no-browser]"),
+        "{stderr}"
+    );
+    assert!(!has_japanese(&stderr), "{stderr}");
+}
+
+#[test]
+fn the_saved_language_is_used_and_acm_lang_wins_over_it() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = Paths::from_home(home.path());
+    paths.ensure_state_dir().unwrap();
+    std::fs::write(paths.prefs_json(), br#"{"version":1,"lang":"en"}"#).unwrap();
+
+    let saved = bogus(command(home.path(), &["--bogus"]).env_remove(ACM_LANG_ENV));
+    assert!(saved.contains("Unknown argument: --bogus"), "{saved}");
+    assert!(!has_japanese(&saved), "{saved}");
+
+    let forced = bogus(&mut command(home.path(), &["--bogus"]));
+    assert!(forced.contains("不明な引数です: --bogus"), "{forced}");
+    // Deciding the language only reads.
+    assert_eq!(
+        std::fs::read(paths.prefs_json()).unwrap(),
+        br#"{"version":1,"lang":"en"}"#
+    );
+}
+
+#[test]
+fn deciding_the_language_creates_nothing() {
+    // `ACM_HOME` points at a folder that is not there: no prefs to read,
+    // `ACM_LANG` decides, and the folder is not made.
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("missing");
+    let stderr = bogus(command(&home, &["--bogus"]).env(ACM_LANG_ENV, "en"));
+    assert!(stderr.contains("Unknown argument: --bogus"), "{stderr}");
+    assert!(!home.exists());
 }
