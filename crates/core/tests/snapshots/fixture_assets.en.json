@@ -112,7 +112,7 @@
           "via": "plugin",
           "enabled": true,
           "switchable": false,
-          "reason": "Part of a plugin: it is switched with the whole plugin (next version)"
+          "reason": "Part of a plugin: switch the whole plugin instead"
         }
       ],
       "scope": "user",
@@ -385,7 +385,7 @@
           "via": "plugin",
           "enabled": true,
           "switchable": false,
-          "reason": "Part of a plugin: it is switched with the whole plugin (next version)"
+          "reason": "Part of a plugin: switch the whole plugin instead"
         }
       ],
       "scope": "user",

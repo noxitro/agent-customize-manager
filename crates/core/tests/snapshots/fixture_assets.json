@@ -112,7 +112,7 @@
           "via": "plugin",
           "enabled": true,
           "switchable": false,
-          "reason": "プラグインに含まれるものは、プラグインごと切り替えます(次の版)"
+          "reason": "プラグインに含まれるものは、プラグインごと切り替えます"
         }
       ],
       "scope": "user",
@@ -385,7 +385,7 @@
           "via": "plugin",
           "enabled": true,
           "switchable": false,
-          "reason": "プラグインに含まれるものは、プラグインごと切り替えます(次の版)"
+          "reason": "プラグインに含まれるものは、プラグインごと切り替えます"
         }
       ],
       "scope": "user",

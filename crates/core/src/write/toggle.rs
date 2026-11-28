@@ -130,15 +130,15 @@ fn strata() -> Text {
 
 fn plugin_cli() -> Text {
     text!(
-        "プラグインの切り替えは次の版で使えます(公式の CLI に任せます)",
-        "Switching plugins arrives in the next version (through the official CLI)"
+        "このプラグインは、acm では切り替えられません",
+        "acm cannot switch this plugin"
     )
 }
 
 fn via_plugin() -> Text {
     text!(
-        "プラグインに含まれるものは、プラグインごと切り替えます(次の版)",
-        "Part of a plugin: it is switched with the whole plugin (next version)"
+        "プラグインに含まれるものは、プラグインごと切り替えます",
+        "Part of a plugin: switch the whole plugin instead"
     )
 }
 
