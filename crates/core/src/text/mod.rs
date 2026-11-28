@@ -25,7 +25,8 @@
 //!    notes) gets none. The lines of a [`Problem`] are complete sentences.
 //! 4. Quotes belong to the template (`「{name}」` / `“{name}”`), lists are
 //!    joined with [`list`], and the screen's button names are never written
-//!    in a sentence.
+//!    in a sentence. The English uses the curly quotes and apostrophe
+//!    (`“ ” ’`), as the screen's dictionary does.
 //! 5. Logs stay in Japanese: a [`Text`] goes to a log as `t.ja()`.
 //!
 //! Glossary (the English follows the UI's own dictionary):
@@ -40,10 +41,10 @@
 //! | 適用 | apply |
 //! | バックアップ | backup |
 //! | 戻す | restore |
-//! | 退避 | move aside |
+//! | 退避 / 退避先 | move (acm moves it to `~/.acm/disabled/`) / acm storage |
 //! | 台帳 | ledger |
 //! | ハーネス | harness |
-//! | 伏せ字 | masked |
+//! | 伏せ字 | hidden (values hidden) |
 //! | 掲載元 | source |
 //! | 認証情報の可能性があるため | it may hold credentials |
 //! | 書き換えません / 読みません | acm does not rewrite it / acm does not read it |
@@ -81,6 +82,16 @@
 //!
 //! ```compile_fail
 //! let _ = acm_core::text!("{p}", "{p}", p = std::path::Path::new("a"));
+//! ```
+//!
+//! A string is not a [`Text`] (its English would be missing):
+//!
+//! ```compile_fail
+//! let _: acm_core::text::Text = "日本語だけ".into();
+//! ```
+//!
+//! ```compile_fail
+//! let _: acm_core::text::Text = String::from("日本語だけ").into();
 //! ```
 //!
 //! A [`Text`] has no `Display`, so it cannot be formatted in one language
@@ -152,8 +163,9 @@ impl Lang {
 
 /// Sentence ends after which [`Text::sentences`] adds nothing.
 const JA_ENDS: [char; 5] = ['。', '！', '？', '!', '?'];
-/// The same for English. The Japanese ends are there too, for the sentences
-/// whose English is not written yet (see the `From` impls).
+/// The same for English. The Japanese ends are there too, for the text
+/// taken as it is in both languages ([`Text::verbatim`]: an old backup
+/// title that cannot be read).
 const EN_ENDS: [char; 7] = ['.', '!', '?', ':', '。', '！', '？'];
 
 impl Text {
@@ -237,21 +249,6 @@ impl Text {
     #[doc(hidden)]
     pub fn __new(ja: String, en: String) -> Text {
         Text { ja, en }
-    }
-}
-
-/// While the sentences are being translated: the English is the Japanese.
-/// Removed once every sentence has its English.
-impl From<&str> for Text {
-    fn from(s: &str) -> Self {
-        Text::verbatim(s)
-    }
-}
-
-/// See `From<&str>`.
-impl From<String> for Text {
-    fn from(s: String) -> Self {
-        Text::verbatim(s)
     }
 }
 
@@ -542,9 +539,9 @@ mod tests {
         assert_eq!(t.ja(), "一つ目。二つ目。三つ目?四つ目。");
         assert_eq!(t.en(), "First. Second. Third? Fourth:");
         assert!(Text::sentences(&[]).is_empty());
-        // A sentence not translated yet does not get a second end.
-        let t = Text::sentences(&[Text::from("訳す前。"), Text::from("訳す前")]);
-        assert_eq!(t.en(), "訳す前。 訳す前.");
+        // Text taken as it is (Japanese in both) does not get a second end.
+        let t = Text::sentences(&[Text::verbatim("古い題名。"), Text::verbatim("古い題名")]);
+        assert_eq!(t.en(), "古い題名。 古い題名.");
     }
 
     #[test]

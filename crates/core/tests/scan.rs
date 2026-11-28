@@ -694,8 +694,9 @@ fn optional_symlink_is_treated_like_a_junction() {
     assert!(readers(a).contains(&(HarnessId::Claude, Via::Link)));
 }
 
-/// `v` with every sentence (`{"ja": …, "en": …}`) replaced by its Japanese.
-fn japanese(v: serde_json::Value) -> serde_json::Value {
+/// `v` with every sentence (`{"ja": …, "en": …}`) replaced by one language
+/// (`"ja"` or `"en"`).
+fn projected(v: serde_json::Value, lang: &str) -> serde_json::Value {
     use serde_json::Value;
     match v {
         Value::Object(m)
@@ -703,35 +704,70 @@ fn japanese(v: serde_json::Value) -> serde_json::Value {
                 && m.get("ja").is_some_and(Value::is_string)
                 && m.get("en").is_some_and(Value::is_string) =>
         {
-            m["ja"].clone()
+            m[lang].clone()
         }
-        Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (k, japanese(v))).collect()),
-        Value::Array(a) => Value::Array(a.into_iter().map(japanese).collect()),
+        Value::Object(m) => Value::Object(
+            m.into_iter()
+                .map(|(k, v)| (k, projected(v, lang)))
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.into_iter().map(|v| projected(v, lang)).collect()),
         other => other,
     }
 }
 
-/// Full JSON of the fixture, projected to Japanese (the sentences carry
-/// both languages; the snapshot did not change when the English came in).
-/// Set `UPDATE_SNAPSHOTS=1` to rewrite it.
-#[test]
-fn snapshot_of_full_response() {
-    let fx = fixture::build();
-    let r = scan::scan(&fx.paths);
-    let actual =
-        serde_json::to_string_pretty(&japanese(serde_json::to_value(&r).unwrap())).unwrap() + "\n";
+/// `actual` against `tests/snapshots/<name>` (rewritten first with
+/// `UPDATE_SNAPSHOTS=1`).
+fn check_snapshot(name: &str, actual: &str) {
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("snapshots")
-        .join("fixture_assets.json");
+        .join(name);
     if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, &actual).unwrap();
+        fs::write(&file, actual).unwrap();
     }
     let expected = fs::read_to_string(&file)
-        .expect("snapshot missing: run with UPDATE_SNAPSHOTS=1")
+        .unwrap_or_else(|_| panic!("snapshot {name} missing: run with UPDATE_SNAPSHOTS=1"))
         .replace("\r\n", "\n");
-    assert_eq!(actual, expected);
+    assert_eq!(actual, expected, "{name}");
+}
+
+/// Full JSON of the fixture, projected to each language. The Japanese one
+/// is the response from before the English came in, unchanged (a change
+/// there is a Japanese sentence that moved); the English one is for a
+/// person to read the English as a whole, and must hold no Japanese.
+/// Set `UPDATE_SNAPSHOTS=1` to rewrite them.
+#[test]
+fn snapshot_of_full_response() {
+    let fx = fixture::build();
+    let r = serde_json::to_value(scan::scan(&fx.paths)).unwrap();
+    let ja = serde_json::to_string_pretty(&projected(r.clone(), "ja")).unwrap() + "\n";
+    check_snapshot("fixture_assets.json", &ja);
+    let en = serde_json::to_string_pretty(&projected(r, "en")).unwrap() + "\n";
+    let japanese: Vec<&str> = en
+        .lines()
+        .filter(|l| acm_core::text::has_japanese(l))
+        .collect();
+    assert!(japanese.is_empty(), "Japanese in English: {japanese:#?}");
+    check_snapshot("fixture_assets.en.json", &en);
+}
+
+/// The size of `GET /api/assets` on the fixture (compact JSON, as sent):
+/// the Japanese projection is the size from before the sentences carried
+/// both languages. The numbers are in `docs/PLAN.md`; run with
+/// `--nocapture` to see them. The bound only catches a large regression.
+#[test]
+fn response_size_with_both_languages() {
+    let fx = fixture::build();
+    let r = serde_json::to_value(scan::scan(&fx.paths)).unwrap();
+    let before = serde_json::to_string(&projected(r.clone(), "ja"))
+        .unwrap()
+        .len();
+    let both = serde_json::to_string(&r).unwrap().len();
+    let ratio = both as f64 / before as f64;
+    println!("assets JSON: ja only {before} bytes, both languages {both} bytes ({ratio:.3}x)");
+    assert!(ratio < 1.5, "{before} -> {both}");
 }
 
 fn mcp_of(a: &Asset) -> &acm_core::model::McpSummary {

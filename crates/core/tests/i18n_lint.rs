@@ -14,20 +14,17 @@
 //! a `text!` without arguments has no `{` `}`, that no argument is made
 //! with `.to_string()`, `format!`, `.ja()`, `.en()`, `.pick(`,
 //! `Text::verbatim` or `.display()`, that `Text::verbatim` and `Text::__new`
-//! are not used outside `text/` and `write/subject.rs`, and that no
-//! `#[error("…")]` holds Japanese.
+//! are not used outside `text/` and `write/subject.rs`, that no
+//! `#[error("…")]` holds Japanese, and that a `text!`'s English uses the
+//! curly quotes (`“ ” ’`, as the screen's dictionary does).
 //!
-//! It is ignored until every area is translated:
+//! `ACM_I18N_DUMP=<file>` writes every (Japanese, English) pair of `text!`
+//! to `<file>` (a relative path is under `target/`), for a person to read
+//! the English as a list:
 //!
 //! ```text
-//! cargo test -p acm-core --test i18n_lint -- --ignored
+//! ACM_I18N_DUMP=i18n.tsv cargo test -p acm-core --test i18n_lint
 //! ```
-//!
-//! `ACM_I18N_FILES=crates/core/src/text/,crates/app/src/prefs.rs` limits it
-//! to the files whose path (from the workspace root, with `/`) starts with
-//! one of the prefixes. `ACM_I18N_DUMP=<file>` writes every (Japanese,
-//! English) pair of `text!` to `<file>` (a relative path is under
-//! `target/`), for a person to read the English as a list.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -68,12 +65,6 @@ fn sources(root: &Path) -> Vec<(String, PathBuf)> {
     rust_files(&root.join("crates/core/src"), &mut files);
     rust_files(&root.join("crates/app/src"), &mut files);
     files.push(root.join("crates/app/build.rs"));
-    let prefixes: Vec<String> = std::env::var("ACM_I18N_FILES")
-        .unwrap_or_default()
-        .split(',')
-        .map(|p| p.trim().replace('\\', "/"))
-        .filter(|p| !p.is_empty())
-        .collect();
     files
         .into_iter()
         .map(|p| {
@@ -84,7 +75,6 @@ fn sources(root: &Path) -> Vec<(String, PathBuf)> {
                 .replace('\\', "/");
             (rel, p)
         })
-        .filter(|(rel, _)| prefixes.is_empty() || prefixes.iter().any(|x| rel.starts_with(x)))
         .collect()
 }
 
@@ -306,6 +296,10 @@ impl<'a> Lint<'a> {
         if has_japanese(&en) {
             self.report(en_span, "japanese in text! English", en.clone());
         }
+        // The screen's dictionary uses the curly ones (“ ” ’).
+        if en.contains(['\'', '"']) {
+            self.report(en_span, "straight quote in text! English", en.clone());
+        }
         let named = &args[2..];
         if named.is_empty() && [&ja, &en].iter().any(|s| s.contains(['{', '}'])) {
             self.report(span, "braces in text! without arguments", ja.clone());
@@ -414,7 +408,6 @@ fn lint(root: &Path) -> (Vec<Finding>, Vec<Pair>) {
 }
 
 #[test]
-#[ignore = "until every sentence has its English (see the module docs)"]
 fn sentences_have_their_english() {
     let root = workspace();
     let (findings, pairs) = lint(&root);
@@ -460,6 +453,8 @@ fn the_scan_finds_what_it_should() {
             let _ = text!("日本語", "日本語");
             let _ = text!("{x}", "{x}");
             let _ = text!("{p}", "{p}", p = p.to_string());
+            let _ = text!("名前", "the plugin's name");
+            let _ = text!("名前", "the plugin’s “name”");
             let _ = format!("{}", "埋め込み");
             let _ = Text::verbatim("x");
         }
@@ -497,11 +492,12 @@ fn the_scan_finds_what_it_should() {
             ("japanese in text! English", "日本語"),
             ("braces in text! without arguments", "{x}"),
             ("text! argument", "to_string"),
+            ("straight quote in text! English", "the plugin's name"),
             ("japanese literal", "埋め込み"),
             ("Text::verbatim / __new outside text/", ""),
             ("japanese in #[error]", "エラー"),
         ]
     );
-    assert_eq!(l.pairs.len(), 4);
+    assert_eq!(l.pairs.len(), 6);
     assert_eq!(l.pairs[0].en, "is {p}");
 }

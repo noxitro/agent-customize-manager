@@ -1,0 +1,153 @@
+// 画面の設定(言語・種類タブ・並べ替え)の保存: acm.exe が ~/.acm/prefs.json に書き、次の起動では
+// index.html に入れて返すので、最初の描画から保存した言語で出る。
+// - 起動しただけでは PATCH を送らず、prefs.json も作らない
+// - 変えた直後に「終了」しても、送り切ってから止まる
+// どの段階でも CSP の違反(securitypolicyviolation)が無いこと。
+import { expect, test, type Browser, type Page } from '@playwright/test';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { makeHome, startAcm, stopAcm, type Acm } from './support';
+
+let home = '';
+let running: Acm[] = [];
+
+test.beforeEach(() => {
+  home = makeHome({ ascii: true });
+  running = [];
+});
+
+test.afterEach(async () => {
+  for (const a of running) if (a.proc.exitCode === null) a.proc.kill();
+  running = [];
+  rmSync(home, { recursive: true, force: true });
+});
+
+const prefsFile = () => join(home, '.acm/prefs.json');
+const readPrefs = (): Record<string, unknown> | null =>
+  existsSync(prefsFile()) ? (JSON.parse(readFileSync(prefsFile(), 'utf8')) as Record<string, unknown>) : null;
+
+async function launch(): Promise<Acm> {
+  const a = await startAcm(home);
+  running.push(a);
+  return a;
+}
+
+/**
+ * ページを読む前に仕込む: CSP の違反と、描画の途中に出た日本語の文字(lang="ja" の「日本語」を除く)を
+ * window に記録する。
+ */
+async function watch(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __csp: string[]; __ja: string[] };
+    w.__csp = [];
+    w.__ja = [];
+    document.addEventListener('securitypolicyviolation', (e) => w.__csp.push(`${e.violatedDirective} ${e.blockedURI}`));
+    const ja = /[　-ヿ㐀-䶿一-鿿＀-￯]/;
+    const look = (n: Node) => {
+      if (n.nodeType === Node.TEXT_NODE) {
+        if (ja.test(n.textContent ?? '') && !n.parentElement?.closest('[lang="ja"]')) w.__ja.push(n.textContent ?? '');
+      } else if (n.nodeType === Node.ELEMENT_NODE) {
+        n.childNodes.forEach(look);
+      }
+    };
+    new MutationObserver((records) => {
+      for (const r of records) {
+        r.addedNodes.forEach(look);
+        if (r.type === 'characterData') look(r.target);
+      }
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+}
+
+async function cspViolations(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as unknown as { __csp: string[] }).__csp);
+}
+
+/** /api/prefs への PATCH を数える */
+function countPatches(page: Page): () => number {
+  let n = 0;
+  page.on('request', (r) => {
+    if (r.method() === 'PATCH' && new URL(r.url()).pathname === '/api/prefs') n++;
+  });
+  return () => n;
+}
+
+test('起動して何もしなければ、PATCH は 0 件で prefs.json も作らない', async ({ page }) => {
+  await watch(page);
+  const patches = countPatches(page);
+  const acm = await launch();
+  await page.goto(acm.url);
+  await expect(page.getByRole('row', { name: /e2e-skill/ })).toBeVisible();
+  // まとめて送るまでの待ち(300 ms)より長く待つ
+  await page.waitForTimeout(1000);
+  expect(patches()).toBe(0);
+  expect(existsSync(prefsFile())).toBe(false);
+  await stopAcm(page, acm.proc);
+  expect(patches()).toBe(0);
+  expect(existsSync(prefsFile())).toBe(false);
+  expect(await cspViolations(page)).toEqual([]);
+});
+
+/** 新しいブラウザの文脈(localStorage を持ち越さない)。ブラウザの言語は日本語のまま */
+async function freshPage(browser: Browser): Promise<Page> {
+  const ctx = await browser.newContext({ locale: 'ja-JP', viewport: { width: 1500, height: 900 } });
+  const page = await ctx.newPage();
+  await watch(page);
+  return page;
+}
+
+test('EN・種類タブ・並べ替えは、終了して起動し直しても最初の描画から戻る', async ({ page, browser }) => {
+  await watch(page);
+  const acm = await launch();
+  await page.goto(acm.url);
+  await expect(page.getByRole('row', { name: /e2e-skill/ })).toBeVisible();
+
+  // EN を押すと、PATCH が 200 で返り、prefs.json の lang が en になる
+  const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === '/api/prefs');
+  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  expect((await saved).status()).toBe(200);
+  expect(readPrefs()).toMatchObject({ lang: 'en' });
+
+  // 種類タブを MCP、並べ替えを名前順に
+  await page.getByRole('tab', { name: /MCP/ }).click();
+  await page.getByRole('combobox', { name: 'Sort' }).selectOption('name');
+  await expect.poll(readPrefs).toMatchObject({ lang: 'en', kind: 'mcp', sort: 'name' });
+  expect(await cspViolations(page)).toEqual([]);
+  await stopAcm(page, acm.proc, 'en');
+
+  // 同じ HOME で起動し直す(ポートは変わる)。別の文脈なので、localStorage は使えない
+  const again = await launch();
+  const page2 = await freshPage(browser);
+  await page2.goto(again.url, { waitUntil: 'domcontentloaded' });
+  // index.html の時点で英語(acm.exe が html の属性と meta に入れて返す)
+  const first = await page2.evaluate(() => ({
+    lang: document.documentElement.lang,
+    acmLang: document.documentElement.dataset.acmLang,
+    meta: document.querySelector('meta[name="acm-prefs"]')?.getAttribute('content') ?? null,
+  }));
+  expect(first.lang).toBe('en');
+  expect(first.acmLang).toBe('en');
+  expect(JSON.parse(first.meta ?? '{}')).toMatchObject({ lang: 'en', kind: 'mcp', sort: 'name' });
+  await expect(page2.getByRole('tab', { name: /MCP/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(page2.getByRole('row', { name: /e2e-srv/ })).toBeVisible();
+  await expect(page2.getByRole('combobox', { name: 'Sort' })).toHaveValue('name');
+  await expect(page2.getByRole('button', { name: 'Quit' })).toBeVisible();
+  // 描画の途中にも日本語は出ていない
+  expect(await page2.evaluate(() => (window as unknown as { __ja: string[] }).__ja)).toEqual([]);
+  expect(await cspViolations(page2)).toEqual([]);
+  await stopAcm(page2, again.proc, 'en');
+  await page2.context().close();
+});
+
+test('変えた直後に「終了」しても、変更は保存される', async ({ page }) => {
+  await watch(page);
+  const acm = await launch();
+  await page.goto(acm.url);
+  await expect(page.getByRole('row', { name: /e2e-skill/ })).toBeVisible();
+  // まとめて送るまでの待ち(300 ms)を待たずに終了する
+  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  await page.getByRole('tab', { name: /Agents/ }).click();
+  await stopAcm(page, acm.proc, 'en');
+  expect(readPrefs()).toMatchObject({ lang: 'en', kind: 'agent' });
+  expect(await cspViolations(page)).toEqual([]);
+});

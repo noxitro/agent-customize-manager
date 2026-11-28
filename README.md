@@ -13,6 +13,10 @@
 - もう一度 `acm.exe` を起動すると、新しく立ち上げずに、動いている画面を開き直します。
 - 画面は `127.0.0.1` だけで待ち受け、起動のたびに発行される使い捨てのコードで開きます。ほかの PC やほかのサイトからは使えません。
 - 画面の言語は右上で日本語と英語を切り替えられます。配色は Windows のダーク/ライト設定に従います。
+  - acm.exe が返す文(切り替えられない理由・確認の画面の補足・失敗の詳細・バックアップの題名・探索の注意)も、切り替えるとすぐに英語になります(取り直しはしません。acm.exe は文を日本語と英語の両方で返します)。
+  - 言語・種類のタブ(自分のもの・探索)・並べ替え(自分のもの。探索は種類ごと)は `~/.acm/prefs.json` に保存し、次の起動でも使います。保存した言語は最初の描画から効きます。起動しただけでは保存しません(何かを変えたときだけ書きます)。検索語・絞り込み・自分のものと探索のどちらを開いていたかは保存しません。
+  - 以前の版で作ったバックアップの題名は、acm が書いた形(「「名前」を Claude Code で無効にする」と、それを戻したもの)なら英語に直して出します。形の分からない題名は、英語の画面でも保存された文のまま出ます。
+  - 起動の失敗などのメッセージボックスと、コマンドラインのエラーは、`prefs.json` に保存した言語で出します。保存が無ければ Windows の表示言語(日本語かどうか)に従います。
 
 ### 画面の見方
 
@@ -66,6 +70,8 @@
 ### バックアップと元に戻す
 
 - 適用するたびに、書き換える前のファイルを `~/.acm/backups/<日時>-<id>/` に写します(`manifest.json` に、何をどこから写したかを記録します)。
+  - `manifest.json` には、何の操作だったか(`subject`: どの資産をどのハーネスで有効・無効にしたか、どのバックアップから戻したか)と、日本語の題名(`title`)の両方を書きます。一覧の題名は `subject` からその時の言語で作るので、英語の画面では英語で出ます。`title` は、以前の版の acm でも一覧に出せるように書き続けています。
+  - 戻す操作をさらに戻したときは、題名を入れ子にせず「バックアップから戻す(×2): 「名前」を Claude Code で無効にする」のように回数で出します。
 - 適用した直後の画面には、変わったことと「元に戻す」が出ます。押すと、いまの変更を取り消す確認に進みます。
 - 画面右上の「バックアップ」で一覧を開き、「この変更の前に戻す」を押すと、いまの状態との差分と、どの資産がどのハーネスで有効・無効に戻るかを確認してから、「戻す」で戻します。戻す操作もバックアップを残すので、戻したことも取り消せます。acm が書いた後にほかのプログラムが変えたファイルには、「その後の変更も消えます」と注意が出ます。
 - バックアップは自動では消しません。要らなくなったら `~/.acm/backups/` の中のフォルダーを消してください。
@@ -105,18 +111,19 @@
 | 目的 | コマンド |
 |---|---|
 | UI の開発サーバー(合成データで表示) | `npm --prefix ui run dev` → http://127.0.0.1:5174/ |
-| UI の型検査 | `npm --prefix ui run check` |
+| UI の型検査と文言の検査(英語の辞書に日本語が無いこと、画面のコードに日本語の文字が無いこと、訳文の `{x}` の置き換え) | `npm --prefix ui run check` |
 | UI のビルド(exe に内蔵される) | `npm --prefix ui run build` |
 | Rust の検査 | `cargo fmt --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo test --workspace` |
 | デバッグ起動(ブラウザを開かず URL を表示) | `cargo run -p acm-app --bin acm -- --no-browser` |
-| 画面の e2e(偽 HOME の acm.exe を、インストール済みの Chrome で操作。プラグインの切り替えは代役の CLI で試す) | `npm --prefix ui run build` → `cargo build -p acm-app` → `npm --prefix e2e ci` → `npm --prefix e2e test` |
+| 画面の e2e(偽 HOME の acm.exe を、インストール済みの Chrome で操作。プラグインの切り替えは代役の CLI で試す。日本語の画面・英語の画面・設定の保存) | `npm --prefix ui run build` → `cargo build -p acm-app` → `npm --prefix e2e ci` → `npm --prefix e2e test` |
+| サーバーの英文を一覧で読む(`text!` の日本語と英語の組を書き出す) | `ACM_I18N_DUMP=i18n.tsv cargo test -p acm-core --test i18n_lint` → `target/i18n.tsv` |
 | 本物の `claude`・`copilot` を偽 HOME に向けたテスト(選んだときだけ) | 環境変数 `ACM_TEST_REAL_CLI=1` を付けて `cargo test -p acm-core --test cli_real` / `npm --prefix e2e test` |
 
 - 既定の `cargo test` と e2e は、本物の CLI を 1 つも起動しません(代役の `crates/core/tests/cli_stub/` を使います)。本物の CLI のテストは、`ACM_TEST_REAL_CLI=1` で選んだときだけ走ります。ファイルは偽 HOME の中で閉じ、偽 HOME はテストの最後に消しますが、通信は閉じません。Copilot の CLI は、プラグインの切り替えでも外部へ通信します(実測)。
 
 - 開発サーバーでは `?mode=empty` と `?mode=error` で空と失敗の表示、`?mode=partial` で探索の一部の掲載元だけが失敗した表示、`?theme=dark` / `?theme=light` で配色を確かめられます。開発サーバーの探索は合成データで、実際には通信しません。
 - 切り替えの確認の画面は、開発サーバーでは合成データで動きます(ファイルには書きません)。`?mode=planfail` で計画を作れない場合、`?mode=stale` で確認の後にファイルが変わった場合、`?mode=applyfail` で書いた後の確認に失敗した場合、`?mode=clifail` でプラグインの CLI が狙った状態にしなかった場合を確かめられます。`?mode=empty` ではバックアップの一覧も空になります。
-- 設定や状態の置き場所は `~/.acm/` です。環境変数 `ACM_HOME` でホームの場所を差し替えられます(テストで使います)。`ACM_HOME` を指定したときは、VS Code の設定(`%APPDATA%`)と Strata の置き場所(`$DSH_HOME`)も `ACM_HOME` の下(`AppData/Roaming`・`.dsh`)を見ます。
+- 設定や状態の置き場所は `~/.acm/` です(`prefs.json` に画面の設定、`backups/` にバックアップ、`disabled/` に退避したものと台帳、`cache/` に探索の取得分、`acm.log` にログ、`server.json` に動いている acm へつなぐための情報)。環境変数 `ACM_HOME` でホームの場所を差し替えられます(テストで使います)。環境変数 `ACM_LANG`(`ja` か `en`)を付けると、起動の失敗のメッセージボックスとコマンドラインのエラーの言語を固定できます(画面の言語は変わりません)。`ACM_HOME` を指定したときは、VS Code の設定(`%APPDATA%`)と Strata の置き場所(`$DSH_HOME`)も `ACM_HOME` の下(`AppData/Roaming`・`.dsh`)を見ます。
 - 走査の結果を手元で確かめるには `cargo run --release -p acm-core --example scan_summary` を実行します(件数・所要時間・各資産の 1 行要約を表示します。MCP は伏せ字の要約だけ)。
 - 探索の取得を手元で確かめるには `cargo run --release -p acm-core --example market_summary` を実行します(掲載元ごとの状態・件数・取得日時を表示します。`-- --refresh` で 24 時間以内でも取り直し、`--installed` で導入済みと判定したものを並べます)。上の表の接続先に通信し、`~/.acm/cache/` に書きます。
 - 認証情報のファイル(`~/.claude/.credentials.json`・`~/.codex/auth.json`・`$DSH_HOME/.credentials.yaml`・`~/.copilot/config.json`・`.env`)の中身は読みません(リンクや別名で指されていないかを確かめるため、ファイルの属性だけは参照します)。

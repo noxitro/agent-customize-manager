@@ -145,7 +145,7 @@ fn via_plugin() -> Text {
 fn bad_plugin_name() -> Text {
     text!(
         "プラグインの名前に使えない文字が含まれるため、CLI に渡しません",
-        "The plugin's name holds characters acm does not pass to the CLI"
+        "The plugin’s name holds characters acm does not pass to the CLI"
     )
 }
 
@@ -314,7 +314,7 @@ fn method(a: &Asset, r: &Reader, cli: CliFound) -> Result<Method, Text> {
                 if a.scope != Scope::User {
                     return Err(text!(
                         "プロジェクト単位のプラグインは、まだ切り替えられません",
-                        "acm cannot switch a project's plugins yet"
+                        "acm cannot switch a project’s plugins yet"
                     ));
                 }
                 if !claude && !key.contains('@') {
@@ -353,7 +353,7 @@ fn method(a: &Asset, r: &Reader, cli: CliFound) -> Result<Method, Text> {
         },
         _ if a.scope != Scope::User && a.kind != Kind::Mcp => Err(text!(
             "プロジェクト単位の資産は、まだ切り替えられません",
-            "acm cannot switch a project's assets yet"
+            "acm cannot switch a project’s assets yet"
         )),
         Kind::Skill => Ok(match h {
             HarnessId::Claude => Method::ClaudeSkill,
@@ -376,7 +376,7 @@ fn method(a: &Asset, r: &Reader, cli: CliFound) -> Result<Method, Text> {
             HarnessId::Opencode | HarnessId::Codex => Ok(Method::StashFile),
             _ => Err(text!(
                 "このハーネスのコマンドは、まだ切り替えられません",
-                "acm cannot switch this harness's commands yet"
+                "acm cannot switch this harness’s commands yet"
             )),
         },
         Kind::Agent => match h {
@@ -386,7 +386,7 @@ fn method(a: &Asset, r: &Reader, cli: CliFound) -> Result<Method, Text> {
                     fm_disabled: true, ..
                 } => Err(text!(
                     "ファイルの frontmatter(disable: true)で無効になっているため、acm では切り替えません",
-                    "The file's frontmatter (disable: true) disables it, so acm does not switch it"
+                    "The file’s frontmatter (disable: true) disables it, so acm does not switch it"
                 )),
                 _ => Ok(Method::OpencodeAgent),
             },
@@ -405,7 +405,7 @@ fn method(a: &Asset, r: &Reader, cli: CliFound) -> Result<Method, Text> {
                 McpForm::Codex => Ok(Method::CodexMcp),
                 McpForm::VsCode => Err(text!(
                     "VS Code の mcp.json は、まだ切り替えられません",
-                    "acm cannot switch VS Code's mcp.json yet"
+                    "acm cannot switch VS Code’s mcp.json yet"
                 )),
                 McpForm::Strata => Err(strata()),
             },
@@ -1547,7 +1547,7 @@ fn plan_one(
             let Origin::Plugin { key, .. } = &a.origin else {
                 return Err(PlanError::refused(text!(
                     "プラグインの記録が分かりません",
-                    "acm cannot find the plugin's record"
+                    "acm cannot find the plugin’s record"
                 )));
             };
             if !valid_plugin_key(key) {
@@ -1658,7 +1658,7 @@ fn plan_one(
                 .ok_or_else(|| {
                     PlanError::refused(text!(
                         "ファイル名が分かりません",
-                        "acm cannot tell the file's name"
+                        "acm cannot tell the file’s name"
                     ))
                 })?;
             let item = match &snap {

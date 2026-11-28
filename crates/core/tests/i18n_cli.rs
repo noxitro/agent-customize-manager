@@ -302,7 +302,7 @@ fn a_plain_batch_file_is_not_a_shim() {
     let t = e.text(&Paths::from_home(tmp.path()));
     assert_eq!(
         t.en(),
-        "acm cannot tell how to start ~/bin/gh.bat: it is not recognised as an npm shim"
+        "acm cannot tell how to start ~/bin/gh.bat: it is not recognized as an npm shim"
     );
     assert_eq!(
         t.ja(),

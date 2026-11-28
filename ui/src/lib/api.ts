@@ -10,7 +10,7 @@ import type {
   Prefs,
 } from './types';
 import { readPrefs } from './boot';
-import { isTextLike, type TextLike } from './text';
+import { isText, type Text } from './text';
 
 export class AuthError extends Error {}
 
@@ -21,10 +21,10 @@ export class AuthError extends Error {}
  * backupDir: その場所(~ 形式)/ cliOutput: CLI の出力(訳さない)
  */
 export interface Problem {
-  lines: TextLike[];
-  state?: TextLike;
+  lines: Text[];
+  state?: Text;
   left: string[];
-  backup?: TextLike;
+  backup?: Text;
   backupDir?: string;
   cliOutput?: string;
 }
@@ -40,15 +40,15 @@ export class WriteError extends Error {
 }
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
-const textOf = (v: unknown): TextLike => (isTextLike(v) ? v : undefined);
+const textOf = (v: unknown): Text | undefined => (isText(v) ? v : undefined);
 
 /**
  * エラーの本文を読む。行ごとの文(lines)を使い、無いときだけ全文(message)を 1 行にする
- * (lines を返さない古い acm.exe のため)。
+ * (acm のエラーは必ず lines を持つ。これは形の崩れた本文への備え)。
  */
 function readError(data: Record<string, unknown>): WriteError {
   const message = textOf(data.message);
-  const lines = Array.isArray(data.lines) ? data.lines.filter(isTextLike).filter((l) => l != null && l !== '') : [];
+  const lines = Array.isArray(data.lines) ? data.lines.filter(isText).filter((l) => l.ja !== '' || l.en !== '') : [];
   const problem: Problem = {
     lines: lines.length ? lines : message ? [message] : [],
     state: textOf(data.state),

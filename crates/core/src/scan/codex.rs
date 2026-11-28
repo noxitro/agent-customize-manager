@@ -262,7 +262,7 @@ impl Ctx<'_> {
         } else {
             warnings.push(text!(
                 "名前か marketplace に区切り文字(/ \\ : ..)が含まれるため、プラグインのファイルを探していません",
-                "The name or the marketplace holds a separator (/ \\ : ..), so acm did not look for the plugin's files"
+                "The name or the marketplace holds a separator (/ \\ : ..), so acm did not look for the plugin’s files"
             ));
             None
         };
@@ -274,7 +274,7 @@ impl Ctx<'_> {
         if dir.is_none() && usable {
             warnings.push(text!(
                 "プラグインのファイル(キャッシュ)が見つかりません",
-                "The plugin's files (in the cache) were not found"
+                "The plugin’s files (in the cache) were not found"
             ));
         }
         let (description, updated_at) = match &manifest {

@@ -861,7 +861,7 @@ async fn patch_prefs(
                     "io",
                     text!(
                         "画面の設定を {p} に保存できませんでした",
-                        "Could not save the screen's settings to {p}",
+                        "Could not save the screen’s settings to {p}",
                         p = home.path(&state.paths.prefs_json()),
                     ),
                 );

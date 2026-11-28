@@ -6,7 +6,7 @@
   import { AuthError, fetchContent } from './api';
   import { fmtDate, t } from './i18n.svelte';
   import { hasUpdate, isDisabled, isPartlyOff, isUnknownState, sourceLabel, switchableReaders, switchState } from './labels';
-  import { textKey, tx, type TextLike } from './text';
+  import { textKey, tx, type Text } from './text';
   import { HARNESS_NAME, HARNESS_ORDER, type Asset, type AssetContent, type Harness, type HarnessId } from './types';
 
   let {
@@ -87,7 +87,7 @@
   const partly = $derived(isPartlyOff(asset));
   /** 切り替えられないハーネスの理由(同じ理由はまとめる。言語を切り替えてもまとまりが変わらないよう、日本語で比べる) */
   const reasons = $derived.by(() => {
-    const out = new Map<string, { reason: TextLike; names: string[] }>();
+    const out = new Map<string, { reason: Text | undefined; names: string[] }>();
     for (const r of asset.readers) {
       const key = textKey(r.reason);
       if (r.switchable || !key) continue;

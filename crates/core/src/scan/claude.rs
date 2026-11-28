@@ -222,7 +222,7 @@ impl Ctx<'_> {
                         n,
                         text!(
                             "プロジェクトの設定({shown})で無効になっています。acm はプロジェクトのファイルを書き換えません",
-                            "Disabled in the project settings ({shown}). acm does not rewrite the project's files",
+                            "Disabled in the project settings ({shown}). acm does not rewrite the project’s files",
                             shown = shown,
                         ),
                     ));

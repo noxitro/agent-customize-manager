@@ -109,7 +109,7 @@ impl UnsupportedReason {
             ShimUnreadable => text!("シムを読めません", "acm cannot read the shim"),
             ShimTooLarge => text!("シムとしては大きすぎます", "it is too large to be a shim"),
             ShimNotUtf8 => text!("シムが UTF-8 ではありません", "the shim is not UTF-8"),
-            ShimLocation => text!("シムの場所が不正です", "the shim's location is not valid"),
+            ShimLocation => text!("シムの場所が不正です", "the shim’s location is not valid"),
             TargetPath => text!(
                 "シムの参照先パスを解釈できません",
                 "acm cannot read the path the shim points to"
@@ -124,7 +124,7 @@ impl UnsupportedReason {
             ),
             NotAShim => text!(
                 "npm のシムとして認識できません",
-                "it is not recognised as an npm shim"
+                "it is not recognized as an npm shim"
             ),
             Mismatch => text!(
                 "シム内の起動先が一致しません",

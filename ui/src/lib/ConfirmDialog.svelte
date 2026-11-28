@@ -163,10 +163,8 @@
     return t(on ? 'cf.doOn' : 'cf.doOff');
   });
 
-  /** 伏せ字があるか。サーバーが masked を返す前は、差分の文字で確かめる */
-  const masked = $derived(
-    plan?.masked ?? plan?.files.some((f) => f.lines.some((l) => `${l.before ?? ''}${l.after ?? ''}`.includes('••••'))) ?? false,
-  );
+  /** 伏せ字があるか(サーバーが差分から決める) */
+  const masked = $derived(plan?.masked === true);
 
   onMount(() => {
     load();

@@ -1,0 +1,1649 @@
+{
+  "assets": [
+    {
+      "id": "3e28441c8ac58ab4",
+      "kind": "skill",
+      "name": "bad-yaml",
+      "description": "Use when: things",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/skills/bad-yaml",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md",
+      "warnings": [
+        "Could not read the frontmatter of SKILL.md (it is not valid YAML)"
+      ]
+    },
+    {
+      "id": "fc75a1acc1d6750a",
+      "kind": "skill",
+      "name": "claude-off",
+      "description": "Turned off in Claude only",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
+        },
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/skills/claude-off",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "279d3f48b10dec28",
+      "kind": "skill",
+      "name": "cop-only",
+      "description": "Copilot's own skill",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.copilot/skills/cop-only",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "40bd433b5e7b6ec4",
+      "kind": "skill",
+      "name": "cx-plugin-skill",
+      "description": "Skill shipped in a Codex plugin",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "plugin",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Part of a plugin: it is switched with the whole plugin (next version)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "cx-plugin"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/plugins/cache/cx-market/cx-plugin/1.0.0/skills/cx-plugin-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "04432f1db593e2f5",
+      "kind": "skill",
+      "name": "cx-skill",
+      "description": "Codex's own skill",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/skills/cx-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "f4beac5d3af55b9f",
+      "kind": "skill",
+      "name": "cx-skill-off",
+      "description": "Switched off in config.toml",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/skills/cx-skill-off",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "f376e9438daa3205",
+      "kind": "skill",
+      "name": "dsh-skill",
+      "description": "DeepSeek Harness skill",
+      "readers": [
+        {
+          "harness": "strata",
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.dsh/skills/dsh-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "a90e5781b63e9764",
+      "kind": "skill",
+      "name": "linked-skill",
+      "description": "Shared skill reached through junctions",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "link",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "copilot",
+          "via": "link",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "github",
+        "label": "owner/repo"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-02-03T04:05:06.000Z",
+      "path": "~/.agents/skills/linked-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "51fce48998256285",
+      "kind": "skill",
+      "name": "no-frontmatter",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/skills/no-frontmatter",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md",
+      "warnings": [
+        "SKILL.md has no frontmatter"
+      ]
+    },
+    {
+      "id": "e1865f7d70a4ee42",
+      "kind": "skill",
+      "name": "oc-grouped",
+      "description": "Grouped one level down",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/skill/group/oc-grouped",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "fa5889a404b7a93a",
+      "kind": "skill",
+      "name": "oc-skill",
+      "description": "OpenCode's own skill",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/skills/oc-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "73025fed4b6975f2",
+      "kind": "skill",
+      "name": "off-skill",
+      "description": "Turned off in Claude and Copilot",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
+        },
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": false,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/skills/off-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "b27da93d0f489c2a",
+      "kind": "skill",
+      "name": "plugin-skill",
+      "description": "Skill shipped in the demo plugin",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "plugin",
+          "enabled": true,
+          "switchable": false,
+          "reason": "Part of a plugin: it is switched with the whole plugin (next version)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "demo"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/plugins/cache/market/demo/1.0.0/skills/plugin-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "d16ba36446ed1d51",
+      "kind": "skill",
+      "name": "real-skill",
+      "description": "A real folder in Claude's skills",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/skills/real-skill",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "2820bd33682d864f",
+      "kind": "skill",
+      "name": "shared-only",
+      "description": "Only in the shared folder",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "codex",
+          "via": "shared",
+          "enabled": true,
+          "switchable": true
+        },
+        {
+          "harness": "strata",
+          "via": "shared",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.agents/skills/shared-only",
+      "sharedRealPath": true,
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "5ed41f9916ae8f27",
+      "kind": "skill",
+      "name": "st-agent-skill",
+      "description": "In the DSH_HOME the app gives its agent",
+      "readers": [
+        {
+          "harness": "strata",
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.strata/data/agent/home/skills/st-agent-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "c0befc984b4b43a1",
+      "kind": "skill",
+      "name": "st-created",
+      "description": "Written in Strata's Skills page",
+      "readers": [
+        {
+          "harness": "strata",
+          "via": "direct",
+          "enabled": false,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.strata/data/skills/st-created",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "2db2b7af694bf4ef",
+      "kind": "skill",
+      "name": "synced-skill",
+      "description": "Synced skill found by OpenCode only",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "shared",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/skills/synced/0123-abcd/synced-skill",
+      "contentFile": "SKILL.md"
+    },
+    {
+      "id": "890f7643bf553394",
+      "kind": "mcp",
+      "name": "cop-srv",
+      "description": "",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.copilot/mcp-config.json",
+      "mcp": {
+        "transport": "stdio",
+        "command": "python",
+        "argCount": 1,
+        "envKeys": [
+          "TOKEN"
+        ],
+        "configFile": "~/.copilot/mcp-config.json"
+      }
+    },
+    {
+      "id": "483835a3e08ec1e8",
+      "kind": "mcp",
+      "name": "cx-http",
+      "description": "",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.codex/config.toml",
+      "mcp": {
+        "transport": "http",
+        "url": "https://cx.example.com/mcp?…",
+        "headerKeys": [
+          "Authorization",
+          "X-Api-Key"
+        ],
+        "configFile": "~/.codex/config.toml"
+      }
+    },
+    {
+      "id": "574189dcef3dd92d",
+      "kind": "mcp",
+      "name": "cx-off",
+      "description": "",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.codex/config.toml",
+      "mcp": {
+        "transport": "stdio",
+        "command": "cx-off.exe",
+        "argCount": 0,
+        "configFile": "~/.codex/config.toml"
+      }
+    },
+    {
+      "id": "3242be8dff875edc",
+      "kind": "mcp",
+      "name": "cx-stdio",
+      "description": "",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.codex/config.toml",
+      "mcp": {
+        "transport": "stdio",
+        "command": "npx",
+        "argCount": 2,
+        "envKeys": [
+          "CX_FORWARD",
+          "CX_KEY"
+        ],
+        "configFile": "~/.codex/config.toml"
+      }
+    },
+    {
+      "id": "531aff4ca3e5b5e3",
+      "kind": "mcp",
+      "name": "local-http",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "local",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.claude.json",
+      "project": "~/proj",
+      "mcp": {
+        "transport": "http",
+        "url": "https://mcp.example.com/x?…#…",
+        "headerKeys": [
+          "Authorization"
+        ],
+        "configFile": "~/.claude.json"
+      }
+    },
+    {
+      "id": "4b589cfc8b569039",
+      "kind": "mcp",
+      "name": "local-off",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "scope": "local",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.claude.json",
+      "project": "~/proj",
+      "mcp": {
+        "transport": "stdio",
+        "command": "npx",
+        "argCount": 2,
+        "configFile": "~/.claude.json"
+      }
+    },
+    {
+      "id": "21f3bedc19e6514a",
+      "kind": "mcp",
+      "name": "oc-local",
+      "description": "",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.config/opencode/opencode.jsonc",
+      "mcp": {
+        "transport": "stdio",
+        "command": "oc-srv.exe",
+        "argCount": 2,
+        "envKeys": [
+          "OC_KEY"
+        ],
+        "configFile": "~/.config/opencode/opencode.jsonc"
+      }
+    },
+    {
+      "id": "a7568a29b9dccce0",
+      "kind": "mcp",
+      "name": "oc-off",
+      "description": "",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.config/opencode/opencode.jsonc",
+      "mcp": {
+        "transport": "stdio",
+        "command": "npx",
+        "argCount": 2,
+        "configFile": "~/.config/opencode/opencode.jsonc"
+      }
+    },
+    {
+      "id": "b547c475fe70ffbf",
+      "kind": "mcp",
+      "name": "oc-remote",
+      "description": "",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.config/opencode/opencode.jsonc",
+      "mcp": {
+        "transport": "http",
+        "url": "https://oc.example.com/mcp?…",
+        "headerKeys": [
+          "Authorization"
+        ],
+        "configFile": "~/.config/opencode/opencode.jsonc"
+      }
+    },
+    {
+      "id": "4157ccf198eeef7b",
+      "kind": "mcp",
+      "name": "oc-v2",
+      "description": "",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.config/opencode/opencode.json",
+      "mcp": {
+        "transport": "http",
+        "url": "https://v2.example.com/mcp",
+        "headerKeys": [
+          "X-Key"
+        ],
+        "configFile": "~/.config/opencode/opencode.json"
+      }
+    },
+    {
+      "id": "23326e585fe9c4ed",
+      "kind": "mcp",
+      "name": "pending",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": null,
+          "switchable": true
+        }
+      ],
+      "scope": "project",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": null,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/proj/.mcp.json",
+      "project": "~/proj",
+      "mcp": {
+        "transport": "stdio",
+        "command": "uvx",
+        "argCount": 1,
+        "configFile": "~/proj/.mcp.json"
+      }
+    },
+    {
+      "id": "3dde3d2d8aabcd91",
+      "kind": "mcp",
+      "name": "proj-sse",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "project",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/proj/.mcp.json",
+      "project": "~/proj",
+      "mcp": {
+        "transport": "sse",
+        "url": "http://localhost:1234/sse?…",
+        "configFile": "~/proj/.mcp.json"
+      }
+    },
+    {
+      "id": "239e92296a13f1aa",
+      "kind": "mcp",
+      "name": "rejected",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": false,
+          "switchable": false,
+          "reason": "Disabled by an old-style record in ~/.claude.json (disabledMcpjsonServers). Claude Code moves it to the project settings the next time it starts, so acm does not switch it"
+        }
+      ],
+      "scope": "project",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/proj/.mcp.json",
+      "project": "~/proj",
+      "mcp": {
+        "transport": "stdio",
+        "command": "npx",
+        "argCount": 2,
+        "configFile": "~/proj/.mcp.json"
+      }
+    },
+    {
+      "id": "1c7efed2b1d87e3c",
+      "kind": "mcp",
+      "name": "settings-approved",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "project",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/proj/.mcp.json",
+      "project": "~/proj",
+      "mcp": {
+        "transport": "stdio",
+        "command": "node",
+        "argCount": 0,
+        "configFile": "~/proj/.mcp.json"
+      }
+    },
+    {
+      "id": "233c35b654c896cf",
+      "kind": "mcp",
+      "name": "st-http",
+      "description": "Strata web tool server",
+      "readers": [
+        {
+          "harness": "strata",
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.strata/data/state.json",
+      "mcp": {
+        "transport": "http",
+        "url": "https://st.example.com/mcp?…",
+        "configFile": "~/.strata/data/state.json"
+      }
+    },
+    {
+      "id": "04470ea23fb5a9ad",
+      "kind": "mcp",
+      "name": "st-prog",
+      "description": "Strata program tool server",
+      "readers": [
+        {
+          "harness": "strata",
+          "via": "direct",
+          "enabled": false,
+          "switchable": false,
+          "reason": "acm cannot switch Strata yet (the app writes its settings back while it runs)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.strata/data/state.json",
+      "mcp": {
+        "transport": "stdio",
+        "command": "st-srv.exe",
+        "argCount": 2,
+        "configFile": "~/.strata/data/state.json"
+      }
+    },
+    {
+      "id": "f6ec23d2b7d17fcc",
+      "kind": "mcp",
+      "name": "user-srv",
+      "description": "",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.claude.json",
+      "mcp": {
+        "transport": "stdio",
+        "command": "srv.exe",
+        "argCount": 2,
+        "envKeys": [
+          "API_KEY",
+          "OTHER"
+        ],
+        "configFile": "~/.claude.json"
+      }
+    },
+    {
+      "id": "8d26fe8f7ad19510",
+      "kind": "mcp",
+      "name": "vs-http",
+      "description": "",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch VS Code’s mcp.json yet"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/AppData/Roaming/Code/User/mcp.json",
+      "mcp": {
+        "transport": "http",
+        "url": "https://api.example.com/mcp?…",
+        "headerKeys": [
+          "X-Key"
+        ],
+        "configFile": "~/AppData/Roaming/Code/User/mcp.json"
+      }
+    },
+    {
+      "id": "95d22f3724e9c9a5",
+      "kind": "agent",
+      "name": "cop-agent",
+      "description": "Copilot agent",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.copilot/agents/cop-agent.agent.md",
+      "contentFile": "cop-agent.agent.md"
+    },
+    {
+      "id": "b1058cb12eec989d",
+      "kind": "agent",
+      "name": "cx-agent",
+      "description": "Codex custom agent",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/agents/cx-agent.toml"
+    },
+    {
+      "id": "893b5e1d043cc9cb",
+      "kind": "agent",
+      "name": "helper",
+      "description": "Helps with things",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/agents/helper.md",
+      "contentFile": "helper.md"
+    },
+    {
+      "id": "288ead1911b936c6",
+      "kind": "agent",
+      "name": "oc-agent",
+      "description": "OpenCode agent",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/agent/oc-agent.md",
+      "contentFile": "oc-agent.md"
+    },
+    {
+      "id": "379142e9980af109",
+      "kind": "agent",
+      "name": "oc-agent-off",
+      "description": "Switched off in the config",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/agents/oc-agent-off.md",
+      "contentFile": "oc-agent-off.md"
+    },
+    {
+      "id": "2ebff02def504505",
+      "kind": "agent",
+      "name": "oc-mode",
+      "description": "Primary agent switched off in its frontmatter",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": false,
+          "switchable": false,
+          "reason": "The file’s frontmatter (disable: true) disables it, so acm does not switch it"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": false,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/mode/oc-mode.md",
+      "contentFile": "oc-mode.md"
+    },
+    {
+      "id": "2d3228d28997b9a9",
+      "kind": "agent",
+      "name": "oc-nested-agent",
+      "description": "Nested OpenCode agent",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/agent/team/oc-nested-agent.md",
+      "contentFile": "oc-nested-agent.md"
+    },
+    {
+      "id": "a2363ab46578fda8",
+      "kind": "command",
+      "name": "cx-prompt",
+      "description": "Codex custom prompt",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/prompts/cx-prompt.md",
+      "contentFile": "cx-prompt.md"
+    },
+    {
+      "id": "82e6347460aeb5a3",
+      "kind": "command",
+      "name": "nested",
+      "description": "Nested: command",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "acm cannot switch a command in a subfolder yet (it has not checked how those are named)"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/commands/sub/nested.md",
+      "contentFile": "nested.md"
+    },
+    {
+      "id": "d2de6ced191571d9",
+      "kind": "command",
+      "name": "oc-cmd",
+      "description": "OpenCode command",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/command/oc-cmd.md",
+      "contentFile": "oc-cmd.md"
+    },
+    {
+      "id": "658cb83c335e994c",
+      "kind": "command",
+      "name": "oc-cmd2",
+      "description": "OpenCode command (plural folder)",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/commands/oc-cmd2.md",
+      "contentFile": "oc-cmd2.md"
+    },
+    {
+      "id": "8774404f0812433b",
+      "kind": "command",
+      "name": "top",
+      "description": "Top-level command",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.claude/commands/top.md",
+      "contentFile": "top.md"
+    },
+    {
+      "id": "cd839ee7872a78a7",
+      "kind": "plugin",
+      "name": "cplug",
+      "description": "Copilot plugin",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "direct",
+          "enabled": false,
+          "switchable": false,
+          "reason": "The Copilot CLI (copilot) was not found"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "cmarket"
+      },
+      "enabled": false,
+      "update": "unchecked",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.copilot/installed-plugins/cmarket/cplug"
+    },
+    {
+      "id": "c5b35cac15ea5b5d",
+      "kind": "plugin",
+      "name": "cx-orphan",
+      "description": "Cached but not in config.toml",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct",
+          "enabled": null,
+          "switchable": false,
+          "reason": "config.toml has no record of this plugin, so acm cannot switch it"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "cx-remote"
+      },
+      "enabled": null,
+      "update": "unchecked",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/plugins/cache/cx-remote/cx-orphan/0.1.0",
+      "warnings": [
+        "~/.codex/config.toml has no record of it, so acm cannot tell whether it is enabled"
+      ]
+    },
+    {
+      "id": "18a3887adbdca3e5",
+      "kind": "plugin",
+      "name": "cx-plugin",
+      "description": "Codex plugin from its manifest",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct",
+          "enabled": true,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "cx-market"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/plugins/cache/cx-market/cx-plugin/1.0.0"
+    },
+    {
+      "id": "527a48ac6e560769",
+      "kind": "plugin",
+      "name": "cx-plugin-off",
+      "description": "Switched-off Codex plugin",
+      "readers": [
+        {
+          "harness": "codex",
+          "via": "direct",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "cx-market"
+      },
+      "enabled": false,
+      "update": "unchecked",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.codex/plugins/cache/cx-market/cx-plugin-off/2.0.0"
+    },
+    {
+      "id": "b31c23c75115cc85",
+      "kind": "plugin",
+      "name": "demo",
+      "description": "Demo plugin from its manifest",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "The Claude Code CLI (claude) was not found"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "market"
+      },
+      "enabled": true,
+      "update": "unchecked",
+      "updatedAt": "2026-01-02T03:04:05.000Z",
+      "path": "~/.claude/plugins/cache/market/demo/1.0.0"
+    },
+    {
+      "id": "073227937dc9947d",
+      "kind": "plugin",
+      "name": "dplug",
+      "description": "Directly installed plugin",
+      "readers": [
+        {
+          "harness": "copilot",
+          "via": "direct",
+          "enabled": null,
+          "switchable": false,
+          "reason": "A plugin installed without a marketplace keeps its state in config.json (which acm does not read), so acm cannot check the result of a switch"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": null,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.copilot/installed-plugins/_direct/dplug"
+    },
+    {
+      "id": "6577f0f31cb6b80c",
+      "kind": "plugin",
+      "name": "nodesc",
+      "description": "Described by the marketplace",
+      "readers": [
+        {
+          "harness": "claude",
+          "via": "direct",
+          "enabled": null,
+          "switchable": false,
+          "reason": "The Claude Code CLI (claude) was not found"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "plugin",
+        "label": "market"
+      },
+      "enabled": null,
+      "update": "unchecked",
+      "updatedAt": "2026-01-06T00:00:00.000Z",
+      "path": "~/.claude/plugins/cache/market/nodesc/2.0.0"
+    },
+    {
+      "id": "89c76de93e4cf1eb",
+      "kind": "plugin",
+      "name": "oc-npm-plugin@1.2.3",
+      "description": "",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "OpenCode has no setting that disables a plugin"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": null,
+      "path": "~/.config/opencode/opencode.jsonc"
+    },
+    {
+      "id": "17e7153044d4f568",
+      "kind": "plugin",
+      "name": "oc-plugin",
+      "description": "",
+      "readers": [
+        {
+          "harness": "opencode",
+          "via": "direct",
+          "enabled": true,
+          "switchable": false,
+          "reason": "OpenCode has no setting that disables a plugin"
+        }
+      ],
+      "scope": "user",
+      "source": {
+        "kind": "manual",
+        "label": ""
+      },
+      "enabled": true,
+      "update": "unknown",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "path": "~/.config/opencode/plugin/oc-plugin.ts"
+    }
+  ],
+  "harnesses": [
+    {
+      "id": "claude",
+      "name": "Claude Code",
+      "detected": true,
+      "errors": [
+        "The target of the link ~/.claude/skills/broken-link was not found"
+      ]
+    },
+    {
+      "id": "copilot",
+      "name": "Copilot",
+      "detected": true
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "detected": true
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "detected": true
+    },
+    {
+      "id": "strata",
+      "name": "Strata",
+      "detected": true
+    }
+  ]
+}
