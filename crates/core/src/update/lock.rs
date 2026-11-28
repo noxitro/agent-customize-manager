@@ -1070,6 +1070,28 @@ pub fn parse_iso(s: &str) -> Option<SystemTime> {
         .map(|s| UNIX_EPOCH + Duration::from_secs(s))
 }
 
+/// The lock file (`shown`, `~` form) is not strict JSON: acm does not
+/// rewrite it (an update, or the restore of one).
+pub(crate) fn not_strict_json(shown: String) -> WriteError {
+    WriteError::Parse(
+        shown,
+        crate::text!(
+            "厳密な JSON として読めないため、書き換えません",
+            "it is not strict JSON, so acm does not rewrite it"
+        ),
+    )
+}
+
+/// Why an edit of the lock file is not made: it would change more than
+/// the three values of the skill's entry (an update, or the restore of
+/// one).
+pub(crate) fn more_than_three() -> Text {
+    crate::text!(
+        "3 つの値のほかも変わってしまいます",
+        "more than its three values would change"
+    )
+}
+
 /// The lock file as it is now, and its entry for this skill.
 struct LockNow {
     bytes: Vec<u8>,
@@ -1085,15 +1107,7 @@ fn read_lock(paths: &Paths, fs: &SafeFs, f: &LockFacts) -> Result<LockNow, Updat
         Snap::File(b) => b,
         _ => return Err(UpdateError::Write(WriteError::Stale(shown))),
     };
-    let not_strict = || {
-        UpdateError::Write(WriteError::Parse(
-            shown.clone(),
-            crate::text!(
-                "厳密な JSON として読めないため、書き換えません",
-                "it is not strict JSON, so acm does not rewrite it"
-            ),
-        ))
-    };
+    let not_strict = || UpdateError::Write(not_strict_json(shown.clone()));
     let text = String::from_utf8(bytes.clone()).map_err(|_| not_strict())?;
     let value: Value = serde_json::from_str(&text).map_err(|_| not_strict())?;
     let skills = value.get("skills").and_then(Value::as_object);
@@ -1173,10 +1187,7 @@ fn edit_lock(
         v
     };
     if !ordered_eq(&strip(&lock.value), &strip(w.value())) {
-        return Err(edit_failed(crate::text!(
-            "3 つの値のほかも変わってしまいます",
-            "more than its three values would change"
-        )));
+        return Err(edit_failed(more_than_three()));
     }
     Ok((w.text().to_string(), removed))
 }

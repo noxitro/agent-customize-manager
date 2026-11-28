@@ -1472,14 +1472,16 @@ pub fn read_backup(paths: &Paths, id: &str) -> Option<Manifest> {
 }
 
 /// A manifest entry that does not make sense.
-fn broken_record() -> WriteError {
+pub(crate) fn broken_record() -> WriteError {
     WriteError::Backup(crate::text!(
         "バックアップの記録が壊れています",
         "The record of the backup is broken"
     ))
 }
 
-fn backup_state(paths: &Paths, id: &str, e: &BackupEntry) -> Result<Snap, WriteError> {
+/// The state the entry `e` of backup `id` records from before the write
+/// (a file's copy is read and checked against its digest).
+pub(crate) fn backup_state(paths: &Paths, id: &str, e: &BackupEntry) -> Result<Snap, WriteError> {
     match e.before.as_str() {
         "absent" => Ok(Snap::Absent),
         "file" => {
@@ -1548,34 +1550,10 @@ pub fn restore_entries(paths: &Paths, id: &str, m: &Manifest) -> Result<Plan, Wr
     let fs = SafeFs::new(paths);
     let mut changes = Vec::new();
     for e in &m.entries {
-        let link_ok = e.before == "link" || e.role == Role::File;
-        check_path(paths, &fs, &e.path, link_ok)?;
-        let target = backup_state(paths, id, e)?;
-        let now = snap_of(paths, &fs, &e.path)?;
-        if now.same(&target) {
-            continue;
-        }
-        let warning = (now.digest() != e.after_digest).then(|| {
-            crate::text!(
-                "acm が書いた後にも変わっています。戻すと、その後の変更も消えます",
-                "It has changed since acm wrote it. Restoring it also undoes those later changes"
-            )
-        });
-        changes.push(Change {
-            path: e.path.clone(),
-            before: now,
-            after: target,
-            format: format_of(&e.path),
-            role: e.role,
-            summary: None,
-            warning,
-        });
+        changes.extend(restore_change(paths, &fs, id, e)?);
     }
     if changes.is_empty() {
-        return Err(WriteError::Unsupported(crate::text!(
-            "このバックアップの時点と同じ状態のため、戻すものがありません",
-            "Everything is as it was at this backup, so there is nothing to restore"
-        )));
+        return Err(nothing_to_restore());
     }
     let effects = restore_effects(paths, &changes);
     let mut notes: Vec<Text> = Vec::new();
@@ -1604,6 +1582,47 @@ pub fn restore_entries(paths: &Paths, id: &str, m: &Manifest) -> Result<Plan, Wr
     .with_subject(subject))
 }
 
+/// The change that puts the path of entry `e` (of backup `id`) back as it
+/// was before that write, with a warning when it changed since acm wrote
+/// it; `None` when it is as it was already.
+pub(crate) fn restore_change(
+    paths: &Paths,
+    fs: &SafeFs,
+    id: &str,
+    e: &BackupEntry,
+) -> Result<Option<Change>, WriteError> {
+    let link_ok = e.before == "link" || e.role == Role::File;
+    check_path(paths, fs, &e.path, link_ok)?;
+    let target = backup_state(paths, id, e)?;
+    let now = snap_of(paths, fs, &e.path)?;
+    if now.same(&target) {
+        return Ok(None);
+    }
+    let warning = (now.digest() != e.after_digest).then(|| {
+        crate::text!(
+            "acm が書いた後にも変わっています。戻すと、その後の変更も消えます",
+            "It has changed since acm wrote it. Restoring it also undoes those later changes"
+        )
+    });
+    Ok(Some(Change {
+        path: e.path.clone(),
+        before: now,
+        after: target,
+        format: format_of(&e.path),
+        role: e.role,
+        summary: None,
+        warning,
+    }))
+}
+
+/// Everything is as it was at the backup.
+pub(crate) fn nothing_to_restore() -> WriteError {
+    WriteError::Unsupported(crate::text!(
+        "このバックアップの時点と同じ状態のため、戻すものがありません",
+        "Everything is as it was at this backup, so there is nothing to restore"
+    ))
+}
+
 /// The note of a restore of a switch made by the official CLIs `programs`.
 fn restored_without_cli(programs: &[String]) -> Text {
     let many = programs.len() > 1;
@@ -1626,7 +1645,7 @@ fn restored_without_cli(programs: &[String]) -> Text {
 /// What a restore switches: the scan of now against the scan with the
 /// restored settings files (and ledger), per asset and harness. A moved
 /// item that the ledger no longer lists goes back to its place (on).
-fn restore_effects(paths: &Paths, changes: &[Change]) -> Vec<Effect> {
+pub(crate) fn restore_effects(paths: &Paths, changes: &[Change]) -> Vec<Effect> {
     use std::collections::BTreeMap;
     let overlay: crate::scan::Overlay = changes
         .iter()
