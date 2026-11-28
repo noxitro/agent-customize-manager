@@ -18,7 +18,9 @@
 //!   and `POST /api/update-plans` (the plan of one update). acm itself asks
 //!   GitHub only, for the lock-file skills ([`AppState::github`]); the git
 //!   it starts for a working tree asks that tree's remote, outside acm's
-//!   allow list. The plugins are compared with local copies (no network).
+//!   allow list (`ls-remote` for a check; for a plan also `fetch`, which
+//!   writes the new commits' objects into the tree's `.git` and no ref).
+//!   The plugins are compared with local copies (no network).
 //!
 //! `GET /api/assets` only lays the stored results of the checks over the
 //! list (`~/.acm/cache/updates.json`); it starts no program and asks no one.
@@ -30,7 +32,10 @@
 //! `POST /api/plans` (or `POST /api/backups/{id}/restore-plan`) makes a plan
 //! from the files as they are and returns its diff; `POST /api/plans/{id}/apply`
 //! with the plan's digest applies it (one at a time, with a backup). The
-//! server stops only after a write in progress has finished.
+//! server stops only after a write in progress has finished. An update of a
+//! git working tree is a plan of one command (`git merge --ff-only`, its
+//! undo `git reset --keep`) that holds no file; it is applied, kept and
+//! counted among the plans of updates like the others.
 //!
 //! What the screen remembers between runs (`~/.acm/prefs.json`, see
 //! [`crate::prefs`]) is read once at start-up and kept in memory:
@@ -1399,7 +1404,10 @@ async fn backups(State(state): State<Arc<AppState>>) -> Response {
 /// `POST /api/backups/{id}/restore-plan`: a plan that puts that backup back.
 /// The restore of an update holds its files like an update plan: it is
 /// made and kept under the lock of the updates, and room is made for it
-/// right before it holds them ([`AppState::room_for_an_update`]).
+/// right before it holds them ([`AppState::room_for_an_update`]). That of a
+/// git update is one git command (the undo, `reset --keep`, or the update
+/// again), made after git read the working tree; it holds no file and is
+/// counted among the plans of updates when it is kept.
 async fn restore_plan(
     State(state): State<Arc<AppState>>,
     UrlPath(id): UrlPath<String>,
@@ -1553,9 +1561,11 @@ async fn cancel_checks(State(state): State<Arc<AppState>>) -> Json<serde_json::V
 /// like any plan; `POST /api/plans/{id}/apply` applies it. The oldest plan
 /// of an update goes when [`MAX_UPDATE_PLANS`] are held, right before the
 /// new one starts to hold its files (they would be a third set in memory),
-/// so a plan that is refused or fails before drops none. Making it may ask
-/// the network (the new version's files), one at a time with the checks;
-/// nothing else is written.
+/// so a plan that is refused or fails before drops none (a git plan holds
+/// no file: the oldest goes when it is kept, [`make_room`]). Making it may
+/// ask the network (the new version's files; git: the remote's new
+/// commits), one at a time with the checks; nothing else is written but
+/// the objects git fetches (no ref, no file of the working tree).
 async fn create_update_plan(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<PlanRequest>(&body) else {
         return bad_request();
@@ -2070,6 +2080,76 @@ mod tests {
         // One name for a failed network: the check's old `network` is not
         // a code of the wire any more.
         assert_eq!(UpdateCode::parse("network"), None);
+    }
+
+    /// The codes a git update can answer with, from its plan, its
+    /// application (the fast-forward) and the plan and application of its
+    /// undo (`reset --keep`): the refusals are 422, what a new plan gets
+    /// through is 409 (like `stale`), git's failures are 502 (like the
+    /// official CLIs'). `verify_failed` and `backup_failed` stay what they
+    /// are for every write (one code each).
+    #[test]
+    fn the_codes_of_git_updates_have_their_statuses() {
+        let refusals = [
+            // The plan (and the check's codes it shares).
+            "not_updatable",
+            "git_dirty",
+            "git_detached",
+            "git_no_upstream",
+            "git_local_upstream",
+            "git_upstream_gone",
+            "git_diverged",
+            "git_ahead",
+            "git_auth",
+            "git_timeout",
+            "git_unsafe_dir",
+            "git_locked",
+            "git_missing",
+            "git_too_old",
+            "git_failed",
+            "git_lfs",
+            "git_gitlink",
+            "git_symlink",
+            "git_filter",
+            "git_shallow",
+            "too_large",
+            // The application: git cannot be started as planned.
+            "cli_not_found",
+            "cli_unsupported",
+            // The undo: its record, the working tree gone, nothing to do.
+            "not_restorable",
+            "unsupported",
+        ];
+        for code in refusals {
+            assert_eq!(
+                write_status(code),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{code}"
+            );
+        }
+        for code in ["remote_moved", "stale", "digest_mismatch"] {
+            assert_eq!(write_status(code), StatusCode::CONFLICT, "{code}");
+        }
+        assert_eq!(write_status("plan_not_found"), StatusCode::NOT_FOUND);
+        for code in ["fetch_failed", "cli_failed", "cli_timeout"] {
+            assert_eq!(write_status(code), StatusCode::BAD_GATEWAY, "{code}");
+        }
+        for code in ["verify_failed", "backup_failed"] {
+            assert_eq!(
+                write_status(code),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{code}"
+            );
+        }
+        // The codes a new plan gets through are those the core calls so.
+        for c in UpdateCode::ALL {
+            assert_eq!(
+                write_status(c.as_str()) == StatusCode::CONFLICT,
+                c.retryable(),
+                "{}",
+                c.as_str()
+            );
+        }
     }
 
     /// The refusal of a plan too large to keep, in both languages.

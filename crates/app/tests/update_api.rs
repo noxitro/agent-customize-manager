@@ -1,12 +1,18 @@
-//! The update API (P5, stage 1) over HTTP: checking (one asset or all, and
-//! stopping a check), the update plans of the lock-file skills, their
-//! application through the guarded writes, the backups and the restore
-//! plans of updates, and `updates.json`.
+//! The update API (P5) over HTTP: checking (one asset or all, and stopping
+//! a check), the update plans of the lock-file skills and of the git
+//! working trees, their application (the guarded writes, or the
+//! fast-forward), the backups and the restore plans of updates (the undo
+//! of a git update with `reset --keep`), the plans held, and
+//! `updates.json`.
 //!
 //! GitHub is a local stand-in (`common::GithubStandIn`), reached through
 //! the server's own network client with a policy of that port only; the
-//! homes are fake ones in temporary folders. Nothing reaches another host,
-//! and neither git nor an official CLI is started.
+//! homes are fake ones in temporary folders. The git working trees are
+//! real ones in a fake home under cargo's folder for test files
+//! (`common::GitHome`), their remotes bare repositories in the same home,
+//! and every git (the tests' and acm's) runs in an emptied environment with
+//! that home's settings only. Nothing reaches another host, nothing reads
+//! the real home or its git settings, and no official CLI is started.
 
 mod common;
 #[path = "../../core/tests/fixture/mod.rs"]
@@ -22,12 +28,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use acm_app::rawhttp::{Request, Response};
 use acm_app::server::{self, RunningServer};
 use acm_core::paths::Paths;
+use acm_core::update::git::short;
 use acm_core::update::gitobj;
 use acm_core::write::engine::{Hooks, Manifest, PlanKind};
 use acm_core::write::subject::{GitUndo, Subject, UpdateSubject};
 use common::{
-    Answer, GithubStandIn, Repo, install, json, lock_entry, login, send, skill_md,
-    start_with_github, tree_of, tree_path, write_lock,
+    Answer, GitHome, GithubStandIn, Repo, install, json, listing, lock_entry, login, send,
+    skill_md, start_with_github, tree_of, tree_path, without_objects, write_lock,
 };
 use serde_json::{Value, json as j};
 use tokio::io::AsyncWriteExt;
@@ -962,6 +969,472 @@ async fn refusals_say_why() {
         .await;
     assert_eq!(res.status, 422, "{}", res.text());
     assert_eq!(json(&res)["error"], "unsupported");
+}
+
+// ---- git working trees (P5c) ---------------------------------------------------------------
+
+/// A server on the fake home of `g` (the marketplace and GitHub reach no
+/// host; git asks the bare remotes of that home).
+async fn serve_git(g: &GitHome) -> (RunningServer, Client) {
+    let srv = common::start_with_home(LONG, g.paths.clone()).await;
+    let c = Client::new(&srv).await;
+    (srv, c)
+}
+
+impl Client {
+    async fn restore_plan(&self, backup: &Value) -> Response {
+        let id = backup.as_str().unwrap_or_else(|| panic!("{backup}"));
+        self.post_empty(&format!("/api/backups/{id}/restore-plan"))
+            .await
+    }
+
+    /// Waits until the listed skill `name` is in `state`: an applied
+    /// update's record may follow its answer.
+    async fn until_state(&self, name: &str, state: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let s = self.skill(name).await;
+            if s["update"] == state {
+                return s;
+            }
+            assert!(Instant::now() < deadline, "{name} is not {state}: {s}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// The error of `res`, which must have `status` and `code`.
+fn refused(res: &Response, status: u16, code: &str) -> Value {
+    assert_eq!(res.status, status, "{code}: {}", res.text());
+    let v = json(res);
+    assert_eq!(v["error"], code, "{v}");
+    v
+}
+
+/// The last `n` arguments of the plan's git command.
+fn last_args(plan: &Value, n: usize) -> Vec<String> {
+    let args = plan["commands"][0]["args"].as_array().unwrap();
+    args[args.len() - n..]
+        .iter()
+        .map(|a| a.as_str().unwrap().to_string())
+        .collect()
+}
+
+fn read(p: &Path) -> String {
+    std::fs::read_to_string(p).unwrap()
+}
+
+/// The whole way of a skill in a git working tree reached through a
+/// junction: the list starts no git; a check writes nothing in `.git` and
+/// marks both skills of the tree; the plan fetches objects only; the
+/// fast-forward moves `HEAD`, copies no file and is recorded; the backup
+/// is undone with `reset --keep`, and the undo's backup puts the update
+/// back.
+#[tokio::test]
+async fn a_git_skill_is_checked_updated_and_undone() {
+    let Some(g) = GitHome::new("update_api-") else {
+        return;
+    };
+    let r = g.repos();
+    let from = g.head(&r.work);
+    let dot_git = r.work.join(".git");
+    let (_srv, c) = serve_git(&g).await;
+
+    // The list: the method, without starting git (nothing in `.git`
+    // changes, not even the index).
+    let before = listing(&dot_git);
+    let a = c.skill("a").await;
+    assert_eq!(a["update"], "unchecked", "{a}");
+    let info = &a["updateInfo"];
+    assert_eq!(info["method"], "git", "{a}");
+    assert_eq!(info["canCheck"], true, "{a}");
+    assert_eq!(info["canApply"], true, "{a}");
+    assert_eq!(info["current"], short(&from), "{a}");
+    // Up to date, by a check of the one asset.
+    let report = c.check(&j!({"assetIds": [a["id"]]})).await;
+    assert_eq!(report["latest"], 1, "{report}");
+    assert_eq!(report["available"], 0, "{report}");
+    assert_eq!(c.skill("a").await["update"], "latest");
+    assert_eq!(listing(&dot_git), before, "a check wrote in .git");
+
+    // New commits: both skills of the tree are outdated.
+    g.commit(&r.other, "skills/a/SKILL.md", &skill_md("a", "v2"));
+    let to = g.upstream(&r, "skills/a/more.md", "more\n");
+    let report = c.check(&j!({})).await;
+    assert_eq!(report["available"], 2, "{report}");
+    assert_eq!(report["failed"], 0, "{report}");
+    for name in ["a", "b"] {
+        let s = c.skill(name).await;
+        assert_eq!(s["update"], "available", "{s}");
+        assert_eq!(s["updateInfo"]["latest"], short(&to), "{s}");
+    }
+    assert_eq!(listing(&dot_git), before, "a check wrote in .git");
+
+    // The plan: the new commits' objects only (no ref, no FETCH_HEAD),
+    // `HEAD` and the files as they were.
+    let refs = without_objects(&dot_git);
+    let plan = c.plan("a").await;
+    assert_eq!(
+        without_objects(&dot_git),
+        refs,
+        "the plan wrote more than objects"
+    );
+    assert!(
+        listing(&dot_git).len() > before.len(),
+        "no object was fetched"
+    );
+    assert!(!dot_git.join("FETCH_HEAD").exists());
+    assert_eq!(g.head(&r.work), from);
+    assert!(!r.work.join("skills/a/more.md").exists());
+    assert_eq!(plan["kind"], "update", "{plan}");
+    assert_eq!(plan["title"]["en"], "Update the repository of “a” with git");
+    assert_eq!(plan["title"]["ja"], "「a」のリポジトリを git で更新する");
+    let u = &plan["update"];
+    assert_eq!(u["method"], "git", "{plan}");
+    assert_eq!(u["undo"], "git", "{plan}");
+    assert_eq!(u["from"], short(&from));
+    assert_eq!(u["to"], short(&to));
+    assert_eq!(u["commits"]["count"], 2, "{plan}");
+    assert_eq!(u["git"]["toplevel"], "~/src/work", "{plan}");
+    assert_eq!(u["git"]["branch"], "main", "{plan}");
+    assert_eq!(u["folder"]["added"], 1, "{plan}");
+    assert_eq!(u["folder"]["modified"], 1, "{plan}");
+    assert_eq!(u["affectedAssets"], j!(["a"]), "{plan}");
+    // A remote on this PC: git asks no host.
+    assert_eq!(u["network"], j!([]), "{plan}");
+    assert!(plan["files"].as_array().unwrap().is_empty(), "{plan}");
+    let cmd = &plan["commands"][0];
+    assert_eq!(cmd["program"], "git", "{plan}");
+    assert_eq!(cmd["cwd"], "~/src/work", "{plan}");
+    assert_eq!(
+        last_args(&plan, 6),
+        [
+            "merge",
+            "--ff-only",
+            "--no-overwrite-ignore",
+            "--no-edit",
+            "--no-stat",
+            to.as_str()
+        ]
+    );
+    let text = plan.to_string();
+    assert!(!text.contains("update_api-"), "a full path: {text}");
+
+    // Applied: `HEAD` moves, the list says up to date (the record).
+    let res = c.apply(&plan).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let done = json(&res);
+    assert_eq!(
+        done["outcome"],
+        j!({"kind": "updated", "from": short(&from), "to": short(&to)}),
+        "{done}"
+    );
+    assert!(
+        done["backupDir"]
+            .as_str()
+            .unwrap()
+            .starts_with("~/.acm/backups/"),
+        "{done}"
+    );
+    assert_eq!(g.head(&r.work), to);
+    assert_eq!(read(&r.work.join("skills/a/SKILL.md")), skill_md("a", "v2"));
+    for name in ["a", "b"] {
+        c.until_state(name, "latest").await;
+    }
+    let store: Value =
+        serde_json::from_slice(&std::fs::read(g.paths.updates_state()).unwrap()).unwrap();
+    let records = store["git"].as_object().unwrap();
+    assert_eq!(records.len(), 1, "{store}");
+    let rec = records.values().next().unwrap();
+    assert_eq!(rec["head"], to.as_str(), "{store}");
+
+    // The backup copies no file; it can be undone.
+    let backups = c.backups().await;
+    let b = &backups[0];
+    assert_eq!(b["id"], done["backupId"]);
+    assert_eq!(b["kind"], "update", "{b}");
+    assert_eq!(b["restorable"], true, "{b}");
+    assert_eq!(b["title"]["en"], "Update the repository of “a” with git");
+    assert_eq!(b["files"], j!([]), "{b}");
+    let names: Vec<String> = std::fs::read_dir(
+        g.paths
+            .backups_dir()
+            .join(done["backupId"].as_str().unwrap()),
+    )
+    .unwrap()
+    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+    .collect();
+    assert_eq!(names, ["manifest.json"]);
+
+    // The undo: `reset --keep` back to where it was.
+    let res = c.restore_plan(&b["id"]).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let undo = json(&res);
+    assert_eq!(undo["kind"], "restore", "{undo}");
+    assert_eq!(undo["title"]["en"], "Undo the git update of “a”");
+    assert_eq!(undo["title"]["ja"], "「a」の git の更新を取り消す");
+    assert_eq!(last_args(&undo, 3), ["reset", "--keep", from.as_str()]);
+    assert_eq!(undo["commands"][0]["cwd"], "~/src/work", "{undo}");
+    let notes = undo["notes"].to_string();
+    assert!(
+        notes.contains("git rewrites the working tree that the links point into (~/src/work)"),
+        "{notes}"
+    );
+    let res = c.apply(&undo).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let undone = json(&res);
+    assert!(undone.get("outcome").is_none(), "{undone}");
+    assert_eq!(g.head(&r.work), from);
+    assert!(!r.work.join("skills/a/more.md").exists());
+    assert_eq!(read(&r.work.join("skills/a/SKILL.md")), skill_md("a", "v1"));
+    // The record is about the commit of the update: not this one.
+    assert_eq!(c.skill("a").await["update"], "unchecked");
+
+    // The undo's backup puts the update back: the same fast-forward.
+    let backups = c.backups().await;
+    let b2 = &backups[0];
+    assert_eq!(b2["id"], undone["backupId"]);
+    assert_eq!(b2["kind"], "restore", "{b2}");
+    assert_eq!(b2["restorable"], true, "{b2}");
+    assert_eq!(b2["title"]["en"], "Undo the git update of “a”");
+    let res = c.restore_plan(&b2["id"]).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let redo = json(&res);
+    assert_eq!(
+        redo["title"]["en"],
+        "Restore from backup (×2): Update the repository of “a” with git"
+    );
+    assert_eq!(last_args(&redo, 2), ["--no-stat", to.as_str()]);
+    let res = c.apply(&redo).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    assert_eq!(g.head(&r.work), to);
+    // Put back already: nothing to restore.
+    let v = refused(&c.restore_plan(&b2["id"]).await, 422, "unsupported");
+    assert!(
+        v["message"]["en"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to restore"),
+        "{v}"
+    );
+}
+
+/// What stops a git update, over HTTP, with its code and status: nothing
+/// new, uncommitted changes (named apart), another git running, histories
+/// that diverged (422); a change after the plan (409 `stale`, nothing run,
+/// no backup); a file that is not tracked where git puts one (502
+/// `cli_failed` with the backup and git's words, nothing changed); and what
+/// stops its undo (uncommitted changes in the files it changes, commits
+/// after the update).
+#[tokio::test]
+async fn git_refusals_and_failures_have_their_codes() {
+    let Some(g) = GitHome::new("update_api-") else {
+        return;
+    };
+    let r = g.repos();
+    let from = g.head(&r.work);
+    let (_srv, c) = serve_git(&g).await;
+
+    let v = refused(&c.plan_of("a").await, 422, "not_updatable");
+    assert_eq!(v["message"]["en"], "It is already up to date.");
+    let to = g.upstream(&r, "skills/a/more.md", "theirs\n");
+
+    std::fs::write(r.work.join("skills/b/SKILL.md"), "changed").unwrap();
+    let v = refused(&c.plan_of("a").await, 422, "git_dirty");
+    assert_eq!(v["paths"], j!(["skills/b/SKILL.md"]), "{v}");
+    // A check stores it (the list says why acm does not update it); the
+    // plan reads the tree again and says the same, with the files.
+    c.check(&j!({})).await;
+    let a = c.skill("a").await;
+    assert_eq!(a["update"], "available", "{a}");
+    assert_eq!(a["updateInfo"]["canApply"], false, "{a}");
+    assert!(
+        a["updateInfo"]["reason"]["en"]
+            .as_str()
+            .unwrap()
+            .contains("uncommitted changes"),
+        "{a}"
+    );
+    let v = refused(&c.plan_of("a").await, 422, "git_dirty");
+    assert_eq!(v["paths"], j!(["skills/b/SKILL.md"]), "{v}");
+    g.git(&r.work, &["checkout", "-q", "--", "skills/b/SKILL.md"]);
+    // Clean again: the stored check is out of date, the plan is not.
+    assert_eq!(c.skill("a").await["updateInfo"]["canApply"], false);
+    let res = c.plan_of("a").await;
+    assert_eq!(res.status, 200, "{}", res.text());
+
+    let lock = r.work.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    refused(&c.plan_of("a").await, 422, "git_locked");
+    std::fs::remove_file(&lock).unwrap();
+
+    g.commit(&r.work, "skills/a/local.md", "mine\n");
+    let v = refused(&c.plan_of("a").await, 422, "git_diverged");
+    assert!(
+        v["message"]["en"]
+            .as_str()
+            .unwrap()
+            .contains("cannot fast-forward"),
+        "{v}"
+    );
+    g.git(&r.work, &["reset", "-q", "--hard", &from]);
+
+    // After the plan, a change to a tracked file: nothing runs, no backup,
+    // and the plan is used.
+    let plan = c.plan("a").await;
+    std::fs::write(r.work.join("skills/a/SKILL.md"), "changed").unwrap();
+    let v = refused(&c.apply(&plan).await, 409, "stale");
+    assert!(
+        v["message"]["en"].as_str().unwrap().contains("~/src/work"),
+        "{v}"
+    );
+    assert!(c.backups().await.is_empty());
+    g.git(&r.work, &["checkout", "-q", "--", "skills/a/SKILL.md"]);
+    refused(&c.apply(&plan).await, 404, "plan_not_found");
+    // Another git running.
+    let plan = c.plan("a").await;
+    std::fs::write(&lock, "").unwrap();
+    refused(&c.apply(&plan).await, 422, "git_locked");
+    std::fs::remove_file(&lock).unwrap();
+    assert!(c.backups().await.is_empty());
+
+    // An ignored file where the update adds one: the confirmation names
+    // it, and git stops before it changes anything.
+    std::fs::write(r.work.join(".git/info/exclude"), "more.md\n").unwrap();
+    std::fs::write(r.work.join("skills/a/more.md"), "mine\n").unwrap();
+    let plan = c.plan("a").await;
+    let cautions = plan["update"]["cautions"].to_string();
+    assert!(cautions.contains("skills/a/more.md"), "{cautions}");
+    let v = refused(&c.apply(&plan).await, 502, "cli_failed");
+    assert!(
+        v["message"]["en"]
+            .as_str()
+            .unwrap()
+            .contains("would overwrite files that are not tracked"),
+        "{v}"
+    );
+    assert!(v["cliOutput"].as_str().unwrap().contains("more.md"), "{v}");
+    assert!(
+        v["backupDir"]
+            .as_str()
+            .unwrap()
+            .starts_with("~/.acm/backups/"),
+        "{v}"
+    );
+    assert_eq!(v["state"]["en"], "acm has not undone anything.", "{v}");
+    assert_eq!(g.head(&r.work), from);
+    assert_eq!(read(&r.work.join("skills/a/more.md")), "mine\n");
+    std::fs::remove_file(r.work.join("skills/a/more.md")).unwrap();
+
+    // Updated; what stops its undo.
+    let plan = c.plan("a").await;
+    let res = c.apply(&plan).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let backup = json(&res)["backupId"].clone();
+    assert_eq!(g.head(&r.work), to);
+    std::fs::write(r.work.join("skills/a/more.md"), "edited\n").unwrap();
+    let v = refused(&c.restore_plan(&backup).await, 422, "git_dirty");
+    assert!(
+        v["message"]["en"]
+            .as_str()
+            .unwrap()
+            .contains("skills/a/more.md"),
+        "{v}"
+    );
+    g.git(&r.work, &["checkout", "-q", "--", "skills/a/more.md"]);
+    g.commit(&r.work, "skills/a/later.md", "later\n");
+    let v = refused(&c.restore_plan(&backup).await, 422, "not_restorable");
+    assert!(
+        v["message"]["en"]
+            .as_str()
+            .unwrap()
+            .contains("commits were added"),
+        "{v}"
+    );
+    g.git(&r.work, &["reset", "-q", "--hard", &to]);
+    let res = c.restore_plan(&backup).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let res = c.apply(&json(&res)).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    assert_eq!(g.head(&r.work), from);
+}
+
+/// The plans of git updates (and the undo of one) count among the two plans
+/// of updates held, the oldest going first; a plan made before another
+/// moved `HEAD` is stale.
+#[tokio::test]
+async fn git_plans_count_among_the_held_update_plans() {
+    let Some(g) = GitHome::new("update_api-") else {
+        return;
+    };
+    let r = g.repos();
+    let from = g.head(&r.work);
+    let one = g.upstream(&r, "skills/a/one.md", "1\n");
+    let (_srv, c) = serve_git(&g).await;
+    let p1 = c.plan("a").await;
+    let p2 = c.plan("b").await;
+    let p3 = c.plan("a").await;
+    refused(&c.apply(&p1).await, 404, "plan_not_found");
+    let res = c.apply(&p3).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let b3 = json(&res)["backupId"].clone();
+    assert_eq!(g.head(&r.work), one);
+    refused(&c.apply(&p2).await, 409, "stale");
+
+    // A new update and the undo of the last one are held; a third plan
+    // sends the oldest away.
+    g.upstream(&r, "skills/a/two.md", "2\n");
+    let q1 = c.plan("a").await;
+    let res = c.restore_plan(&b3).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let undo = json(&res);
+    let q2 = c.plan("b").await;
+    refused(&c.apply(&q1).await, 404, "plan_not_found");
+    let res = c.apply(&undo).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    assert_eq!(g.head(&r.work), from);
+    refused(&c.apply(&q2).await, 409, "stale");
+}
+
+/// A filter command of shell builtins only (no program to find): it passes
+/// the file on as it is, after a second or two.
+const SLOW_FILTER: &str = "s=$SECONDS; while [ $((SECONDS - s)) -lt 2 ]; do :; done; \
+     while IFS= read -r l || [ -n \"$l\" ]; do printf '%s\\n' \"$l\"; done";
+
+/// A git update whose client hangs up while git checks the files out runs
+/// to its end, and is recorded.
+#[tokio::test]
+async fn a_git_update_runs_to_its_end_when_the_client_hangs_up() {
+    let Some(g) = GitHome::new("update_api-") else {
+        return;
+    };
+    let r = g.repos();
+    let to = g.upstream(&r, "skills/a/SKILL.md", &skill_md("a", "v2"));
+    let (_srv, c) = serve_git(&g).await;
+    let plan = c.plan("a").await;
+    // After the plan: checking a Markdown file out takes a while.
+    std::fs::write(r.work.join(".git/info/attributes"), "*.md filter=slow\n").unwrap();
+    g.git(&r.work, &["config", "filter.slow.smudge", SLOW_FILTER]);
+
+    let body = serde_json::to_vec(&j!({"digest": plan["digest"]})).unwrap();
+    let path = format!("/api/plans/{}/apply", plan["id"].as_str().unwrap());
+    let mut sock = raw_post(&c, &path, &body).await;
+    // The backup is made right before git starts.
+    let backups = g.paths.backups_dir();
+    wait_until("the backup", || {
+        std::fs::read_dir(&backups).is_ok_and(|mut d| d.next().is_some())
+    })
+    .await;
+    sock.shutdown().await.unwrap();
+    drop(sock);
+    assert_ne!(
+        g.head(&r.work),
+        to,
+        "the fast-forward ended before the client left"
+    );
+    wait_until("the fast-forward", || g.head(&r.work) == to).await;
+    assert_eq!(read(&r.work.join("skills/a/SKILL.md")), skill_md("a", "v2"));
+    c.until_state("a", "latest").await;
 }
 
 // ---- the stand-in in the real binary --------------------------------------------------------

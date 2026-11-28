@@ -45,7 +45,7 @@ pub use error::UpdateError;
 
 use crate::cli::{ChildEnv, RunError, RunLimits, RunOutput};
 use crate::market::net::Fetch;
-use crate::model::{Asset, AssetsResponse, HarnessId, UpdateMethod, UpdateState};
+use crate::model::{Asset, AssetsResponse, HarnessId, UpdateInfo, UpdateMethod, UpdateState};
 use crate::paths::{GitPhase, Paths};
 use crate::scan::util::iso8601;
 use crate::text::Text;
@@ -473,7 +473,13 @@ pub async fn plan_update<F: Fetch>(
             crate::text::update::reason::stashed(),
         ));
     }
-    let info = asset.update_info.as_ref();
+    // Whether acm updates it is the method's answer from the scan's facts,
+    // without the stored checks laid over it: a refusal a check stored
+    // (git: uncommitted changes, another git running, histories that
+    // diverged; `state::overlay`) may be out of date, and the plan reads
+    // the working tree again and refuses with its own code (and the files).
+    let bare = method_only(scan, asset, ctx.paths);
+    let info = bare.as_ref();
     let Some(method) = info.and_then(|i| i.method) else {
         return Err(UpdateError::not_updatable(crate::text!(
             "更新元が分からないため、acm では更新できません",
@@ -498,6 +504,20 @@ pub async fn plan_update<F: Fetch>(
         UpdateMethod::ClaudePlugin | UpdateMethod::CopilotPlugin => plugins::plan(ctx, scan, asset),
         UpdateMethod::ViaPlugin => unreachable!("refused above"),
     }
+}
+
+/// The update info of `asset` as its method decides it ([`method::annotate`]
+/// on that asset alone), without the stored checks ([`state::overlay`]).
+fn method_only(scan: &AssetsResponse, asset: &Asset, paths: &Paths) -> Option<UpdateInfo> {
+    let mut one = AssetsResponse {
+        assets: vec![asset.clone()],
+        harnesses: Vec::new(),
+        errors: Vec::new(),
+        updates: None,
+        cli: scan.cli,
+    };
+    method::annotate(&mut one, paths);
+    one.assets.pop().and_then(|a| a.update_info)
 }
 
 /// The plan's command is not one of an update (a switch).

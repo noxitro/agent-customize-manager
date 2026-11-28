@@ -18,7 +18,12 @@
 //!   stand-in for GitHub (outdated, not found, rate limited), stopping a
 //!   check, the update plan of every asset (and every refusal), an applied
 //!   update, its backup and restore plan, the backups of updates acm cannot
-//!   restore, and the bad requests of the new routes.
+//!   restore, and the bad requests of the new routes;
+//! - the updates by git (P5c), with the real git in an emptied environment
+//!   on a fake home under cargo's folder for test files (`common::GitHome`,
+//!   bare remotes in that home): every state a check finds, every refusal
+//!   of a plan, the plan, what stops its application, the fast-forward, its
+//!   backup, the undo and its refusals, and putting the update back.
 //!
 //! Every sentence (`{"ja": "…", "en": "…"}`) is walked: when the Japanese
 //! holds Japanese, the English is there, holds none and is not the
@@ -48,8 +53,8 @@ use acm_core::text::has_japanese;
 use acm_core::write::engine::{Hooks, Manifest, PlanKind, Snap};
 use acm_core::write::subject::{GitUndo, Subject, UpdateSubject};
 use common::{
-    Answer, GithubStandIn, RELAUNCH_SECRET, Repo, install, json, lock_entry, login, send, skill_md,
-    start_with_github, start_with_home, tree_path, write_lock,
+    Answer, GitHome, GithubStandIn, RELAUNCH_SECRET, Repo, install, json, lock_entry, login, send,
+    skill_md, start_with_github, start_with_home, tree_path, write_lock,
 };
 use serde_json::{Map, Value, json as j};
 use tokio::net::TcpListener;
@@ -1020,4 +1025,181 @@ async fn updates_against_github_read_in_english() {
         assert!(e.codes.contains(code), "{code} not seen: {:?}", e.codes);
     }
     assert!(e.sentences > 30, "{} sentences", e.sentences);
+}
+
+/// A check of everything, the list after it and the update plan of `id`,
+/// walked as `what`; the plan's answer.
+async fn walk_git_state(c: &Client, e: &mut English, id: &str, what: &str) -> Value {
+    let res = c.post("/api/updates/check", &j!({})).await;
+    assert_eq!(res.status, 200, "{what}: {}", res.text());
+    e.check(&format!("{what}: check"), &json(&res), &[]);
+    e.check(&format!("{what}: assets"), &c.assets().await, &[]);
+    let res = c.post("/api/update-plans", &j!({"assetId": id})).await;
+    let v = json(&res);
+    e.check(&format!("{what}: update plan"), &v, &[]);
+    v
+}
+
+/// The updates by git: the states a check finds and the refusals of the
+/// plan (up to date, uncommitted changes, another git running, histories
+/// that diverged, a detached `HEAD`, no upstream, a remote that cannot be
+/// reached), the plan and what stops its application (stale, another git
+/// running, a file git would overwrite), the fast-forward, its backup, the
+/// undo's refusals (uncommitted changes, commits after it), the undo, and
+/// putting the update back.
+#[tokio::test]
+async fn git_updates_read_in_english() {
+    let Some(g) = GitHome::new("english-") else {
+        return;
+    };
+    let r = g.repos();
+    let from = g.head(&r.work);
+    let srv = start_with_home(LONG, g.paths.clone()).await;
+    let c = Client::new(&srv).await;
+    let mut e = English::default();
+    let a = c.id_of("skill", "a").await;
+
+    let v = walk_git_state(&c, &mut e, &a, "up to date").await;
+    assert_eq!(v["error"], "not_updatable", "{v}");
+    let to = g.upstream(&r, "skills/a/more.md", "theirs\n");
+
+    fs::write(r.work.join("skills/b/SKILL.md"), "changed").unwrap();
+    let v = walk_git_state(&c, &mut e, &a, "uncommitted changes").await;
+    assert_eq!(v["error"], "git_dirty", "{v}");
+    g.git(&r.work, &["checkout", "-q", "--", "skills/b/SKILL.md"]);
+    let lock = r.work.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    let v = walk_git_state(&c, &mut e, &a, "another git running").await;
+    assert_eq!(v["error"], "git_locked", "{v}");
+    fs::remove_file(&lock).unwrap();
+    g.commit(&r.work, "skills/a/local.md", "mine\n");
+    let v = walk_git_state(&c, &mut e, &a, "diverged").await;
+    assert_eq!(v["error"], "git_diverged", "{v}");
+    g.git(&r.work, &["reset", "-q", "--hard", &from]);
+    g.git(&r.work, &["checkout", "-q", "--detach"]);
+    walk_git_state(&c, &mut e, &a, "detached").await;
+    g.git(&r.work, &["checkout", "-q", "main"]);
+    g.git(&r.work, &["branch", "-q", "--unset-upstream", "main"]);
+    let v = walk_git_state(&c, &mut e, &a, "no upstream").await;
+    assert_eq!(v["error"], "git_no_upstream", "{v}");
+    g.git(
+        &r.work,
+        &["branch", "-q", "--set-upstream-to=origin/main", "main"],
+    );
+    // A port nobody listens on.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("http://127.0.0.1:{port}/x.git");
+    g.git(&r.work, &["remote", "set-url", "origin", &url]);
+    let v = walk_git_state(&c, &mut e, &a, "unreachable").await;
+    assert_eq!(v["error"], "fetch_failed", "{v}");
+    g.git(
+        &r.work,
+        &["remote", "set-url", "origin", r.up.to_str().unwrap()],
+    );
+
+    // Outdated: the plan, and what stops its application.
+    let plan = walk_git_state(&c, &mut e, &a, "outdated").await;
+    assert_eq!(plan["kind"], "update", "{plan}");
+    fs::write(r.work.join("skills/a/SKILL.md"), "changed").unwrap();
+    let res = c.apply(&plan).await;
+    assert_eq!(res.status, 409, "{}", res.text());
+    e.check("stale fast-forward", &json(&res), &[]);
+    g.git(&r.work, &["checkout", "-q", "--", "skills/a/SKILL.md"]);
+    let res = c.post("/api/update-plans", &j!({"assetId": a})).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    fs::write(&lock, "").unwrap();
+    let res = c.apply(&json(&res)).await;
+    assert_eq!(res.status, 422, "{}", res.text());
+    e.check("fast-forward with another git running", &json(&res), &[]);
+    fs::remove_file(&lock).unwrap();
+    fs::write(r.work.join(".git/info/exclude"), "more.md\n").unwrap();
+    fs::write(r.work.join("skills/a/more.md"), "mine\n").unwrap();
+    let res = c.post("/api/update-plans", &j!({"assetId": a})).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let plan = json(&res);
+    e.check("plan with a file in the way", &plan, &[]);
+    let res = c.apply(&plan).await;
+    assert_eq!(res.status, 502, "{}", res.text());
+    let v = json(&res);
+    e.check("fast-forward that git stops", &v, &[]);
+    names_the_backup(&mut e, "fast-forward that git stops", &v);
+    fs::remove_file(r.work.join("skills/a/more.md")).unwrap();
+
+    // The update, its backup, what stops its undo, the undo.
+    let res = c.post("/api/update-plans", &j!({"assetId": a})).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let res = c.apply(&json(&res)).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let done = json(&res);
+    e.check("applied fast-forward", &done, &[]);
+    assert_eq!(g.head(&r.work), to);
+    e.check("assets after the update", &c.assets().await, &[]);
+    e.check("backups", &json(&c.get("/api/backups").await), &[]);
+    let update = done["backupId"].as_str().unwrap().to_string();
+    let restore = format!("/api/backups/{update}/restore-plan");
+    fs::write(r.work.join("skills/a/more.md"), "edited\n").unwrap();
+    let res = c.post_empty(&restore).await;
+    assert_eq!(res.status, 422, "{}", res.text());
+    e.check("undo with uncommitted changes", &json(&res), &[]);
+    g.git(&r.work, &["checkout", "-q", "--", "skills/a/more.md"]);
+    g.commit(&r.work, "skills/a/later.md", "later\n");
+    walk_git_state(&c, &mut e, &a, "ahead").await;
+    let res = c.post_empty(&restore).await;
+    assert_eq!(res.status, 422, "{}", res.text());
+    e.check("undo after more commits", &json(&res), &[]);
+    g.git(&r.work, &["reset", "-q", "--hard", &to]);
+    let res = c.post_empty(&restore).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let undo = json(&res);
+    e.check("undo plan", &undo, &[]);
+    let res = c.apply(&undo).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let undone = json(&res);
+    e.check("applied undo", &undone, &[]);
+    assert_eq!(g.head(&r.work), from);
+    e.check("assets after the undo", &c.assets().await, &[]);
+
+    // Putting the update back, and nothing left to undo.
+    e.check(
+        "backups after the undo",
+        &json(&c.get("/api/backups").await),
+        &[],
+    );
+    let res = c
+        .post_empty(&format!(
+            "/api/backups/{}/restore-plan",
+            undone["backupId"].as_str().unwrap()
+        ))
+        .await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let again = json(&res);
+    e.check("plan that puts the update back", &again, &[]);
+    let res = c.post_empty(&restore).await;
+    assert_eq!(res.status, 422, "{}", res.text());
+    e.check("undo with nothing to restore", &json(&res), &[]);
+    let res = c.apply(&again).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    e.check("applied putting back", &json(&res), &[]);
+    assert_eq!(g.head(&r.work), to);
+
+    e.assert_clean();
+    for code in [
+        "not_updatable",
+        "git_dirty",
+        "git_locked",
+        "git_diverged",
+        "git_no_upstream",
+        "fetch_failed",
+        "stale",
+        "cli_failed",
+        "not_restorable",
+        "unsupported",
+    ] {
+        assert!(e.codes.contains(code), "{code} not seen: {:?}", e.codes);
+    }
+    assert!(e.sentences > 60, "{} sentences", e.sentences);
 }

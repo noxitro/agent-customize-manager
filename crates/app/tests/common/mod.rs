@@ -4,11 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use acm_app::rawhttp::{self, Request, Response};
 use acm_app::server::{self, RunningServer};
+use acm_core::cli::{self, KEPT_VARS};
 use acm_core::market::net::Policy;
 use acm_core::paths::Paths;
 use acm_core::update::GithubBase;
@@ -415,6 +417,176 @@ pub fn install(paths: &Paths, name: &str, repo: &Repo, folder: &str) {
             std::fs::write(f, body).unwrap();
         }
     }
+}
+
+// ---- git working trees reached through links (the updates by git, P5c) ------------
+
+/// A fake home for the updates by git, under cargo's folder for test files
+/// (outside the profile), and the git that builds its repositories. That
+/// git runs with an emptied environment: the fake home as `HOME`, no system
+/// settings, the fake home's `.gitconfig` as the global ones, and a ceiling
+/// that keeps it from looking for a repository above the test's folder.
+/// acm's own git runs with the fake home's environment (`Paths::git_env`).
+/// The remotes are bare repositories in the fake home: nothing reaches the
+/// network, and the real home and its git settings are never read.
+pub struct GitHome {
+    _tmp: tempfile::TempDir,
+    /// The test's folder (the fake home is `root/home`).
+    pub root: PathBuf,
+    pub home: PathBuf,
+    pub paths: Paths,
+    git: PathBuf,
+}
+
+/// The repositories of [`GitHome::repos`].
+pub struct GitRepos {
+    /// The bare remote (`~/remotes/up.git`).
+    pub up: PathBuf,
+    /// The working tree the skills `a` and `b` are read from (`~/src/work`).
+    pub work: PathBuf,
+    /// Another clone of `up` (`~/src/other`), where new commits are made.
+    pub other: PathBuf,
+}
+
+impl GitHome {
+    /// `None` (the test is skipped, and says so) when git is not on `PATH`.
+    pub fn new(prefix: &str) -> Option<GitHome> {
+        let Ok(spec) = cli::resolve_in("git", &cli::SearchEnv::from_process()) else {
+            eprintln!("git が見つからないため飛ばします");
+            return None;
+        };
+        let tmp = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .unwrap();
+        // As it is (not `\\?\`: git does not read settings files given so).
+        let root = tmp.path().to_path_buf();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join(".gitconfig"),
+            "[user]\n\tname = acm test\n\temail = acm-test\n\
+             [init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n",
+        )
+        .unwrap();
+        let paths = Paths::from_home(&home);
+        Some(GitHome {
+            _tmp: tmp,
+            root,
+            home,
+            paths,
+            git: spec.program,
+        })
+    }
+
+    /// git in `dir` with the emptied environment (see the type's docs).
+    pub fn raw(&self, dir: &Path, args: &[&str]) -> Output {
+        let mut c = Command::new(&self.git);
+        c.arg("-C").arg(dir).args(args).env_clear();
+        for k in KEPT_VARS {
+            if let Some(v) = std::env::var_os(k) {
+                c.env(k, v);
+            }
+        }
+        c.env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("XDG_CONFIG_HOME", self.home.join(".config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.home.join(".gitconfig"))
+            .env("GIT_CEILING_DIRECTORIES", &self.root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C");
+        c.output().unwrap()
+    }
+
+    /// [`GitHome::raw`] that must succeed; its output.
+    pub fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let out = self.raw(dir, args);
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    pub fn head(&self, dir: &Path) -> String {
+        self.git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// A commit of `file` with `text` in `dir`.
+    pub fn commit(&self, dir: &Path, file: &str, text: &str) {
+        let p = dir.join(file);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+        self.git(dir, &["add", "-A"]);
+        self.git(dir, &["commit", "-q", "-m", file]);
+    }
+
+    /// The bare remote, the working tree with the skills `a` and `b`
+    /// (pushed, tracking `origin/main`), read by Claude Code through the
+    /// junctions `~/.claude/skills/a` and `b`, and another clone.
+    pub fn repos(&self) -> GitRepos {
+        let up = self.home.join("remotes").join("up.git");
+        let src = self.home.join("src");
+        std::fs::create_dir_all(&up).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        self.git(&up, &["init", "-q", "--bare", "-b", "main"]);
+        let work = src.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        self.git(&work, &["init", "-q", "-b", "main"]);
+        self.commit(&work, "skills/a/SKILL.md", &skill_md("a", "v1"));
+        self.commit(&work, "skills/b/SKILL.md", &skill_md("b", "v1"));
+        self.git(&work, &["remote", "add", "origin", up.to_str().unwrap()]);
+        self.git(&work, &["push", "-q", "-u", "origin", "main"]);
+        self.git(&src, &["clone", "-q", up.to_str().unwrap(), "other"]);
+        for name in ["a", "b"] {
+            let link = self.home.join(".claude").join("skills").join(name);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            junction::create(work.join("skills").join(name), &link).unwrap();
+        }
+        GitRepos {
+            up,
+            work,
+            other: src.join("other"),
+        }
+    }
+
+    /// A commit of `file` with `text` in the other clone, pushed; the new
+    /// commit.
+    pub fn upstream(&self, r: &GitRepos, file: &str, text: &str) -> String {
+        self.commit(&r.other, file, text);
+        self.git(&r.other, &["push", "-q"]);
+        self.head(&r.other)
+    }
+}
+
+/// Every file under `dir` with its size and time of change.
+pub fn listing(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let m = e.metadata().unwrap();
+            if m.is_dir() {
+                todo.push(e.path());
+            } else {
+                out.push((e.path(), m.len(), m.modified().unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Every file of a `.git` folder but its objects.
+pub fn without_objects(dot_git: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+    let objects = dot_git.join("objects");
+    listing(dot_git)
+        .into_iter()
+        .filter(|(p, ..)| !p.starts_with(&objects))
+        .collect()
 }
 
 /// Every file under `dir` (relative path with `/` → bytes).
