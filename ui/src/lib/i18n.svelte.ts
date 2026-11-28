@@ -689,9 +689,13 @@ const en: Record<Key, string> = {
 
 const dict: Record<Lang, Record<Key, string>> = { ja, en };
 
-/** 起動時の言語: acm.exe が index.html に入れた設定 → このブラウザに残した言語 → ブラウザの言語 */
+/**
+ * 起動時の言語: 前のページから持ち越した変更(再読み込みの直前に選んだ言語)→ acm.exe が index.html に
+ * 入れた設定 → このブラウザに残した言語 → ブラウザの言語
+ */
 function initial(): Lang {
-  if (boot.prefs.lang) return boot.prefs.lang;
+  const chosen = boot.carry.lang ?? boot.prefs.lang;
+  if (chosen) return chosen;
   try {
     const saved = localStorage.getItem('acm.lang');
     if (saved === 'ja' || saved === 'en') return saved;

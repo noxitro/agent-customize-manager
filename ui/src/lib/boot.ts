@@ -2,6 +2,7 @@
 // <meta name="acm-prefs">)を同期で読む。i18n.svelte.ts がモジュールを読む時点で言語を決めるので、
 // mount の前に正しい言語になり、ちらつかない。runes は使わない(vite.config.ts の開発用の API も
 // 同じ規則で値を確かめる)。
+// 再読み込みの直前に変えた値は、前のページが sessionStorage に残した持ち越し(carry)で受け取る。
 import type { SortKey } from './filters';
 import type { Kind, MarketKind, MarketSorts, Prefs } from './types';
 
@@ -52,12 +53,55 @@ export function readPrefs(v: unknown): Prefs {
 /** 起動時の設定と、それを acm.exe が渡したか(meta があったか) */
 export interface Boot {
   prefs: Prefs;
+  /**
+   * 前のページが閉じる直前に送った変更(届いたか分からない)。再読み込みでは、新しいページの GET / が
+   * その PATCH より先に届き、meta が古い値になることがある。最初の描画は prefs よりこれを優先する
+   */
+  carry: Prefs;
   /** false なら Vite の開発サーバーか古い acm.exe(GET /api/prefs で 1 回だけ取りに行く) */
   fromServer: boolean;
 }
 
+/** 前のページから次のページへ渡す変更の置き場所(sessionStorage。同じタブの再読み込みだけに残る) */
+const CARRY_KEY = 'acm.prefsPending';
+/** これより古い持ち越しは使わない(ms)。再読み込みなら、新しいページはすぐに読む */
+const CARRY_MS = 10_000;
+
+/** 閉じる直前のページが、届いたか分からない変更を次のページへ渡す(prefs.svelte.ts の pagehide) */
+export function saveCarry(p: Prefs) {
+  try {
+    sessionStorage.setItem(CARRY_KEY, JSON.stringify({ at: Date.now(), prefs: p }));
+  } catch {
+    /* 保存領域が使えなければ渡さない(次のページは meta の値で描く) */
+  }
+}
+
+/** 渡した変更を取り下げる(bfcache から戻り、同じページが続くとき) */
+export function dropCarry() {
+  try {
+    sessionStorage.removeItem(CARRY_KEY);
+  } catch {
+    /* 無視 */
+  }
+}
+
+/** 前のページが渡した変更を読み、消す(無い・壊れた・古いときは空) */
+function takeCarry(): Prefs {
+  try {
+    const raw = sessionStorage.getItem(CARRY_KEY);
+    if (raw === null) return {};
+    sessionStorage.removeItem(CARRY_KEY);
+    const v: unknown = JSON.parse(raw);
+    if (!isObject(v) || typeof v.at !== 'number') return {};
+    const age = Date.now() - v.at;
+    return age >= 0 && age <= CARRY_MS ? readPrefs(v.prefs) : {};
+  } catch {
+    return {};
+  }
+}
+
 function readBoot(): Boot {
-  if (typeof document === 'undefined') return { prefs: {}, fromServer: false };
+  if (typeof document === 'undefined') return { prefs: {}, carry: {}, fromServer: false };
   const meta = document.querySelector<HTMLMetaElement>('meta[name="acm-prefs"]');
   let prefs: Prefs = {};
   if (meta) {
@@ -69,7 +113,7 @@ function readBoot(): Boot {
   }
   const lang = pick(document.documentElement.dataset.acmLang, LANGS);
   if (lang && !prefs.lang) prefs.lang = lang;
-  return { prefs, fromServer: meta !== null };
+  return { prefs, carry: takeCarry(), fromServer: meta !== null };
 }
 
 export const boot: Boot = readBoot();

@@ -1,4 +1,5 @@
 // 偽 HOME の acm.exe で、無効化の差分確認 → 適用 → バックアップから戻す、を画面で行う(日本語の画面)。
+// 代役の CLI が失敗したときの表示(サーバーが分けて返した行・state・写しの場所・CLI の出力)も確かめる。
 // 偽 HOME と acm.exe の起動・終了は support.ts(実 HOME には触れない。CLI は既定で代役)。
 import { expect, test } from '@playwright/test';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -298,5 +299,39 @@ test(`プラグイン: ${REAL_CLI ? '本物の' : '代役の'} claude を偽 HOM
   await expect(restore.getByRole('heading', { name: '適用しました' })).toBeVisible();
   await restore.getByRole('button', { name: '閉じる' }).click();
   expect(JSON.parse(readFileSync(settings, 'utf8')).enabledPlugins['demo@market']).toBe(true);
+  await stopAcm(page, acm!.proc);
+});
+
+test('プラグイン: 代役の CLI が失敗したら、サーバーの文・写しの場所・CLI の出力を分けて出し、設定は変えない', async ({ page }) => {
+  test.skip(REAL_CLI, '代役の CLI の失敗で確かめる');
+  test.setTimeout(120_000);
+  // 名前が fail で始まるプラグインでは、代役の CLI はユーザーフォルダーを含む出力を出して 1 で終わる
+  const settings = addPlugin(home, 'E2E のプラグイン', 'fail-demo');
+  const before = readFileSync(settings);
+  await page.goto(acm!.url);
+  await page.getByRole('tab', { name: /Plugins/ }).click();
+  await page.getByRole('row', { name: /fail-demo/ }).getByRole('switch').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'CLI で無効にする', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: '適用できませんでした' })).toBeVisible({ timeout: 60_000 });
+  const alert = dialog.getByRole('alert');
+  await expect(alert.locator('p').first()).toHaveText(
+    'claude を実行しましたが(終了コード 1)、~/.claude/settings.json の enabledPlugins.fail-demo@market が求めた状態になっていません。',
+  );
+  await expect(alert.getByText('acm は元に戻していません。', { exact: true })).toBeVisible();
+  await expect(alert.getByText(/^書き換える前の設定は ~\/\.acm\/backups\/\d{8}-\d{6}-[0-9a-f]{6} にあります。$/)).toBeVisible();
+  await expect(alert.getByText('CLI の出力', { exact: true })).toBeVisible();
+  const out = alert.locator('code.out');
+  await expect(out).toHaveText('error: could not change "fail-demo@market" (see C:\\Users\\<user>\\AppData\\log.txt)');
+  expect(await out.innerText()).not.toContain('someone');
+  await expect(dialog.getByRole('button', { name: '確かめ直す' })).toHaveCount(0);
+  expect(readFileSync(settings)).toEqual(before);
+
+  // 「バックアップを開く」: 一覧が開き、いまの切り替えの記録が並ぶ
+  await dialog.getByRole('button', { name: 'バックアップを開く' }).click();
+  const list = page.getByRole('dialog', { name: 'バックアップ' });
+  await expect(list.getByText('「fail-demo」を Claude Code で無効にする', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(list).toBeHidden();
   await stopAcm(page, acm!.proc);
 });

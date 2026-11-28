@@ -14,9 +14,4 @@ export function textKey(v: Text | null | undefined): string {
   return v == null ? '' : v.ja;
 }
 
-/** 受け取った値が文か(ja と en を文字列で持つオブジェクト) */
-export function isText(v: unknown): v is Text {
-  if (v == null || typeof v !== 'object') return false;
-  const o = v as Record<string, unknown>;
-  return typeof o.ja === 'string' && typeof o.en === 'string';
-}
+// 受け取った値が文かどうか(isText)は problem.ts にある(node のテストから読めるように、runes を読まない側に置く)

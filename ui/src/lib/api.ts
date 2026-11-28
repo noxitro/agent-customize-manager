@@ -10,26 +10,11 @@ import type {
   Prefs,
 } from './types';
 import { readPrefs } from './boot';
-import { isText, type Text } from './text';
+import { readProblem, type Problem } from './problem';
 
 export class AuthError extends Error {}
 
-/**
- * 失敗の中身(サーバーのエラーの本文)。
- * lines: 何が起きたか(1 文ずつ。先頭を太字にする)/ state: acm がどうしたか /
- * left: 元に戻していないパス(~ 形式)/ backup: 書き換える前の写しがどこにあるかの文 /
- * backupDir: その場所(~ 形式)/ cliOutput: CLI の出力(訳さない)
- */
-export interface Problem {
-  lines: Text[];
-  state?: Text;
-  left: string[];
-  backup?: Text;
-  backupDir?: string;
-  cliOutput?: string;
-}
-
-/** 書き込みの API が返した失敗(code はサーバーの error) */
+/** 書き込みの API が返した失敗(code はサーバーの error。本文の読み方は problem.ts) */
 export class WriteError extends Error {
   constructor(
     public code: string,
@@ -37,27 +22,6 @@ export class WriteError extends Error {
   ) {
     super(code);
   }
-}
-
-const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
-const textOf = (v: unknown): Text | undefined => (isText(v) ? v : undefined);
-
-/**
- * エラーの本文を読む。行ごとの文(lines)を使い、無いときだけ全文(message)を 1 行にする
- * (acm のエラーは必ず lines を持つ。これは形の崩れた本文への備え)。
- */
-function readError(data: Record<string, unknown>): WriteError {
-  const message = textOf(data.message);
-  const lines = Array.isArray(data.lines) ? data.lines.filter(isText).filter((l) => l.ja !== '' || l.en !== '') : [];
-  const problem: Problem = {
-    lines: lines.length ? lines : message ? [message] : [],
-    state: textOf(data.state),
-    left: Array.isArray(data.left) ? data.left.filter((p): p is string => typeof p === 'string') : [],
-    backup: textOf(data.backup),
-    backupDir: str(data.backupDir),
-    cliOutput: str(data.cliOutput),
-  };
-  return new WriteError(str(data.error) ?? 'internal', problem);
 }
 
 async function req(path: string, init?: RequestInit): Promise<Response> {
@@ -94,7 +58,10 @@ async function write<T>(path: string, body?: unknown): Promise<T> {
   }
   if (res.status === 401) throw new AuthError('unauthorized');
   const data: unknown = await res.json().catch(() => ({}));
-  if (!res.ok) throw readError(data !== null && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : {});
+  if (!res.ok) {
+    const { code, problem } = readProblem(data);
+    throw new WriteError(code, problem);
+  }
   return data as T;
 }
 

@@ -56,29 +56,40 @@ export function makeHome(opts: HomeOptions = {}): string {
   return home;
 }
 
+/** 読めれば JSON の中身、無ければ fallback */
+function readJson<T>(path: string, fallback: T): T {
+  return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as T) : fallback;
+}
+
 /**
- * ディレクトリの marketplace から入れた user のプラグイン demo を偽 HOME に置く(有効の状態)。
- * 返り値は Claude Code の settings.json のパス。
+ * ディレクトリの marketplace から入れた user のプラグイン name(既定は demo)を偽 HOME に置く(有効の状態)。
+ * 何度呼んでも、前に置いたプラグインは残る。代役の CLI は、名前が fail で始まるプラグインで失敗する
+ * (例: fail-demo。cli_stub/stub.js)。返り値は Claude Code の settings.json のパス。
  */
-export function addPlugin(home: string, description: string): string {
+export function addPlugin(home: string, description: string, name = 'demo'): string {
   const c = join(home, '.claude');
   const market = join(c, 'plugins/marketplaces/market');
-  const install = join(c, 'plugins/cache/market/demo/1.0.0');
-  write(join(install, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'demo', version: '1.0.0', description }));
-  write(
-    join(market, '.claude-plugin/marketplace.json'),
-    JSON.stringify({ name: 'market', owner: { name: 'x' }, plugins: [{ name: 'demo', source: './plugins/demo', description: 'E2E' }] }),
-  );
-  write(
-    join(c, 'plugins/installed_plugins.json'),
-    JSON.stringify({ version: 2, plugins: { 'demo@market': [{ scope: 'user', installPath: install, version: '1.0.0', installedAt: '2026-01-01T00:00:00.000Z', lastUpdated: '2026-01-01T00:00:00.000Z' }] } }),
-  );
+  const install = join(c, 'plugins/cache/market', name, '1.0.0');
+  const key = `${name}@market`;
+  write(join(install, '.claude-plugin/plugin.json'), JSON.stringify({ name, version: '1.0.0', description }));
+  type Listing = { name: string; owner: { name: string }; plugins: { name: string; source: string; description: string }[] };
+  const listing = join(market, '.claude-plugin/marketplace.json');
+  const ml = readJson<Listing>(listing, { name: 'market', owner: { name: 'x' }, plugins: [] });
+  ml.plugins = [...ml.plugins.filter((p) => p.name !== name), { name, source: `./plugins/${name}`, description: 'E2E' }];
+  write(listing, JSON.stringify(ml));
+  const installed = join(c, 'plugins/installed_plugins.json');
+  const ip = readJson<{ version: number; plugins: Record<string, unknown> }>(installed, { version: 2, plugins: {} });
+  ip.plugins[key] = [{ scope: 'user', installPath: install, version: '1.0.0', installedAt: '2026-01-01T00:00:00.000Z', lastUpdated: '2026-01-01T00:00:00.000Z' }];
+  write(installed, JSON.stringify(ip));
   write(
     join(c, 'plugins/known_marketplaces.json'),
     JSON.stringify({ market: { source: { source: 'directory', path: market }, installLocation: market, lastUpdated: '2026-01-01T00:00:00.000Z' } }),
   );
+  // makeHome の settings.json に足す(書き方は 2 字下げと末尾の改行。前と同じバイト列になる)
   const settings = join(c, 'settings.json');
-  write(settings, '{\n  "model": "sonnet",\n  "enabledPlugins": {\n    "demo@market": true\n  }\n}\n');
+  const s = readJson<{ enabledPlugins?: Record<string, boolean> }>(settings, {});
+  s.enabledPlugins = { ...s.enabledPlugins, [key]: true };
+  write(settings, JSON.stringify(s, null, 2) + '\n');
   return settings;
 }
 

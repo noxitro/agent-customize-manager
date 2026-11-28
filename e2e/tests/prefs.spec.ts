@@ -1,10 +1,12 @@
 // 画面の設定(言語・種類タブ・並べ替え)の保存: acm.exe が ~/.acm/prefs.json に書き、次の起動では
 // index.html に入れて返すので、最初の描画から保存した言語で出る。
 // - 起動しただけでは PATCH を送らず、prefs.json も作らない
+// - PATCH の本文は、変えたキーだけ(ほかのページで変えたキーを上書きしない)
 // - 変えた直後に「終了」しても、送り切ってから止まる
+// - 変えた直後に再読み込みしても、新しいページは変えた値で描き、見えている値と違う方を選べば保存される
 // - 狭い幅でも、保存した種類タブ(と行の上の数字キーで選んだタブ)は、横にあふれた帯の見える位置に出る
 // どの段階でも CSP の違反(securitypolicyviolation)が無いこと。
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Page, type Request } from '@playwright/test';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { addPlugin, makeHome, startAcm, stopAcm, write, type Acm } from './support';
@@ -64,27 +66,34 @@ async function cspViolations(page: Page): Promise<string[]> {
   return page.evaluate(() => (window as unknown as { __csp: string[] }).__csp);
 }
 
-/** /api/prefs への PATCH を数える */
-function countPatches(page: Page): () => number {
-  let n = 0;
+const isPrefsPatch = (r: Request) => r.method() === 'PATCH' && new URL(r.url()).pathname === '/api/prefs';
+
+/** /api/prefs への PATCH の本文を、送った順に集める(再読み込みの後も同じページで集め続ける) */
+function patchBodies(page: Page): Record<string, unknown>[] {
+  const bodies: Record<string, unknown>[] = [];
   page.on('request', (r) => {
-    if (r.method() === 'PATCH' && new URL(r.url()).pathname === '/api/prefs') n++;
+    if (isPrefsPatch(r)) bodies.push(r.postDataJSON() as Record<string, unknown>);
   });
-  return () => n;
+  return bodies;
+}
+
+/** acm.exe がいま持っている設定(GET /api/prefs。ページのセッションで読む) */
+function serverPrefs(page: Page): Promise<Record<string, unknown>> {
+  return page.evaluate(() => fetch('/api/prefs', { cache: 'no-store' }).then((r) => r.json() as Promise<Record<string, unknown>>));
 }
 
 test('起動して何もしなければ、PATCH は 0 件で prefs.json も作らない', async ({ page }) => {
   await watch(page);
-  const patches = countPatches(page);
+  const patches = patchBodies(page);
   const acm = await launch();
   await page.goto(acm.url);
   await expect(page.getByRole('row', { name: /e2e-skill/ })).toBeVisible();
   // まとめて送るまでの待ち(300 ms)より長く待つ
   await page.waitForTimeout(1000);
-  expect(patches()).toBe(0);
+  expect(patches).toEqual([]);
   expect(existsSync(prefsFile())).toBe(false);
   await stopAcm(page, acm.proc);
-  expect(patches()).toBe(0);
+  expect(patches).toEqual([]);
   expect(existsSync(prefsFile())).toBe(false);
   expect(await cspViolations(page)).toEqual([]);
 });
@@ -99,20 +108,27 @@ async function freshPage(browser: Browser): Promise<Page> {
 
 test('EN・種類タブ・並べ替えは、終了して起動し直しても最初の描画から戻る', async ({ page, browser }) => {
   await watch(page);
+  const bodies = patchBodies(page);
   const acm = await launch();
   await page.goto(acm.url);
   await expect(page.getByRole('row', { name: /e2e-skill/ })).toBeVisible();
 
-  // EN を押すと、PATCH が 200 で返り、prefs.json の lang が en になる
-  const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === '/api/prefs');
+  // EN を押すと、PATCH が 200 で返り、prefs.json の lang が en になる。本文は変えたキー(lang)だけ
+  const saved = page.waitForResponse((r) => isPrefsPatch(r.request()));
   await page.getByRole('button', { name: 'EN', exact: true }).click();
-  expect((await saved).status()).toBe(200);
-  expect(readPrefs()).toMatchObject({ lang: 'en' });
+  const res = await saved;
+  expect(res.status()).toBe(200);
+  expect(res.request().postDataJSON()).toEqual({ lang: 'en' });
+  expect(readPrefs()).toEqual({ version: 1, lang: 'en' });
 
   // 種類タブを MCP、並べ替えを名前順に
   await page.getByRole('tab', { name: /MCP/ }).click();
   await page.getByRole('combobox', { name: 'Sort' }).selectOption('name');
-  await expect.poll(readPrefs).toMatchObject({ lang: 'en', kind: 'mcp', sort: 'name' });
+  await expect.poll(readPrefs).toEqual({ version: 1, lang: 'en', kind: 'mcp', sort: 'name' });
+  // 後の PATCH も変えたキーだけ(lang は送り直さない。300 ms でまとめるので、kind と sort は 1 つの本文に入ることがある)
+  await expect.poll(() => Object.assign({}, ...bodies.slice(1))).toEqual({ kind: 'mcp', sort: 'name' });
+  expect(bodies[0]).toEqual({ lang: 'en' });
+  for (const b of bodies.slice(1)) expect(Object.keys(b).every((k) => k === 'kind' || k === 'sort'), JSON.stringify(b)).toBe(true);
   expect(await cspViolations(page)).toEqual([]);
   await stopAcm(page, acm.proc, 'en');
 
@@ -151,6 +167,74 @@ test('変えた直後に「終了」しても、変更は保存される', async
   await stopAcm(page, acm.proc, 'en');
   expect(readPrefs()).toMatchObject({ lang: 'en', kind: 'agent' });
   expect(await cspViolations(page)).toEqual([]);
+});
+
+test('変えた直後に再読み込みしても、新しいページは変えた値で描き、見えている値と違う方を選べば保存される', async ({ page }) => {
+  // 言語は保存済み(ja)から変える。種類タブは保存の無い状態から変える
+  write(prefsFile(), JSON.stringify({ version: 1, lang: 'ja' }) + '\n');
+  await watch(page);
+  const bodies = patchBodies(page);
+  const acm = await launch();
+  await page.goto(acm.url);
+  await expect(page.getByRole('row', { name: /e2e-skill/ })).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
+
+  // 言語: EN を押し、まとめて送るまでの待ち(300 ms)の間に読み込み直す。新しいページの GET / は古い
+  // ページの PATCH より先に届きうる(meta は ja のまま)が、画面は EN で描き、acm.exe とファイルも en になる
+  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Quit' })).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await expect(page.getByRole('button', { name: 'EN', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => serverPrefs(page)).toMatchObject({ lang: 'en' });
+  await expect.poll(readPrefs).toMatchObject({ lang: 'en' });
+  // 見えている EN と違う「日本語」を押すと、保存済みの比べる相手が en なので送られる
+  const toJa = page.waitForResponse((r) => isPrefsPatch(r.request()) && r.request().postDataJSON()?.lang === 'ja');
+  await page.getByRole('button', { name: '日本語', exact: true }).click();
+  expect((await toJa).status()).toBe(200);
+  await expect.poll(readPrefs).toMatchObject({ lang: 'ja' });
+  await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
+
+  // 種類タブ: Agents を押してすぐに読み込み直す。新しいページは Agents で描く
+  await page.getByRole('tab', { name: /Agents/ }).click();
+  await page.reload();
+  await expect(page.getByRole('tab', { name: /Agents/ })).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(() => serverPrefs(page)).toMatchObject({ kind: 'agent' });
+  await expect.poll(readPrefs).toMatchObject({ kind: 'agent' });
+  // 見えている Agents と違う Skills を押すと、送られる(本文は kind だけ)
+  const toSkill = page.waitForResponse((r) => isPrefsPatch(r.request()) && r.request().postDataJSON()?.kind === 'skill');
+  await page.getByRole('tab', { name: /Skills/ }).click();
+  const res = await toSkill;
+  expect(res.status()).toBe(200);
+  expect(res.request().postDataJSON()).toEqual({ kind: 'skill' });
+  await expect.poll(readPrefs).toMatchObject({ lang: 'ja', kind: 'skill' });
+  // どの PATCH も、そのとき変えたキーだけ(送り直しも含めて lang と kind のどちらか)
+  for (const b of bodies) expect(Object.keys(b).length === 1 && ('lang' in b || 'kind' in b), JSON.stringify(b)).toBe(true);
+  expect(await cspViolations(page)).toEqual([]);
+  await stopAcm(page, acm.proc);
+});
+
+test('2 つのページ: 変えたキーだけを送るので、片方で変えた並べ替えを、もう片方の言語の切り替えで消さない', async ({ page }) => {
+  await watch(page);
+  const acm = await launch();
+  await page.goto(acm.url);
+  await expect(page.getByRole('row', { name: /e2e-skill/ })).toBeVisible();
+  // 同じブラウザの文脈で 2 つ目のページを開く(セッションの cookie を共有する)
+  const other = await page.context().newPage();
+  await other.goto(new URL('/', acm.url).href);
+  await expect(other.getByRole('row', { name: /e2e-skill/ })).toBeVisible();
+
+  // B で並べ替えを名前順にし、保存されるまで待つ
+  const sorted = other.waitForResponse((r) => isPrefsPatch(r.request()));
+  await other.getByRole('combobox', { name: '並べ替え' }).selectOption('name');
+  expect((await sorted).request().postDataJSON()).toEqual({ sort: 'name' });
+  // A(並べ替えを読み直していない)で EN を押す。本文は lang だけなので、B の並べ替えは残る
+  const lang = page.waitForResponse((r) => isPrefsPatch(r.request()));
+  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  expect((await lang).request().postDataJSON()).toEqual({ lang: 'en' });
+  expect(readPrefs()).toEqual({ version: 1, lang: 'en', sort: 'name' });
+  await other.close();
+  await stopAcm(page, acm.proc, 'en');
 });
 
 /** 選ばれた種類タブが、タブの帯(tablist)の矩形の内側にあるか。帯が横にあふれているか(確かめる意味があるか)も返す */

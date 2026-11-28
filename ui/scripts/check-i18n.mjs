@@ -5,6 +5,8 @@
 //    画面の文は辞書に置く(サーバーの文は {ja, en} で受けて tx() で出す)。
 //    言語の自称のように残す必要がある行は、行末に「// i18n-allow: 理由」を書く。
 // 3. 句点で文を分けたり、CLI の出力を文字列で探したりする古い処理が残っていないこと。
+// 4. .svelte(<style> を除く)で、サーバーの文({ja, en})の .ja を直接読んでいないこと。画面の言語で
+//    選ぶ tx() を通す(.ja を直接描くと、英語の画面に日本語が出る。リテラルが無いので 2 では捕まらない)。
 // runes があるので i18n.svelte.ts は import せず、ファイルを文字列として読む。
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -18,6 +20,11 @@ const I18N = join(src, 'lib', 'i18n.svelte.ts');
 const JP = /[　-ヿ㐀-䶿一-鿿＀-￯]/;
 /** 古い処理の目印(ソースに残っていたら落とす) */
 const FORBIDDEN = [/\bCLI_MARK\b/];
+/** .svelte で文の日本語を直接読む書き方(x.ja・x?.ja・f().ja・a[i].ja) */
+const DIRECT_JA = /[\w$)\]]\??\.ja\b/;
+
+/** <style> の中を空白にする(改行は残す)。CSS のクラス名 .ja などを 4 の検査に掛けない */
+const blankStyle = (text) => text.replace(/<style\b[^>]*>[\s\S]*?<\/style>/g, (m) => m.replace(/[^\n]/g, ' '));
 
 const problems = [];
 const rel = (p) => relative(root, p).replaceAll('\\', '/');
@@ -135,17 +142,21 @@ for (const [key, { value, line }] of enDict) {
 }
 for (const key of jaDict.keys()) if (!enDict.has(key)) problems.push(`${rel(I18N)}: ja の '${key}' が en にありません`);
 
-// ---- 2・3. 辞書の外の日本語と、古い処理 ----
+// ---- 2・3・4. 辞書の外の日本語と、古い処理と、.ja の直接の読み ----
 for (const file of walk(src)) {
   if (file === I18N) continue;
   const text = readFileSync(file, 'utf8');
-  const stripped = file.endsWith('.svelte') ? stripSvelte(text) : blankComments(text, 'script');
+  const svelte = file.endsWith('.svelte');
+  const stripped = svelte ? stripSvelte(text) : blankComments(text, 'script');
   const lines = text.split('\n');
+  const noStyle = svelte ? blankStyle(stripped).split('\n') : [];
   stripped.split('\n').forEach((line, k) => {
     if (lines[k]?.includes('i18n-allow')) return;
     const at = `${rel(file)}:${k + 1}`;
     if (JP.test(line)) problems.push(`${at}: 辞書の外に日本語があります: ${line.trim()}`);
     for (const re of FORBIDDEN) if (re.test(line)) problems.push(`${at}: 古い処理が残っています(${re.source}): ${line.trim()}`);
+    if (svelte && DIRECT_JA.test(noStyle[k] ?? ''))
+      problems.push(`${at}: 文の .ja を直接読んでいます(tx() で画面の言語の文を選ぶ): ${line.trim()}`);
   });
 }
 

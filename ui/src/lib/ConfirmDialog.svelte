@@ -2,8 +2,9 @@
   import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
-  import { AuthError, WriteError, applyPlan, type Problem } from './api';
-  import { t, type Key } from './i18n.svelte';
+  import { AuthError, WriteError, applyPlan } from './api';
+  import { t } from './i18n.svelte';
+  import { errorView, isRetryable, type Problem } from './problem';
   import { tx } from './text';
   import { HARNESS_NAME, type ApplyResult, type Plan } from './types';
 
@@ -100,52 +101,13 @@
   }
 
   /** 作り直せば通る失敗(ファイルが変わった・期限切れ) */
-  const retryable = $derived(
-    err != null && ['stale', 'digest_mismatch', 'plan_not_found'].includes(err.code),
-  );
+  const retryable = $derived(err != null && isRetryable(err.code));
 
   /**
-   * 画面の文で言い換える失敗。サーバーの state(「元に戻しました」「計画を作り直してください」)は
-   * 言い換えや「確かめ直す」のボタンと重なるので、これらのコードでは出さない
+   * 失敗の描き方(problem.ts の errorView。どのコードを画面の文で言い換えるか、サーバーの state を
+   * 出すか、「バックアップを開く」を出すか)。t と tx は画面の言語を読むので、言語を替えると描き直る
    */
-  const KNOWN: Record<string, Key> = {
-    stale: 'cf.err.stale',
-    verify_failed: 'cf.err.verify',
-    digest_mismatch: 'cf.err.expired',
-    plan_not_found: 'cf.err.expired',
-    network: 'cf.err.network',
-  };
-
-  /**
-   * 失敗の描き方。サーバーが分けて返した順(何が起きたか → acm がどうしたか → 戻していないパス →
-   * 写しの場所 → CLI の出力)に、1 文ずつ別の行と枠で出す(句点では分けない)。先頭の行だけを太字にする。
-   * 文を選ぶ順は、知っているコードの言い換え → サーバーの lines → 「理由は分かりませんでした」
-   */
-  const errView = $derived.by(() => {
-    if (!err) return null;
-    const p = err.problem;
-    const lines = p.lines.map(tx).filter(Boolean);
-    let head: string;
-    let detail: string[];
-    let state = '';
-    if (err.code === 'stale') {
-      // ファイルが変わった・CLI の起動先が変わったの両方がこのコード。どちらかはサーバーの行が言う
-      head = lines[0] ?? t('cf.err.stale');
-      detail = [...lines.slice(1), t('cf.err.staleNothing')];
-    } else if (err.code === 'verify_failed') {
-      // どのファイルが違ったかは、サーバーの行が言う
-      head = t('cf.err.verify');
-      detail = lines;
-    } else if (KNOWN[err.code]) {
-      head = t(KNOWN[err.code]);
-      detail = [];
-    } else {
-      head = lines[0] ?? t('cf.err.unknown');
-      detail = lines.slice(1);
-      state = tx(p.state);
-    }
-    return { head, detail, state, left: p.left, backup: tx(p.backup), out: p.cliOutput ?? '', backupDir: p.backupDir };
-  });
+  const errView = $derived(err ? errorView(err.code, err.problem, t, tx) : null);
 
   const stateText = (v: boolean | null | undefined, after: boolean) =>
     v === true ? t('cf.state.on') : v === false ? t('cf.state.off') : after ? t('cf.state.unknown') : t('cf.state.was');

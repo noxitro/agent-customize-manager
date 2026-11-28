@@ -4,13 +4,18 @@
 // - 値が保存済みと同じなら送らない。起動しただけでは 1 件も送らない(prefs.json も作らせない)。
 // - 変更は 300 ms まとめて送る。「終了」の前は送り切ってから止め(flushPrefs)、タブを閉じるとき
 //   (pagehide)は残りをすぐに送る(PATCH は keepalive なので、閉じた後も届く)。
+// - 再読み込み: 新しいページの GET / は、古いページの pagehide の PATCH より先に届くことがあり、
+//   meta が変える前の値になる。そこで pagehide では、届いたか分からない差分(送っている最中のものと
+//   残り)を sessionStorage にも書き(boot.ts の carry)、新しいページはそれを meta に重ねて最初から描き、
+//   meta と違うキーだけをすぐに送り直す(同じ値を二度送っても害はない)。送り直している間は、それを
+//   保存済みとみなして比べるので、見えている値を選び直したときに送り漏らさない。
 // - 失敗は 401 を含めて黙って捨てる(期限切れの画面にはしない)。API が無い(古い acm.exe)と分かったら、以後は送らない。
 // - 起動時の値は、acm.exe が index.html に入れた meta(boot.ts)から同期で取る。meta が無い
 //   (Vite の開発サーバー)ときだけ、GET /api/prefs を 1 回だけ呼ぶ(loaded)。
 // 保存しないもの: view(探索を開いたまま起動すると、起動しただけで通信する)、検索語と絞り込み
 // (検出されなくなったハーネスで絞ったまま起動すると、行が理由も示されずに消える)。
 import { fetchPrefs, patchPrefs } from './api';
-import { boot, MARKET_SORTS } from './boot';
+import { boot, dropCarry, MARKET_SORTS, saveCarry } from './boot';
 import type { SortKey } from './filters';
 import { applyLang, i18n, type Lang } from './i18n.svelte';
 import type { MarketSort } from './market.svelte';
@@ -30,6 +35,8 @@ const MARKET_SORT_DEFAULT = 'name';
 
 /** 最後に保存できた状態(サーバーが返した全体) */
 let saved: Prefs = boot.prefs;
+/** 前のページから持ち越した変更のうち、meta(保存済み)と違うもの。読み込んだらすぐに送り直す */
+const carried = changedFrom(saved, boot.carry);
 /** 送っている最中の差分(返事が来るまでは、保存済みとみなして比べる) */
 let sending: Prefs | null = null;
 /** まだ送っていない差分 */
@@ -38,8 +45,8 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let inflight: Promise<void> | null = null;
 /** API が無い(404・405)と分かった */
 let unavailable = false;
-/** この画面で利用者が言語を選んだ(後から読んだ設定で上書きしない) */
-let langChosen = false;
+/** この画面で利用者が言語を選んだ(後から読んだ設定で上書きしない。持ち越した言語も利用者が選んだもの) */
+let langChosen = carried.lang !== undefined;
 
 function merge(a: Prefs, b: Prefs): Prefs {
   const out: Prefs = { ...a, ...b };
@@ -48,6 +55,21 @@ function merge(a: Prefs, b: Prefs): Prefs {
 }
 
 const isEmpty = (p: Prefs) => Object.keys(p).length === 0;
+
+/** p のうち、was(保存済み。無いキーは既定)と値が違うキーだけ。探索の並べ替えは種類ごとに比べる */
+function changedFrom(was: Prefs, p: Prefs): Prefs {
+  const out: Prefs = {};
+  if (p.lang && p.lang !== was.lang) out.lang = p.lang;
+  if (p.kind && p.kind !== (was.kind ?? DEFAULTS.kind)) out.kind = p.kind;
+  if (p.sort && p.sort !== (was.sort ?? DEFAULTS.sort)) out.sort = p.sort;
+  if (p.marketKind && p.marketKind !== (was.marketKind ?? DEFAULTS.marketKind)) out.marketKind = p.marketKind;
+  const ms: Record<string, string> = {};
+  for (const [k, v] of Object.entries(p.marketSort ?? {})) {
+    if (v && v !== (was.marketSort?.[k as MarketKind] ?? MARKET_SORT_DEFAULT)) ms[k] = v;
+  }
+  if (Object.keys(ms).length) out.marketSort = ms as MarketSorts;
+  return out;
+}
 
 /** 比べる相手: 保存できた状態に、送っている最中の差分を重ねたもの */
 const base = (): Prefs => (sending ? merge(saved, sending) : saved);
@@ -134,6 +156,8 @@ export function setMarketSort(kind: MarketKind, sort: MarketSort) {
 }
 
 async function loadOnce(): Promise<Prefs | null> {
+  // 持ち越した変更を送り直している最中なら、届いてから読む(読んだ値が送る前の値にならないように)
+  while (inflight) await inflight;
   const r = await fetchPrefs();
   if (!r.ok) {
     if (r.missing) unavailable = true;
@@ -145,6 +169,13 @@ async function loadOnce(): Promise<Prefs | null> {
   return saved;
 }
 
+// 前のページから持ち越した変更を、待たずに送り直す。送っている間は保存済みとみなす(base)ので、
+// 最初の描画(current)もこの値になり、見えている値を選び直しても差分にならない
+if (!isEmpty(carried)) {
+  sending = carried;
+  inflight = send(carried);
+}
+
 /**
  * 開発サーバーで後から読んだ設定(読めなければ null)。meta で受け取ったときは読みに行かず、すぐに null。
  * App.svelte は、利用者がまだ変えていない値だけをこれで置き換える
@@ -152,13 +183,24 @@ async function loadOnce(): Promise<Prefs | null> {
 export const loaded: Promise<Prefs | null> = boot.fromServer ? Promise.resolve(null) : loadOnce();
 
 if (typeof window !== 'undefined') {
-  // タブを閉じる・移る: 待たずに残りを送る(keepalive の PATCH。sendBeacon は POST しか送れない)
+  // タブを閉じる・移る・読み込み直す: 待たずに残りを送る(keepalive の PATCH。sendBeacon は POST しか送れない)
   window.addEventListener('pagehide', () => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
-    if (unavailable || isEmpty(pending)) return;
+    if (unavailable) return;
+    // 再読み込みでは、次のページの GET / がこの PATCH(と送っている最中の PATCH)より先に届き、
+    // meta が古い値になることがある。届いたか分からない差分を次のページへ渡す
+    const unsure = sending ? merge(sending, pending) : pending;
+    if (!isEmpty(unsure)) saveCarry(unsure);
+    if (isEmpty(pending)) return;
     const diff = pending;
     pending = {};
+    // このページが bfcache で残るときのために、送った値を保存済みとみなす
+    saved = merge(saved, diff);
     void patchPrefs(diff);
+  });
+  // bfcache から戻った: 同じページが続くので、次のページへ渡した変更は取り下げる
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) dropCarry();
   });
 }
