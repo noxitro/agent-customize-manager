@@ -28,6 +28,10 @@
 //!    in a sentence. The English uses the curly quotes and apostrophe
 //!    (`“ ” ’`), as the screen's dictionary does.
 //! 5. Logs stay in Japanese: a [`Text`] goes to a log as `t.ja()`.
+//! 6. Dates and times are not part of a sentence (no `{date}` or
+//!    `{time}`): they travel as ISO 8601 fields and the screen writes them
+//!    in its own language and time zone. A command for the person to run
+//!    is not a [`Text`] (it is not translated; see [`update::manual`]).
 //!
 //! Glossary (the English follows the UI's own dictionary):
 //!
@@ -50,6 +54,25 @@
 //! | 書き換えません / 読みません | acm does not rewrite it / acm does not read it |
 //! | 見つかりません | was not found |
 //! | 形式が正しくありません | is not valid {kind} |
+//! | 更新する | Update (titles) |
+//! | 更新を確認 | check for updates |
+//! | 更新あり / 最新 | outdated / up to date |
+//! | 更新元 / 更新元不明 | update source / unknown source |
+//! | 取得元 / 上流 | source / the source (where a skill is fetched from) |
+//! | 確認できませんでした | could not check |
+//! | acm では確かめません | acm does not check it |
+//! | acm では確かめられません / acm では更新できません | acm cannot check it / acm cannot update it |
+//! | 手元の版 / 新しい版 / 違う版 | installed version / newer version / a different version |
+//! | 手元の写し(marketplace の) | the local copy (of the marketplace) |
+//! | 問い合わせます | acm asks … / git asks … |
+//! | 許可リスト | allow list |
+//! | 作業ツリー | working tree |
+//! | 未コミットの変更 | uncommitted changes |
+//! | 早送り | fast-forward |
+//! | 回数の上限 | rate limit |
+//! | 手で実行するコマンド | command to run yourself |
+//!
+//! The sentences of the updates are in [`update`].
 //!
 //! What does not compile (on purpose):
 //!
@@ -109,6 +132,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::HarnessId;
 
 pub mod common;
+pub mod update;
 
 /// A sentence in Japanese and English. It has no `Display` on purpose:
 /// pick a language with [`Text::ja`], [`Text::en`] or [`Text::pick`].
