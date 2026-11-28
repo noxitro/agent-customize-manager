@@ -132,8 +132,17 @@
     if (applyable) onupdate();
     else oncheck();
   }
-  /** 操作の欄の注意: 更新するときは取得して見せること、確認するときは通信の予告 */
-  const updNote = $derived(!updButton || checking === 'this' ? '' : applyable ? t('detail.updateNote') : tx(asset.updateInfo?.network));
+  /**
+   * 操作の欄の注意: 更新するときは取得して見せること(git は、確認の画面を開くと git がコミットを取得して
+   * .git に書くこと)、確認するときは通信の予告
+   */
+  const updNote = $derived(
+    !updButton || checking === 'this'
+      ? ''
+      : applyable
+        ? t(asset.updateInfo?.method === 'git' ? 'detail.updateNoteGit' : 'detail.updateNote')
+        : tx(asset.updateInfo?.network),
+  );
 
   const sw = $derived(switchableReaders(asset));
   const all = $derived(switchState(asset));

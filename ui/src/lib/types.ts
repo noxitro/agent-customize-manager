@@ -127,13 +127,37 @@ export interface UpdatePlanView {
     /** 増える・変わる実行できるファイル */
     executables: string[];
   };
-  /** git のコミット(題は訳さない) */
+  /** git のコミット(最大 50 件。題は訳さない)。count が list より多ければ、残りは「ほかに n 件」 */
   commits?: { count: number; list: { sha: string; subject: string }[] };
   network: { host: string; what: Text; count?: number }[];
+  /** 中身の注意(git では、SKILL.md の name が変わる skill もここに入る) */
   cautions: Text[];
+  /** 同じ更新で変わる、ほかの資産の id(git の作業ツリーの下で acm が一覧に出しているもの) */
   affectedAssets?: string[];
   /** acm が一覧に出していないファイルで、ほかに変わる数(git) */
   otherFiles?: number;
+  /**
+   * git の作業ツリーの更新(method が git のとき。段 2 のサーバーが送る)。
+   * 段 1 のサーバーは送らないので、画面は無くても描ける(無い欄の段は出さない)
+   */
+  git?: GitPlanView;
+}
+
+/**
+ * git の更新の計画の中身(UpdatePlanView.git)。パスは作業ツリーからの相対パス(/ 区切り)、toplevel は ~ 形式。
+ * 値(URL・コマンド)は送らない
+ */
+export interface GitPlanView {
+  /** 作業ツリー(toplevel)。git が書き換えるリンク先の実体 */
+  toplevel: string;
+  /** 早送りする枝 */
+  branch: string;
+  /** 作業ツリーにフック(.sample でないファイル)がある。acm は動かさない */
+  hooks?: boolean;
+  /** git がプログラムを動かす・読む先を変える設定(core.sshCommand・credential.*・filter.* など)の名前と範囲。値は出さない */
+  config?: { scope: string; name: string }[];
+  /** 実行できる印(mode 100755)が変わるファイル。executable: 実行できるようになる(足されるものも含む) */
+  modes?: { path: string; executable: boolean }[];
 }
 
 export interface Reader {
@@ -399,6 +423,11 @@ export interface Backup {
   restorable?: boolean;
   /** 戻せない理由 */
   reason?: Text;
+  /**
+   * git の作業ツリーの更新の記録(段 2。ファイルは写さないので files は空)。toplevel は ~ 形式、from・to は 7 桁。
+   * 段 1 のサーバーは送らない(無ければ「写したファイルはありません」とだけ出す)
+   */
+  git?: { toplevel: string; branch?: string; from: string; to: string };
   title: Text;
   /** applied / rolledBack / failed / pending */
   status: string;

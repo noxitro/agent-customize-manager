@@ -2,6 +2,8 @@
 // 更新(P5)の状態は、どれも 1 つ以上の資産で見られる: 更新あり・最新・未確認・確認できなかった・前回の確認分・
 // 無効の資産の更新あり・確かめられない・更新できない(手で実行するコマンド)・git・プラグイン(Claude・Copilot・Codex)・
 // プラグインに含まれるもの(親を写す)・更新元不明。確認と更新の代役は write-fixtures.ts。
+// git(段 2): 同じ作業ツリーの 2 つの skill(commit-style・review-style。早送りで更新できる)・履歴が分かれた
+// skill(shell-helpers。理由と手で実行するコマンド)・確認できなかった skill(notes-sync。分離 HEAD)。
 import type { Text } from '../src/lib/text';
 import type {
   Asset,
@@ -27,10 +29,27 @@ export const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOS
 export const NET_GITHUB = text('GitHub(api.github.com)に 1 回問い合わせます', 'acm asks GitHub (api.github.com) once');
 export const NET_LOCAL = text('手元の marketplace の写しと比べます(通信しません)', 'acm compares it with the local copy of the marketplace (no network)');
 export const netGit = (host: string) => text(`git が ${host} に問い合わせます(acm の許可リストの外です)`, `git asks ${host} (outside acm’s allow list)`);
-/** 段 1 の acm は、git と公式の CLI での更新を行わない(詳細に手で実行するコマンドを出す) */
-const NOT_YET_GIT = text('acm ではまだ git で更新しません', 'acm does not update git working trees yet');
+/** 段 1・2 の acm は、公式の CLI での更新を行わない(詳細に手で実行するコマンドを出す) */
 const NOT_YET_CLI = text('公式の CLI での更新は、acm ではまだ行いません', 'acm does not run the official CLI for updates yet');
 export const FOLDER_MISSING = text('取得元の一覧に skills/docx が見つかりません', 'skills/docx was not found in the source’s file list');
+/** git の確認・更新を断る理由(サーバーの git::code_text と text/update.rs の check_problem と同じ言い方) */
+export const GIT_DIVERGED = text('履歴が分かれているため、早送りできません', 'The histories have diverged, so it cannot fast-forward');
+export const GIT_DETACHED = text('HEAD が枝の上にありません(分離 HEAD)', 'HEAD is not on a branch (detached HEAD)');
+
+/**
+ * リンク先の実体が git の作業ツリーにある skill(段 2: 早送りで更新できる)。
+ * 手で実行するコマンドは、acm が更新できないときだけ出す(サーバーの method.rs と同じ)
+ */
+const gitInfo = (origin: string, branch: string | undefined, current: string, more: Partial<UpdateInfo> = {}): UpdateInfo => ({
+  method: 'git',
+  canCheck: true,
+  canApply: true,
+  origin,
+  gitRef: branch,
+  current,
+  network: netGit(origin.split('/')[0]),
+  ...more,
+});
 
 /** 更新の確かめ方と、確かめた記録を重ねる(サーバーの update::annotate と state::overlay の代わり) */
 function upd(x: Asset, u: { update?: UpdateState; checkedAt?: string | null; info: UpdateInfo }): Asset {
@@ -250,23 +269,39 @@ export const fixture: AssetsResponse = {
     }),
     a('skill', 'release-notes', '変更履歴からリリースノートを作る', ['opencode', 'codex'], 'local', manual, 'on', '2026-06-30'),
     a('skill', 'db-migrate', 'マイグレーションの計画と検証', ['claude'], 'project', manual, 'off', '2026-05-18'),
-    // リンク先が git の作業ツリー(段 1 は確かめるだけ。出所は「git: ホスト/パス」)
+    // リンク先が git の作業ツリー(段 2: 早送りで更新できる。出所は「git: ホスト/パス」)。
+    // commit-style と review-style は同じ作業ツリー(~/dotfiles)にあり、1 回の更新で両方が変わる
     upd(a('skill', 'commit-style', 'コミットメッセージの書式を揃える', ['claude', 'copilot', 'opencode', 'codex', 'strata'], 'user', manual, 'on', '2026-04-09'), {
       update: 'available',
       checkedAt: ago(1),
-      info: {
-        method: 'git',
-        canCheck: true,
-        canApply: false,
-        origin: 'github.com/example/dotfiles',
-        gitRef: 'main',
-        current: 'bead123',
+      info: gitInfo('github.com/example/dotfiles', 'main', 'bead123', {
         latest: 'c0ffee1',
         note: text('リモートに新しいコミットが 3 件あります', 'The remote has 3 new commits'),
-        reason: NOT_YET_GIT,
-        manual: 'git -C "$HOME\\dotfiles" pull --ff-only',
-        network: netGit('github.com'),
-      },
+      }),
+    }),
+    upd(a('skill', 'review-style', 'レビューの観点と書き方を揃える', ['claude', 'copilot'], 'user', manual, 'on', '2026-04-09'), {
+      update: 'available',
+      checkedAt: ago(1),
+      info: gitInfo('github.com/example/dotfiles', 'main', 'bead123', {
+        latest: 'c0ffee1',
+        note: text('リモートに新しいコミットが 3 件あります', 'The remote has 3 new commits'),
+      }),
+    }),
+    // 履歴が分かれている(更新ありだが早送りできない。理由と手で実行するコマンド)
+    upd(a('skill', 'shell-helpers', 'PowerShell と bash の小さな関数集', ['claude'], 'user', manual, 'on', '2026-06-02'), {
+      update: 'available',
+      checkedAt: ago(1),
+      info: gitInfo('git.example.org/tools/shell-helpers', 'main', '5a6b7c8', {
+        latest: 'd1e2f3a',
+        canApply: false,
+        reason: GIT_DIVERGED,
+        manual: 'git -C "$HOME\\src\\shell-helpers" pull --ff-only',
+      }),
+    }),
+    // 確認できなかった(分離 HEAD)
+    upd(a('skill', 'notes-sync', 'メモを決まった書式でまとめる', ['copilot'], 'user', manual, 'on', '2026-05-11'), {
+      checkedAt: ago(1),
+      info: gitInfo('github.com/example/notes', undefined, '0a1b2c3', { problem: GIT_DETACHED }),
     }),
 
     mcp(a('mcp', 'playwright', '', ['claude'], 'project', manual, 'on', '2026-10-20'), {

@@ -121,7 +121,7 @@ function devApi(): Plugin {
           }, wait);
         if (req.method === 'GET' && req.url?.startsWith('/backups')) return send({ status: 200, body: backupList(mode) }, 300);
         const restore = req.method === 'POST' ? req.url?.match(/^\/backups\/([^/?]+)\/restore-plan/) : null;
-        if (restore) return send(restorePlanOf(decodeURIComponent(restore[1])));
+        if (restore) return send(restorePlanOf(decodeURIComponent(restore[1]), mode));
         const apply = req.method === 'POST' ? req.url?.match(/^\/plans\/([^/?]+)\/apply/) : null;
         if (apply || (req.method === 'POST' && /^\/plans(\?|$)/.test(req.url ?? ''))) {
           let raw = '';

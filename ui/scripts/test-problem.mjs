@@ -6,6 +6,9 @@
 //   WriteError::problem と crates/app/src/server.rs の problem_response の通りに書いた本文
 // - rate_limited・git_dirty・remote_moved(更新。P5): 仕様の線の上の形(retryAt と paths は Problem に足す欄)の
 //   とおりに書いた本文
+// - git_symlink・git_filter・git_lfs・git_gitlink・git_shallow・git の verify_failed と stale(P5 段 2): git の
+//   計画と適用(update/git.rs)が段 1 のサーバーには無いので、Problem の形(lines・paths・state・backup)と
+//   text/update.rs の check_problem の言い方で書いた本文。サーバーができたら、acm.exe から取り直す
 // - 形の崩れた本文(オブジェクトでない・欄の型が違う・プロトタイプの名前のコード)
 // node が .ts の型を取り除いて読むので、ビルドせずにそのまま動く(npm run check から呼ぶ)。
 import assert from 'node:assert/strict';
@@ -115,6 +118,58 @@ const BODIES = {
     error: 'remote_moved',
     message: { ja: '確かめた後に、リモートが動きました。計画を作り直してください。', en: 'The remote moved after the check. Check again.' },
     lines: [{ ja: '確かめた後に、リモートが動きました。', en: 'The remote moved after the check.' }],
+    state: { ja: '計画を作り直してください。', en: 'Check again.' },
+  },
+  // git の更新を断る理由(段 2)。文は crates/core/src/text/update.rs の check_problem の言い方に合わせて書いた
+  git_symlink: {
+    error: 'git_symlink',
+    message: { ja: '更新でリンクが入ります。該当するファイル: bin/run。', en: 'The update brings in a symbolic link. The files concerned: bin/run.' },
+    lines: [{ ja: '更新でリンクが入ります。', en: 'The update brings in a symbolic link.' }],
+    paths: ['bin/run'],
+  },
+  git_filter: {
+    error: 'git_filter',
+    message: {
+      ja: '更新するファイルに、LFS のほかの git の filter が設定されています。該当するファイル: secrets/token.age。',
+      en: 'Files the update changes use a git filter other than LFS. The files concerned: secrets/token.age.',
+    },
+    lines: [{ ja: '更新するファイルに、LFS のほかの git の filter が設定されています。', en: 'Files the update changes use a git filter other than LFS.' }],
+    paths: ['secrets/token.age'],
+  },
+  git_lfs: {
+    error: 'git_lfs',
+    message: { ja: '更新に Git LFS のファイルが含まれます。該当するファイル: assets/logo.png。', en: 'The update includes Git LFS files. The files concerned: assets/logo.png.' },
+    lines: [{ ja: '更新に Git LFS のファイルが含まれます。', en: 'The update includes Git LFS files.' }],
+    paths: ['assets/logo.png'],
+  },
+  git_gitlink: {
+    error: 'git_gitlink',
+    message: { ja: '更新で submodule が変わります。該当するファイル: vendor/lib。', en: 'The update changes a submodule. The files concerned: vendor/lib.' },
+    lines: [{ ja: '更新で submodule が変わります。', en: 'The update changes a submodule.' }],
+    paths: ['vendor/lib'],
+  },
+  git_shallow: {
+    error: 'git_shallow',
+    message: { ja: '浅いクローン(shallow clone)です。', en: 'It is a shallow clone.' },
+    lines: [{ ja: '浅いクローン(shallow clone)です。', en: 'It is a shallow clone.' }],
+  },
+  // 外部のコマンドの確かめの失敗(engine.rs の apply_cli が WriteError::Cli に写しの場所を添えて返す形)
+  verify_failed_git: {
+    error: 'verify_failed',
+    message: {
+      ja: `git merge を実行しましたが、HEAD が計画のコミットになっていません。acm は元に戻していません。書き換える前の設定は ${DIR} にあります。CLI の出力: fatal: Not possible to fast-forward, aborting.`,
+      en: `Ran git merge, but HEAD is not the planned commit. acm has not undone anything. The settings from before the change are in ${DIR}. CLI output: fatal: Not possible to fast-forward, aborting.`,
+    },
+    lines: [{ ja: 'git merge を実行しましたが、HEAD が計画のコミットになっていません。', en: 'Ran git merge, but HEAD is not the planned commit.' }],
+    state: { ja: 'acm は元に戻していません。', en: 'acm has not undone anything.' },
+    backup: { ja: `書き換える前の設定は ${DIR} にあります。`, en: `The settings from before the change are in ${DIR}.` },
+    backupDir: DIR,
+    cliOutput: 'fatal: Not possible to fast-forward, aborting.',
+  },
+  stale_git: {
+    error: 'stale',
+    message: { ja: '~/dotfiles の HEAD が計画の後に変わりました。計画を作り直してください。', en: 'HEAD of ~/dotfiles changed after the plan was made. Check again.' },
+    lines: [{ ja: '~/dotfiles の HEAD が計画の後に変わりました。', en: 'HEAD of ~/dotfiles changed after the plan was made.' }],
     state: { ja: '計画を作り直してください。', en: 'Check again.' },
   },
 };
@@ -278,7 +333,7 @@ const cases = [
     assert.equal(v.state, '');
     assert.equal(isRetryable('remote_moved'), true);
   }],
-  ['行の無い更新の失敗は、コードごとの画面の文(git_* はまとめて 1 つ)', () => {
+  ['行の無い更新の失敗は、コードごとの画面の文(git の更新を断る理由はコードごと、ほかの git_* はまとめて 1 つ)', () => {
     for (const [code, key] of [
       ['rate_limited', 'cf.err.rateLimited'],
       ['fetch_failed', 'cf.err.fetch'],
@@ -288,13 +343,56 @@ const cases = [
       ['cli_refused_command', 'cf.err.cliRefused'],
       ['not_updatable', 'cf.err.notUpdatable'],
       ['not_restorable', 'cf.err.notRestorable'],
-      ['git_dirty', 'cf.err.git'],
-      ['git_lfs', 'cf.err.git'],
-      ['git_gitlink', 'cf.err.git'],
-      ['git_diverged', 'cf.err.git'],
+      ['git_dirty', 'cf.err.gitDirty'],
+      ['git_diverged', 'cf.err.gitDiverged'],
+      ['git_locked', 'cf.err.gitLocked'],
+      ['git_auth', 'cf.err.gitAuth'],
+      ['git_shallow', 'cf.err.gitShallow'],
+      ['git_lfs', 'cf.err.gitLfs'],
+      ['git_gitlink', 'cf.err.gitGitlink'],
+      ['git_symlink', 'cf.err.gitSymlink'],
+      ['git_filter', 'cf.err.gitFilter'],
+      ['git_detached', 'cf.err.git'],
+      ['git_upstream_gone', 'cf.err.git'],
+      ['git_too_old', 'cf.err.git'],
     ]) {
       assert.equal(view({ error: code }).head, `<${key}>`, code);
     }
+  }],
+  ['git の更新を断る理由(段 2): サーバーの行が見出しで、該当するファイルはコードごとの見出しで出す', () => {
+    for (const [code, key] of [
+      ['git_symlink', 'cf.err.symlinkPaths'],
+      ['git_filter', 'cf.err.filterPaths'],
+      ['git_lfs', 'cf.err.lfsPaths'],
+      ['git_gitlink', 'cf.err.gitlinkPaths'],
+    ]) {
+      const v = view(BODIES[code]);
+      assert.equal(v.head, BODIES[code].lines[0].en, code);
+      assert.deepEqual(v.paths, BODIES[code].paths, code);
+      assert.equal(v.pathsHead, `<${key}>`, code);
+      assert.deepEqual(v.left, [], code);
+      assert.equal(isRetryable(code), false, code);
+    }
+    // 浅いクローンは該当するファイルを持たない(見出しも出さない)
+    const v = view(BODIES.git_shallow);
+    assert.equal(v.head, BODIES.git_shallow.lines[0].en);
+    assert.deepEqual([v.paths, v.pathsHead], [[], '']);
+  }],
+  ['git の確かめの失敗(verify_failed で写しの場所がある): 巻き戻していないので、サーバーの行と state を出す', () => {
+    const b = BODIES.verify_failed_git;
+    const v = view(b);
+    assert.equal(v.head, b.lines[0].en);
+    assert.equal(v.state, 'acm has not undone anything.');
+    assert.equal(v.backupDir, DIR);
+    assert.equal(v.out, b.cliOutput);
+    // acm が書いたファイルの確かめ(写しの場所が無い)は、今までどおり「すべて元に戻しました」
+    assert.equal(view(BODIES.verify_failed).head, '<cf.err.verify>');
+  }],
+  ['git の HEAD が計画の後に動いた(stale): サーバーの行が見出しで、「何も書いていません」', () => {
+    const v = view(BODIES.stale_git);
+    assert.equal(v.head, BODIES.stale_git.lines[0].en);
+    assert.deepEqual(v.detail, ['<cf.err.staleNothing>']);
+    assert.equal(isRetryable('stale'), true);
   }],
   // ---- isRetryable: 「確かめ直す」を出すか ----
   ['作り直せば通るのは stale・digest_mismatch・plan_not_found・remote_moved・upstream_changed だけ(サーバーの retryable と同じ)', () => {
