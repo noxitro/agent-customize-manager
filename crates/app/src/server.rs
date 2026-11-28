@@ -10,9 +10,21 @@
 //! Static files are served without a session, but the index page (and SPA
 //! fallback) requires either a session cookie or a one-time code.
 //!
-//! The marketplace endpoints (`/api/market*`) are the only ones that reach the
-//! network, and only when the Browse screen asks (opening it, "refresh", or
-//! opening a skill's detail). Nothing is fetched at start-up.
+//! acm reaches the network only when the person asks, and never at start-up:
+//!
+//! - the marketplace endpoints (`/api/market*`), when the Browse screen asks
+//!   (opening it, "refresh", or opening a skill's detail);
+//! - the updates (P5): `POST /api/updates/check` (a check, one asset or all)
+//!   and `POST /api/update-plans` (the plan of one update). acm itself asks
+//!   GitHub only, for the lock-file skills ([`AppState::github`]); the git
+//!   it starts for a working tree asks that tree's remote, outside acm's
+//!   allow list. The plugins are compared with local copies (no network).
+//!
+//! `GET /api/assets` only lays the stored results of the checks over the
+//! list (`~/.acm/cache/updates.json`); it starts no program and asks no one.
+//! That file is written under one lock ([`AppState::updates`]): by a check,
+//! by an update plan (the end of a rate limit) and by the record of an
+//! applied update.
 //!
 //! Writes (P4a) go through three steps, all inside the same guard:
 //! `POST /api/plans` (or `POST /api/backups/{id}/restore-plan`) makes a plan
@@ -34,6 +46,7 @@
 
 use std::collections::HashMap;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -52,14 +65,18 @@ use tokio::task::JoinHandle;
 use acm_core::market::model::MarketResponse;
 use acm_core::market::net::{HttpFetcher, Policy};
 use acm_core::market::{self};
-use acm_core::model::AssetsResponse;
+use acm_core::model::{AssetsResponse, UpdateCode};
 use acm_core::paths::Paths;
 use acm_core::safefs::ReadError;
 use acm_core::scan::{self, util::is_asset_id};
 use acm_core::text;
 use acm_core::text::{Describe, Lang, Problem, Text};
+use acm_core::update::{
+    self, CheckCtx, CheckReport, CheckRequest, GithubBase, PlanRequest, UpdateError,
+};
 use acm_core::write::display::{self, PlanView};
-use acm_core::write::engine::{self, Hooks, Plan};
+use acm_core::write::engine::{self, Hooks, Plan, PlanKind};
+use acm_core::write::subject::Subject;
 use acm_core::write::toggle::{self, PlanError, Request as ToggleRequest};
 
 use crate::auth::{Auth, RandomError, ct_eq};
@@ -90,6 +107,24 @@ pub const PLAN_TTL: Duration = Duration::from_secs(15 * 60);
 /// Plans kept waiting at most (the oldest go first).
 pub const MAX_PLANS: usize = 32;
 
+/// Plans that hold the files of an update (an update plan, or the restore
+/// of an update's backup) kept waiting at most, among the [`MAX_PLANS`]
+/// (the oldest go first).
+pub const MAX_UPDATE_PLANS: usize = 2;
+
+/// The bytes those plans hold at most, all together
+/// ([`Plan::held_bytes`]): two update plans of the largest size
+/// (`acm_core::update::lock::MAX_HELD_BYTES` each).
+pub const MAX_UPDATE_HELD_BYTES: usize = 16 * 1024 * 1024;
+
+/// The most assets one check may name.
+const MAX_CHECK_IDS: usize = 5_000;
+
+/// How long an applied update waits for its record in `updates.json`
+/// before it answers (a check can hold that lock for minutes; the record
+/// is then written after it, without the answer waiting).
+const RECORD_WAIT: Duration = Duration::from_secs(2);
+
 /// Shared server state.
 pub struct AppState {
     port: u16,
@@ -100,6 +135,20 @@ pub struct AppState {
     fetcher: Option<HttpFetcher>,
     /// Last marketplace listing; also serialises loads and refreshes.
     market: tokio::sync::Mutex<Option<Arc<MarketResponse>>>,
+    /// Network client of the update checks and plans of the lock-file
+    /// skills (built without connecting).
+    update_fetcher: Option<HttpFetcher>,
+    /// Where those ask GitHub: GitHub itself, or a local stand-in in tests.
+    github: GithubBase,
+    /// The one lock of `~/.acm/cache/updates.json`: held by a check, by
+    /// the making of an update plan, and by the record of an applied
+    /// update, so they run one at a time and none overwrites another. Not
+    /// `write_lock`: the shutdown does not wait for a check (the programs
+    /// it started end with acm, in their job).
+    updates: tokio::sync::Mutex<()>,
+    /// The stop signals of the checks that run or wait for their turn
+    /// (`POST /api/updates/cancel` sets them all).
+    checks: Mutex<Vec<Arc<AtomicBool>>>,
     /// Plans waiting for approval, by id.
     plans: Mutex<HashMap<String, (Instant, Arc<Plan>)>>,
     /// Held while a plan is applied: one write at a time, and shutdown
@@ -178,22 +227,37 @@ impl AppState {
         *self.last_scan.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    fn keep_plan(&self, plan: Plan) -> Arc<Plan> {
-        let plan = Arc::new(plan);
+    /// Keeps `plan` for its approval, the oldest going first past the
+    /// limits ([`MAX_PLANS`], and [`MAX_UPDATE_PLANS`] and
+    /// [`MAX_UPDATE_HELD_BYTES`] for the plans of updates). `None` when the
+    /// plan alone holds more than all of them may.
+    fn keep_plan(&self, plan: Plan) -> Option<Arc<Plan>> {
         let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
         plans.retain(|_, (at, _)| at.elapsed() < self.plan_ttl);
-        while plans.len() >= MAX_PLANS {
-            let Some(oldest) = plans
-                .iter()
-                .min_by_key(|(_, (at, _))| *at)
-                .map(|(id, _)| id.clone())
-            else {
+        if !make_room(&mut plans, &plan) {
+            return None;
+        }
+        let plan = Arc::new(plan);
+        plans.insert(plan.id.clone(), (Instant::now(), plan.clone()));
+        Some(plan)
+    }
+
+    /// Lets the oldest plans of updates go before one more is made, so
+    /// that no more than [`MAX_UPDATE_PLANS`] are in memory while it is made
+    /// (the one being made among them).
+    fn room_for_an_update(&self) {
+        let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        while plans.values().filter(|(_, p)| holds_an_update(p)).count() >= MAX_UPDATE_PLANS {
+            let Some(id) = oldest(&plans, true) else {
                 break;
             };
-            plans.remove(&oldest);
+            plans.remove(&id);
         }
-        plans.insert(plan.id.clone(), (Instant::now(), plan.clone()));
-        plan
+    }
+
+    /// The stop signals of the checks (poisoning does not matter: a list).
+    fn checks(&self) -> MutexGuard<'_, Vec<Arc<AtomicBool>>> {
+        self.checks.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Takes the plan out (one use, whatever happens next). `None` when it
@@ -208,6 +272,66 @@ impl AppState {
         let auth = self.auth();
         session_cookies(headers).any(|t| auth.is_session(t))
     }
+}
+
+/// Plans waiting for approval, by id, with the time each was made.
+type Held = HashMap<String, (Instant, Arc<Plan>)>;
+
+/// `true` for a plan that holds the files of an update: an update plan, or
+/// the restore of an update's backup (or of a restore of one).
+fn holds_an_update(plan: &Plan) -> bool {
+    plan.kind == PlanKind::Update
+        || matches!(
+            &plan.subject,
+            Some(Subject::Restore {
+                update_base: Some(_),
+                ..
+            })
+        )
+}
+
+/// The id of the oldest plan held (of the plans of updates only, or of all).
+fn oldest(plans: &Held, only_updates: bool) -> Option<String> {
+    plans
+        .iter()
+        .filter(|(_, (_, p))| !only_updates || holds_an_update(p))
+        .min_by_key(|(_, (at, _))| *at)
+        .map(|(id, _)| id.clone())
+}
+
+/// Makes room in `plans` for `new`, the oldest going first: fewer than
+/// [`MAX_PLANS`] plans, and for a plan of an update, fewer than
+/// [`MAX_UPDATE_PLANS`] of them holding at most [`MAX_UPDATE_HELD_BYTES`]
+/// with it. `false` (nothing removed) when `new` alone holds more.
+fn make_room(plans: &mut Held, new: &Plan) -> bool {
+    if holds_an_update(new) {
+        let size = new.held_bytes();
+        if size > MAX_UPDATE_HELD_BYTES {
+            return false;
+        }
+        loop {
+            let (count, bytes) = plans
+                .values()
+                .filter(|(_, p)| holds_an_update(p))
+                .fold((0usize, 0usize), |(n, b), (_, p)| {
+                    (n + 1, b + p.held_bytes())
+                });
+            if count < MAX_UPDATE_PLANS && bytes + size <= MAX_UPDATE_HELD_BYTES {
+                break;
+            }
+            let Some(id) = oldest(plans, true) else {
+                break;
+            };
+            plans.remove(&id);
+        }
+    }
+    while plans.len() >= MAX_PLANS {
+        let Some(id) = oldest(plans, false) else {
+            break;
+        };
+        plans.remove(&id);
+    }
+    true
 }
 
 /// Handle to a running server.
@@ -235,21 +359,82 @@ impl RunningServer {
 }
 
 /// Starts serving on `listener` (which must be bound to 127.0.0.1). `paths`
-/// is the home the asset scan reads.
+/// is the home the asset scan reads. The updates ask GitHub itself, except
+/// in a debug build that `main` pointed at a local stand-in
+/// ([`use_test_github`]).
 pub async fn start(
     listener: TcpListener,
     relaunch_secret: String,
     idle_timeout: Duration,
     paths: Paths,
 ) -> std::io::Result<RunningServer> {
-    start_with_policy(
+    #[allow(unused_mut)]
+    let mut options = Options::default();
+    #[cfg(debug_assertions)]
+    match TEST_GITHUB.get().copied() {
+        Some(Some(port)) => {
+            log::warn!("テスト用に、GitHub の代わりに 127.0.0.1:{port} へ問い合わせます");
+            options.github = Some(GithubBase::at(&format!("http://127.0.0.1:{port}")));
+            options.github_policy = Some(Policy::loopback_for_tests(port));
+        }
+        Some(None) => log::warn!(
+            "{TEST_GITHUB_ENV} を無視しました(ACM_HOME を設定したときの http://127.0.0.1:<ポート> だけを使います)"
+        ),
+        None => {}
+    }
+    start_with_options(
         listener,
         relaunch_secret,
         idle_timeout,
         paths,
         Policy::production(),
+        options,
     )
     .await
+}
+
+/// The variable that points a debug build at a local stand-in for GitHub
+/// (`http://127.0.0.1:<port>`, the e2e tests). A release build has neither
+/// this name nor anything that reads it.
+#[cfg(debug_assertions)]
+pub const TEST_GITHUB_ENV: &str = "ACM_TEST_GITHUB_BASE";
+
+/// What [`use_test_github`] decided: the port of the stand-in, or `None`
+/// when the variable was set but not accepted (the start logs it).
+#[cfg(debug_assertions)]
+static TEST_GITHUB: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new();
+
+/// Debug builds: points the updates of the lock-file skills (both GitHub's
+/// API and its raw files) at the local stand-in `base` of
+/// [`TEST_GITHUB_ENV`], when acm runs on a fake home (`acm_home`, the value
+/// of `ACM_HOME`); `main` calls it with the environment before anything
+/// starts, once. `true` when it was accepted. Only `http://127.0.0.1:<port>`
+/// is: the network policy of the updates is then that port and nothing
+/// else (the marketplace keeps its own).
+#[cfg(debug_assertions)]
+pub fn use_test_github(
+    acm_home: Option<std::ffi::OsString>,
+    base: Option<std::ffi::OsString>,
+) -> bool {
+    let Some(base) = base.filter(|b| !b.is_empty()) else {
+        return false;
+    };
+    let port = test_github_port(acm_home.as_deref(), &base);
+    let _ = TEST_GITHUB.set(port);
+    port.is_some()
+}
+
+/// The port of `base` when a fake home is set and `base` is
+/// `http://127.0.0.1:<port>` (a `/` at the end allowed, nothing else).
+#[cfg(debug_assertions)]
+fn test_github_port(acm_home: Option<&std::ffi::OsStr>, base: &std::ffi::OsStr) -> Option<u16> {
+    acm_home.filter(|h| !h.is_empty())?;
+    let rest = base.to_str()?.strip_prefix("http://127.0.0.1:")?;
+    let port = rest.strip_suffix('/').unwrap_or(rest);
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    port.parse::<u16>().ok().filter(|p| *p != 0)
 }
 
 /// [`start`] with the marketplace's network policy (tests pass
@@ -276,7 +461,7 @@ pub async fn start_with_policy(
 #[doc(hidden)]
 pub type BeforePrefsSave = Arc<dyn Fn() + Send + Sync>;
 
-/// Test seams of the write API and the preferences.
+/// Test seams of the write API, the preferences and the updates.
 #[doc(hidden)]
 pub struct Options {
     /// Write hooks (a disk that changes a file behind acm's back, ...).
@@ -284,6 +469,11 @@ pub struct Options {
     pub plan_ttl: Duration,
     /// Runs (off the async thread) before each save of the preferences.
     pub before_prefs_save: Option<BeforePrefsSave>,
+    /// Where the updates ask GitHub (a local stand-in); GitHub itself when
+    /// `None`.
+    pub github: Option<GithubBase>,
+    /// The network policy of the updates; the marketplace's when `None`.
+    pub github_policy: Option<Policy>,
 }
 
 impl Default for Options {
@@ -292,6 +482,8 @@ impl Default for Options {
             hooks: Hooks::default(),
             plan_ttl: PLAN_TTL,
             before_prefs_save: None,
+            github: None,
+            github_policy: None,
         }
     }
 }
@@ -344,8 +536,12 @@ pub async fn start_with_options(
     }
     let port = addr.port();
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let update_policy = options.github_policy.unwrap_or_else(|| policy.clone());
     let fetcher = HttpFetcher::new(policy)
         .inspect_err(|e| log::error!("マーケットの通信の準備に失敗しました: {e}"))
+        .ok();
+    let update_fetcher = HttpFetcher::new(update_policy)
+        .inspect_err(|e| log::error!("更新の確認の通信の準備に失敗しました: {e}"))
         .ok();
     let saved = prefs::load(&paths);
     let state = Arc::new(AppState {
@@ -356,6 +552,10 @@ pub async fn start_with_options(
         last_scan: Mutex::new(None),
         fetcher,
         market: tokio::sync::Mutex::new(None),
+        update_fetcher,
+        github: options.github.unwrap_or_else(GithubBase::production),
+        updates: tokio::sync::Mutex::new(()),
+        checks: Mutex::new(Vec::new()),
         plans: Mutex::new(HashMap::new()),
         write_lock: tokio::sync::Mutex::new(()),
         hooks: Arc::new(options.hooks),
@@ -432,6 +632,9 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/market/items/{id}", get(market_item))
         .route("/api/plans", post(create_plan))
         .route("/api/plans/{id}/apply", post(apply_plan))
+        .route("/api/updates/check", post(check_updates))
+        .route("/api/updates/cancel", post(cancel_checks))
+        .route("/api/update-plans", post(create_update_plan))
         .route("/api/backups", get(backups))
         .route("/api/backups/{id}/restore-plan", post(restore_plan))
         .route("/api/prefs", get(get_prefs).patch(patch_prefs))
@@ -926,6 +1129,9 @@ async fn save_prefs(state: Arc<AppState>, patch: prefs::Patch) -> Result<Prefs, 
 // ---- writes ----------------------------------------------------------------
 
 fn write_status(code: &str) -> StatusCode {
+    if let Some(c) = UpdateCode::parse(code) {
+        return update_status(c);
+    }
     match code {
         "not_found" | "plan_not_found" => StatusCode::NOT_FOUND,
         "stale" | "digest_mismatch" | "nothing_to_do" => StatusCode::CONFLICT,
@@ -934,6 +1140,42 @@ fn write_status(code: &str) -> StatusCode {
         | "cli_unsupported" => StatusCode::UNPROCESSABLE_ENTITY,
         "cli_failed" | "cli_unexpected" | "cli_timeout" => StatusCode::BAD_GATEWAY,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+/// The status of the codes of the updates (every one, with no wildcard:
+/// a new code must be placed here). A failure of the network is
+/// `fetch_failed` (a check stores the same code).
+fn update_status(c: UpdateCode) -> StatusCode {
+    match c {
+        UpdateCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+        UpdateCode::FetchFailed => StatusCode::BAD_GATEWAY,
+        // A new plan gets through (like `stale`).
+        UpdateCode::UpstreamChanged | UpdateCode::RemoteMoved => StatusCode::CONFLICT,
+        UpdateCode::NotUpdatable
+        | UpdateCode::NotRestorable
+        | UpdateCode::TooLarge
+        | UpdateCode::FolderMissing
+        | UpdateCode::GitDirty
+        | UpdateCode::GitDetached
+        | UpdateCode::GitNoUpstream
+        | UpdateCode::GitLocalUpstream
+        | UpdateCode::GitUpstreamGone
+        | UpdateCode::GitDiverged
+        | UpdateCode::GitAhead
+        | UpdateCode::GitAuth
+        | UpdateCode::GitTimeout
+        | UpdateCode::GitUnsafeDir
+        | UpdateCode::GitLocked
+        | UpdateCode::GitMissing
+        | UpdateCode::GitTooOld
+        | UpdateCode::GitFailed
+        | UpdateCode::GitLfs
+        | UpdateCode::GitGitlink
+        | UpdateCode::GitSymlink
+        | UpdateCode::GitFilter
+        | UpdateCode::GitShallow
+        | UpdateCode::CliRefusedCommand => StatusCode::UNPROCESSABLE_ENTITY,
     }
 }
 
@@ -956,8 +1198,25 @@ fn internal() -> Response {
     )
 }
 
+/// A plan that holds more than the plans of updates may, all together.
+fn plan_too_large() -> Response {
+    json_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        UpdateCode::TooLarge.as_str(),
+        text!(
+            "変わるファイルが大きすぎるため、acm ではこの計画を作れません(合わせて {mib} MiB まで)",
+            "acm cannot make this plan because the files it changes are too large (up to {mib} MiB in all)",
+            mib = MAX_UPDATE_HELD_BYTES / (1024 * 1024),
+        ),
+    )
+}
+
 fn plan_response(state: &AppState, plan: Plan) -> Response {
-    let plan = state.keep_plan(plan);
+    let (title, size) = (plan.title.ja().to_owned(), plan.held_bytes());
+    let Some(plan) = state.keep_plan(plan) else {
+        log::warn!("計画が大きすぎるため保持しませんでした({size} バイト): {title}");
+        return plan_too_large();
+    };
     let view: PlanView = display::view(&state.paths, &plan);
     log::info!(
         "計画を作りました({} 件のパス): {}",
@@ -1024,13 +1283,26 @@ async fn apply_plan(
     }
     // A client that hangs up drops this handler and the handle it awaits,
     // not the task: the lock stays held until the write is over.
-    match tokio::spawn(apply_locked(state.clone(), plan)).await.ok().flatten() {
-        Some(Ok(done)) => Json(json!({
-            "ok": true,
-            "backupId": done.backup_id,
-            "backupDir": acm_core::scan::util::Display::new(state.paths.home()).path(&done.backup_dir),
-        }))
-        .into_response(),
+    match tokio::spawn(apply_locked(state.clone(), plan))
+        .await
+        .ok()
+        .flatten()
+    {
+        Some(Ok(done)) => {
+            let mut v = json!({
+                "ok": true,
+                "backupId": done.backup_id,
+                "backupDir": acm_core::scan::util::Display::new(state.paths.home()).path(&done.backup_dir),
+            });
+            // An update: what its check noticed, and how it ended.
+            if !done.notes.is_empty() {
+                v["notes"] = json!(done.notes);
+            }
+            if let Some(o) = &done.outcome {
+                v["outcome"] = json!(o);
+            }
+            Json(v).into_response()
+        }
         Some(Err(e)) => describe_error(&e),
         None => internal(),
     }
@@ -1040,19 +1312,49 @@ async fn apply_plan(
 /// the scan as old and the server as active. Runs as a task of its own
 /// ([`apply_plan`]), so the lock, the write and what follows it are one
 /// step that a client hanging up does not cut short: the next write and
-/// the shutdown wait for the end of this one. `None` when the write
-/// stopped (a panic).
+/// the shutdown wait for the end of this one. An applied update is then
+/// recorded in `updates.json` ([`record_update`]), after the write lock is
+/// let go. `None` when the write stopped (a panic).
 async fn apply_locked(
     state: Arc<AppState>,
     plan: Arc<Plan>,
 ) -> Option<Result<engine::Applied, engine::WriteError>> {
-    let _writing = state.write_lock.lock().await;
+    let applied = {
+        let _writing = state.write_lock.lock().await;
+        let paths = state.paths.clone();
+        let hooks = state.hooks.clone();
+        let p = plan.clone();
+        let applied = tokio::task::spawn_blocking(move || engine::apply(&paths, &p, &hooks)).await;
+        state.forget_scan();
+        state.touch();
+        applied.ok()
+    };
+    if let Some(Ok(done)) = &applied
+        && matches!(plan.subject, Some(Subject::Update(_)))
+    {
+        // A task of its own: when a check holds the lock of `updates.json`,
+        // the answer goes first and the record follows the check.
+        let record = tokio::spawn(record_update(state.clone(), plan, done.clone()));
+        if tokio::time::timeout(RECORD_WAIT, record).await.is_err() {
+            log::info!("更新の確認が終わってから、適用した更新を記録します");
+        }
+    }
+    applied
+}
+
+/// Records an applied update in `updates.json` (the asset is up to date
+/// now), under the lock of that file.
+async fn record_update(state: Arc<AppState>, plan: Arc<Plan>, done: engine::Applied) {
+    let _updates = state.updates.lock().await;
     let paths = state.paths.clone();
-    let hooks = state.hooks.clone();
-    let applied = tokio::task::spawn_blocking(move || engine::apply(&paths, &plan, &hooks)).await;
+    let recorded = tokio::task::spawn_blocking(move || {
+        update::state::record_applied(&paths, &plan, &done);
+    })
+    .await;
+    if recorded.is_err() {
+        log::error!("適用した更新の記録が異常終了しました");
+    }
     state.forget_scan();
-    state.touch();
-    applied.ok()
 }
 
 /// `GET /api/backups`: newest first.
@@ -1065,22 +1367,32 @@ async fn backups(State(state): State<Arc<AppState>>) -> Response {
     let items: Vec<serde_json::Value> = list
         .iter()
         .map(|m| {
-            json!({
+            // An update is `toggle` in its manifest; its subject says what
+            // it is. One by an official CLI cannot be restored by acm.
+            let restorable = update::restore::restorable(m);
+            let mut v = json!({
                 "id": m.id,
                 "createdAt": m.created_at,
-                "kind": m.kind,
+                "kind": engine::backup_kind(m),
+                "restorable": restorable.is_ok(),
                 "title": engine::backup_title(m),
                 "status": m.status,
                 "assetId": m.asset_id,
                 "dir": home.path(&state.paths.backups_dir().join(&m.id)),
                 "files": m.entries.iter().map(|e| home.path(&e.path)).collect::<Vec<_>>(),
-            })
+            });
+            if let Err(why) = restorable {
+                v["reason"] = json!(why);
+            }
+            v
         })
         .collect();
     Json(json!({ "backups": items })).into_response()
 }
 
 /// `POST /api/backups/{id}/restore-plan`: a plan that puts that backup back.
+/// The restore of an update holds its files like an update plan: room is
+/// made for it first ([`AppState::room_for_an_update`]).
 async fn restore_plan(
     State(state): State<Arc<AppState>>,
     UrlPath(id): UrlPath<String>,
@@ -1089,8 +1401,14 @@ async fn restore_plan(
         return backup_not_found();
     }
     let paths = state.paths.clone();
+    let st = state.clone();
     let made = tokio::task::spawn_blocking(move || {
-        engine::read_backup(&paths, &id).map(|_| engine::plan_restore(&paths, &id))
+        engine::read_backup(&paths, &id).map(|m| {
+            if update::restore::update_subject(&m).is_some() {
+                st.room_for_an_update();
+            }
+            engine::plan_restore(&paths, &id)
+        })
     })
     .await;
     let made = match made {
@@ -1111,6 +1429,161 @@ fn backup_not_found() -> Response {
         "not_found",
         text::common::backup_not_found(),
     )
+}
+
+// ---- updates (P5) -----------------------------------------------------------
+
+/// `POST /api/updates/check` `{assetIds?}`: checks the assets acm can check
+/// (all of them, or those named; an item of a plugin stands for its
+/// plugin) and stores what it found in `updates.json`. Answers with the
+/// counts (`UpdateCheckResponse`); the screen reads the list again for the
+/// states. It may ask the network (see the module docs) and runs one at a
+/// time with the update plans. A client that hangs up does not stop it
+/// ([`run_check`]); `POST /api/updates/cancel` does, between two reads.
+async fn check_updates(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    let req = if body.iter().all(u8::is_ascii_whitespace) {
+        CheckRequest::default()
+    } else {
+        match serde_json::from_slice::<CheckRequest>(&body) {
+            Ok(r) => r,
+            Err(_) => return bad_request(),
+        }
+    };
+    if let Some(ids) = &req.asset_ids
+        && (ids.len() > MAX_CHECK_IDS || !ids.iter().all(|i| is_asset_id(i)))
+    {
+        return bad_request();
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.checks().push(cancel.clone());
+    match tokio::spawn(run_check(state.clone(), req, cancel))
+        .await
+        .ok()
+        .flatten()
+    {
+        Some(report) => Json(report).into_response(),
+        None => internal(),
+    }
+}
+
+/// Runs one check under the lock of the updates, as a task of its own
+/// ([`check_updates`]): a fresh scan, then [`update::check_all`] off the
+/// async thread (git runs there; the network is driven by the runtime).
+/// `None` when the check stopped (a panic).
+async fn run_check(
+    state: Arc<AppState>,
+    req: CheckRequest,
+    cancel: Arc<AtomicBool>,
+) -> Option<CheckReport> {
+    let report = {
+        let _updates = state.updates.lock().await;
+        let st = state.clone();
+        let flag = cancel.clone();
+        let rt = tokio::runtime::Handle::current();
+        let checked = tokio::task::spawn_blocking(move || {
+            let scan = scan::scan(&st.paths);
+            let ctx = CheckCtx {
+                paths: &st.paths,
+                github: &st.github,
+                now: SystemTime::now(),
+                cancel: &flag,
+            };
+            rt.block_on(update::check_all(
+                &ctx,
+                st.update_fetcher.as_ref(),
+                &scan,
+                &req,
+            ))
+        })
+        .await;
+        state.forget_scan();
+        state.touch();
+        checked.ok()
+    };
+    state.checks().retain(|c| !Arc::ptr_eq(c, &cancel));
+    match &report {
+        Some(r) if r.cancelled => log::info!("更新の確認を途中で止めました"),
+        Some(_) => {}
+        None => log::error!("更新の確認が異常終了しました"),
+    }
+    report
+}
+
+/// `POST /api/updates/cancel`: stops the checks that run (what is left is
+/// not asked; what they found so far is kept) or wait for their turn.
+/// `running` says whether there was one.
+async fn cancel_checks(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let running = {
+        let checks = state.checks();
+        for c in checks.iter() {
+            c.store(true, Ordering::Relaxed);
+        }
+        !checks.is_empty()
+    };
+    if running {
+        log::info!("更新の確認を止めます");
+    }
+    Json(json!({ "ok": true, "running": running }))
+}
+
+/// `POST /api/update-plans` `{assetId}`: the plan of one update, made from a
+/// fresh scan (a `PlanView` of kind `update`) and kept for its approval
+/// like any plan; `POST /api/plans/{id}/apply` applies it. The oldest plan
+/// of an update goes first when [`MAX_UPDATE_PLANS`] are held, before the
+/// new one is made (its files would be a third set in memory). Making it
+/// may ask the network (the new version's files), one at a time with the
+/// checks; nothing else is written.
+async fn create_update_plan(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    let Ok(req) = serde_json::from_slice::<PlanRequest>(&body) else {
+        return bad_request();
+    };
+    if !is_asset_id(&req.asset_id) {
+        return describe_error(&UpdateError::NotFound);
+    }
+    state.room_for_an_update();
+    match tokio::spawn(make_update_plan(state.clone(), req))
+        .await
+        .ok()
+        .flatten()
+    {
+        Some(Ok(plan)) => plan_response(&state, plan),
+        Some(Err(e)) => {
+            log::info!("更新の計画を作りませんでした({}): {e}", e.code());
+            describe_error(&e)
+        }
+        None => internal(),
+    }
+}
+
+/// Makes the plan under the lock of the updates, as a task of its own (the
+/// lock stays held until the plan is made, even when the client hangs up).
+/// `None` when it stopped (a panic).
+async fn make_update_plan(
+    state: Arc<AppState>,
+    req: PlanRequest,
+) -> Option<Result<Plan, UpdateError>> {
+    let _updates = state.updates.lock().await;
+    let st = state.clone();
+    let rt = tokio::runtime::Handle::current();
+    let made = tokio::task::spawn_blocking(move || {
+        let scan = scan::scan(&st.paths);
+        let never = AtomicBool::new(false);
+        let ctx = CheckCtx {
+            paths: &st.paths,
+            github: &st.github,
+            now: SystemTime::now(),
+            cancel: &never,
+        };
+        rt.block_on(update::plan_update(
+            &ctx,
+            st.update_fetcher.as_ref(),
+            &scan,
+            &req,
+        ))
+    })
+    .await;
+    state.touch();
+    made.ok()
 }
 
 async fn api_not_found() -> Response {
@@ -1544,6 +2017,195 @@ mod tests {
         assert_eq!(embedded_name("/a\\b"), None);
         assert_eq!(embedded_name("/C:/x"), None);
         assert_eq!(embedded_name("//x"), None);
+    }
+
+    /// Every code of the updates has its status (none is a 500), and the
+    /// ones the screen tells apart have theirs.
+    #[test]
+    fn every_update_code_has_a_status() {
+        for c in UpdateCode::ALL {
+            let s = write_status(c.as_str());
+            assert_ne!(s, StatusCode::INTERNAL_SERVER_ERROR, "{}", c.as_str());
+            assert!(s.is_client_error() || s.is_server_error(), "{}", c.as_str());
+        }
+        for (code, status) in [
+            ("rate_limited", StatusCode::TOO_MANY_REQUESTS),
+            ("fetch_failed", StatusCode::BAD_GATEWAY),
+            ("not_updatable", StatusCode::UNPROCESSABLE_ENTITY),
+            ("not_restorable", StatusCode::UNPROCESSABLE_ENTITY),
+            ("cli_refused_command", StatusCode::UNPROCESSABLE_ENTITY),
+            ("git_dirty", StatusCode::UNPROCESSABLE_ENTITY),
+            ("git_shallow", StatusCode::UNPROCESSABLE_ENTITY),
+            ("too_large", StatusCode::UNPROCESSABLE_ENTITY),
+            ("upstream_changed", StatusCode::CONFLICT),
+            ("remote_moved", StatusCode::CONFLICT),
+            // The codes of the writes are as before.
+            ("stale", StatusCode::CONFLICT),
+            ("not_found", StatusCode::NOT_FOUND),
+            ("cli_failed", StatusCode::BAD_GATEWAY),
+            ("io", StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            assert_eq!(write_status(code), status, "{code}");
+        }
+        // One name for a failed network: the check's old `network` is not
+        // a code of the wire any more.
+        assert_eq!(UpdateCode::parse("network"), None);
+    }
+
+    /// The refusal of a plan too large to keep, in both languages.
+    #[tokio::test]
+    async fn a_plan_too_large_is_refused_in_both_languages() {
+        let res = plan_too_large();
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let v = body(res).await;
+        assert_eq!(v["error"], "too_large");
+        assert_eq!(
+            v["message"]["en"],
+            "acm cannot make this plan because the files it changes are too large (up to 16 MiB in all)."
+        );
+        assert_eq!(
+            v["message"]["ja"],
+            "変わるファイルが大きすぎるため、acm ではこの計画を作れません(合わせて 16 MiB まで)。"
+        );
+        assert!(!acm_core::text::has_japanese(
+            v["message"]["en"].as_str().unwrap()
+        ));
+    }
+
+    /// A plan of `kind` holding `bytes` (old and new states together).
+    fn plan_of(kind: PlanKind, bytes: usize) -> Plan {
+        use acm_core::write::engine::{Change, Format, Role, Snap};
+        let changes = if bytes == 0 {
+            Vec::new()
+        } else {
+            vec![Change {
+                path: std::path::PathBuf::from("x"),
+                before: Snap::File(vec![0; bytes / 2]),
+                after: Snap::File(vec![1; bytes - bytes / 2]),
+                format: Format::Raw,
+                role: Role::File,
+                summary: None,
+                warning: None,
+            }]
+        };
+        Plan::new(
+            kind,
+            text!("計画", "Plan"),
+            None,
+            None,
+            changes,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    fn hold(plans: &mut Held, p: Plan) -> String {
+        assert!(make_room(plans, &p));
+        let id = p.id.clone();
+        plans.insert(id.clone(), (Instant::now(), Arc::new(p)));
+        // Distinct times: the oldest is the first one held.
+        std::thread::sleep(Duration::from_millis(2));
+        id
+    }
+
+    /// At most two plans of updates (the restores of updates among them),
+    /// 16 MiB all together; the oldest goes first, the other plans stay.
+    #[test]
+    fn the_plans_of_updates_are_capped() {
+        const MIB: usize = 1024 * 1024;
+        let mut plans = Held::new();
+        let toggle = hold(&mut plans, plan_of(PlanKind::Toggle, 4 * MIB));
+        let a = hold(&mut plans, plan_of(PlanKind::Update, 8 * MIB));
+        let b = hold(&mut plans, plan_of(PlanKind::Update, 8 * MIB));
+        assert_eq!(plans.len(), 3);
+        // A third: the oldest update goes, the switch stays.
+        let c = hold(&mut plans, plan_of(PlanKind::Update, MIB));
+        assert!(!plans.contains_key(&a) && plans.contains_key(&b) && plans.contains_key(&c));
+        assert!(plans.contains_key(&toggle));
+        // The restore of an update counts as one.
+        let subject = Subject::Restore {
+            of_id: None,
+            base: None,
+            depth: 1,
+            legacy_title: None,
+            update_base: Some(acm_core::write::subject::UpdateSubject {
+                asset_name: "pdf".into(),
+                method: acm_core::model::UpdateMethod::SkillLock,
+                from: "1111111".into(),
+                to: "2222222".into(),
+                origin: "o/r".into(),
+                lock: None,
+                git: None,
+                created_dirs: Vec::new(),
+                dir_roots: Vec::new(),
+                assets: Vec::new(),
+            }),
+        };
+        let restore = plan_of(PlanKind::Restore, 2 * MIB).with_subject(subject);
+        assert!(holds_an_update(&restore));
+        let r = hold(&mut plans, restore);
+        assert!(!plans.contains_key(&b) && plans.contains_key(&c) && plans.contains_key(&r));
+        // Bytes: for 14 MiB the oldest goes (two are held) and 2 + 14 MiB
+        // fit; 15 MiB more does not fit next to 14 MiB, so both go.
+        let d = hold(&mut plans, plan_of(PlanKind::Update, 14 * MIB));
+        assert!(!plans.contains_key(&c) && plans.contains_key(&r) && plans.contains_key(&d));
+        let e = hold(&mut plans, plan_of(PlanKind::Update, 15 * MIB));
+        assert!(!plans.contains_key(&r) && !plans.contains_key(&d) && plans.contains_key(&e));
+        let held: usize = plans
+            .values()
+            .filter(|(_, p)| holds_an_update(p))
+            .map(|(_, p)| p.held_bytes())
+            .sum();
+        assert!(held <= MAX_UPDATE_HELD_BYTES, "{held}");
+        // A plan larger than all of them may hold is not kept, and
+        // nothing goes for it.
+        let before: Vec<String> = plans.keys().cloned().collect();
+        assert!(!make_room(
+            &mut plans,
+            &plan_of(PlanKind::Update, MAX_UPDATE_HELD_BYTES + 2)
+        ));
+        let mut after: Vec<String> = plans.keys().cloned().collect();
+        let mut before = before;
+        before.sort();
+        after.sort();
+        assert_eq!(before, after);
+        // A plain restore is not an update's.
+        assert!(!holds_an_update(&plan_of(PlanKind::Restore, MIB)));
+    }
+
+    /// The stand-in for GitHub: a fake home and `http://127.0.0.1:<port>`
+    /// only.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_test_github_needs_a_fake_home_and_a_local_port() {
+        use std::ffi::OsStr;
+        let home = Some(OsStr::new("C:/tmp/home"));
+        let port = |h: Option<&OsStr>, b: &str| test_github_port(h, OsStr::new(b));
+        assert_eq!(port(home, "http://127.0.0.1:5123"), Some(5123));
+        assert_eq!(port(home, "http://127.0.0.1:5123/"), Some(5123));
+        // Without a fake home (the real one): never.
+        assert_eq!(port(None, "http://127.0.0.1:5123"), None);
+        assert_eq!(port(Some(OsStr::new("")), "http://127.0.0.1:5123"), None);
+        for bad in [
+            "https://127.0.0.1:5123",
+            "http://localhost:5123",
+            "http://127.0.0.2:5123",
+            "http://127.0.0.1",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:70000",
+            "http://127.0.0.1:5123/x",
+            "http://127.0.0.1:5123//",
+            "http://127.0.0.1:+5",
+            "https://api.github.com",
+            "",
+        ] {
+            assert_eq!(port(home, bad), None, "{bad}");
+        }
+        // Not set: nothing is decided (the start keeps GitHub itself).
+        assert!(!use_test_github(Some("h".into()), None));
+        assert!(!use_test_github(Some("h".into()), Some("".into())));
     }
 
     #[test]

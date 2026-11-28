@@ -13,7 +13,12 @@
 //! - the backups (with three manifests written before `subject`: the two
 //!   title shapes acm wrote, and one of neither) and their restore plans;
 //! - the marketplace (no network), the guard's refusals, an unknown API,
-//!   and the pages and plain-text answers with `Accept-Language: en`.
+//!   and the pages and plain-text answers with `Accept-Language: en`;
+//! - the updates (P5): checks without the network and against a local
+//!   stand-in for GitHub (outdated, not found, rate limited), stopping a
+//!   check, the update plan of every asset (and every refusal), an applied
+//!   update, its backup and restore plan, the backups of updates acm cannot
+//!   restore, and the bad requests of the new routes.
 //!
 //! Every sentence (`{"ja": "…", "en": "…"}`) is walked: when the Japanese
 //! holds Japanese, the English is there, holds none and is not the
@@ -37,10 +42,15 @@ use std::time::Duration;
 use acm_app::rawhttp::{Request, Response};
 use acm_app::server::{self, RunningServer};
 use acm_core::market::net::Policy;
+use acm_core::model::UpdateMethod;
 use acm_core::paths::Paths;
 use acm_core::text::has_japanese;
-use acm_core::write::engine::{Hooks, Snap};
-use common::{RELAUNCH_SECRET, json, login, send, start_with_home};
+use acm_core::write::engine::{Hooks, Manifest, PlanKind, Snap};
+use acm_core::write::subject::{GitUndo, Subject, UpdateSubject};
+use common::{
+    Answer, GithubStandIn, RELAUNCH_SECRET, Repo, install, json, lock_entry, login, send, skill_md,
+    start_with_github, start_with_home, tree_path, write_lock,
+};
 use serde_json::{Map, Value, json as j};
 use tokio::net::TcpListener;
 
@@ -73,7 +83,11 @@ impl Client {
     }
 
     async fn post(&self, path: &str, body: &Value) -> Response {
-        let bytes = serde_json::to_vec(body).unwrap();
+        self.post_bytes(path, serde_json::to_vec(body).unwrap())
+            .await
+    }
+
+    async fn post_bytes(&self, path: &str, bytes: Vec<u8>) -> Response {
         let mut req = Request::new("POST", path, self.port)
             .header("Cookie", self.cookie.clone())
             .header("Origin", format!("http://127.0.0.1:{}", self.port))
@@ -755,4 +769,255 @@ async fn a_failed_rollback_reads_in_english() {
     names_the_backup(&mut e, "rollback", &v);
     assert_eq!(v["left"], j!(["~/.copilot/settings.json"]), "{v}");
     e.assert_clean();
+}
+
+// ---- the updates (P5) ------------------------------------------------------------------
+
+/// A backup of an update written by hand (`method`, by `program`).
+fn update_backup(paths: &Paths, id: &str, subject: UpdateSubject, program: &str) {
+    let m = Manifest {
+        version: 1,
+        id: id.into(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        kind: PlanKind::Toggle,
+        title: format!("「{}」を更新する", subject.asset_name),
+        subject: Some(Subject::Update(subject)),
+        asset_id: None,
+        status: "applied".into(),
+        entries: Vec::new(),
+        commands: vec![program.to_string()],
+        kept: Vec::new(),
+    };
+    let dir = paths.backups_dir().join(id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&m).unwrap(),
+    )
+    .unwrap();
+}
+
+fn update_subject(name: &str, method: UpdateMethod) -> UpdateSubject {
+    UpdateSubject {
+        asset_name: name.into(),
+        method,
+        from: "1.0.0".into(),
+        to: "1.1.0".into(),
+        origin: format!("{name}@market"),
+        lock: None,
+        git: None,
+        created_dirs: Vec::new(),
+        dir_roots: Vec::new(),
+        assets: Vec::new(),
+    }
+}
+
+/// Every asset's update plan (the refusals included).
+async fn walk_update_plans(c: &Client, e: &mut English, what: &str) {
+    let assets = c.assets().await;
+    for a in assets["assets"].as_array().unwrap() {
+        let id = a["id"].as_str().unwrap();
+        let name = format!("{} {}", a["kind"], a["name"]);
+        let res = c.post("/api/update-plans", &j!({"assetId": id})).await;
+        e.check(&format!("{what}: update plan of {name}"), &json(&res), &[]);
+    }
+}
+
+/// The fixture without the network: the check, the list after it, every
+/// update plan, stopping a check, the backups of updates acm cannot
+/// restore, and the bad requests of the new routes.
+#[tokio::test]
+async fn updates_without_the_network_read_in_english() {
+    let fx = fixture::build();
+    update_backup(
+        &fx.paths,
+        "20260101-000000-00000a",
+        update_subject("demo", UpdateMethod::ClaudePlugin),
+        "claude",
+    );
+    let mut git = update_subject("tools", UpdateMethod::Git);
+    git.git = Some(GitUndo {
+        toplevel: fx.home.join("repos/tools"),
+        git_dir: fx.home.join("repos/tools/.git"),
+        branch: "main".into(),
+        remote: "origin".into(),
+        host: "example.com".into(),
+        from: "a".repeat(40),
+        to: "b".repeat(40),
+    });
+    update_backup(&fx.paths, "20260101-000000-00000b", git, "git");
+    let srv = start_with_home(LONG, fx.paths.clone()).await;
+    let c = Client::new(&srv).await;
+    let mut e = English::default();
+
+    let res = c.post("/api/updates/check", &j!({})).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    e.check("check without the network", &json(&res), &[]);
+    let after = c.assets().await;
+    assert!(
+        !after["updates"]["failed"].as_array().unwrap().is_empty(),
+        "{after}"
+    );
+    e.check("assets after the check", &after, &[]);
+    walk_update_plans(&c, &mut e, "without the network").await;
+    let res = c.post_empty("/api/updates/cancel").await;
+    e.check("cancel", &json(&res), &[]);
+
+    let list = json(&c.get("/api/backups").await);
+    e.check("backups of updates", &list, &[]);
+    for id in ["20260101-000000-00000a", "20260101-000000-00000b"] {
+        let res = c
+            .post_empty(&format!("/api/backups/{id}/restore-plan"))
+            .await;
+        assert_eq!(res.status, 422, "{id}: {}", res.text());
+        e.check(&format!("restore plan of {id}"), &json(&res), &[]);
+    }
+
+    let bad: [(&str, &[u8]); 5] = [
+        ("/api/updates/check", b"[1]"),
+        ("/api/updates/check", br#"{"assetIds": ["../x"]}"#),
+        ("/api/update-plans", b"{}"),
+        ("/api/update-plans", br#"{"assetId": "../x"}"#),
+        ("/api/update-plans", br#"{"assetId": "0123456789abcdef"}"#),
+    ];
+    for (path, body) in bad {
+        let res = c.post_bytes(path, body.to_vec()).await;
+        assert!(res.status >= 400, "{path}: {}", res.text());
+        e.check(&format!("bad request to {path}"), &json(&res), &[]);
+    }
+
+    e.assert_clean();
+    for code in [
+        "not_updatable",
+        "fetch_failed",
+        "not_restorable",
+        "unsupported",
+        "bad_request",
+        "not_found",
+    ] {
+        assert!(e.codes.contains(code), "{code} not seen: {:?}", e.codes);
+    }
+}
+
+/// Against a local stand-in for GitHub: outdated, not found and rate
+/// limited, an update plan (one that overwrites a file changed here), its
+/// application, its backup and restore plan.
+#[tokio::test]
+async fn updates_against_github_read_in_english() {
+    const OLD: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+    const NEW: &str = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let paths = Paths::from_home(&home);
+    let old = Repo::default()
+        .with("skills/pdf/SKILL.md", &skill_md("pdf", "v1"))
+        .with("skills/pdf/run.sh", "echo 1\n")
+        .with("skills/pdf/notes.md", "mine\n");
+    let new = old
+        .clone()
+        .with("skills/pdf/SKILL.md", &skill_md("pdf", "v2"))
+        .with("skills/pdf/run.sh", "echo 2\n")
+        .with("skills/pdf/notes.md", "theirs\n")
+        .with("skills/pdf/added/more.md", "more\n");
+    let gh = GithubStandIn::start().await;
+    gh.publish("o/r", &old, OLD);
+    gh.publish("o/r", &new, NEW);
+    install(&paths, "pdf", &old, "skills/pdf");
+    // Changed here too: the update overwrites it (and says so); a file
+    // added here stays.
+    fs::write(paths.shared_skills().join("pdf/notes.md"), "changed here\n").unwrap();
+    fs::write(paths.shared_skills().join("pdf/local.md"), "local\n").unwrap();
+    let gone = Repo::default().with("skills/gone/SKILL.md", &skill_md("gone", "v1"));
+    install(&paths, "gone", &gone, "skills/gone");
+    write_lock(
+        &paths,
+        &[
+            (
+                "pdf",
+                lock_entry("o/r", "skills/pdf", &old.folder_sha("skills/pdf")),
+            ),
+            (
+                "gone",
+                lock_entry("q/gone", "skills/gone", &gone.folder_sha("skills/gone")),
+            ),
+        ],
+    );
+    let srv = start_with_github(LONG, paths.clone(), &gh, server::Options::default()).await;
+    let c = Client::new(&srv).await;
+    let mut e = English::default();
+
+    e.check("assets before a check", &c.assets().await, &[]);
+    let res = c.post("/api/updates/check", &j!({})).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    e.check("check", &json(&res), &[]);
+    e.check("assets after the check", &c.assets().await, &[]);
+    walk_update_plans(&c, &mut e, "against GitHub").await;
+
+    let pdf = c.id_of("skill", "pdf").await;
+    let res = c.post("/api/update-plans", &j!({"assetId": pdf})).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let plan = json(&res);
+    assert!(
+        !plan["update"]["folder"]["overwrittenLocal"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{plan}"
+    );
+    e.check("update plan", &plan, &[]);
+    let res = c.apply(&plan).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let done = json(&res);
+    e.check("applied update", &done, &[]);
+    let list = json(&c.get("/api/backups").await);
+    e.check("backups", &list, &[]);
+    let res = c
+        .post_empty(&format!(
+            "/api/backups/{}/restore-plan",
+            done["backupId"].as_str().unwrap()
+        ))
+        .await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let restore = json(&res);
+    e.check("restore plan of an update", &restore, &[]);
+    let res = c.apply(&restore).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let restored = json(&res);
+    e.check("applied restore of an update", &restored, &[]);
+    let res = c
+        .post_empty(&format!(
+            "/api/backups/{}/restore-plan",
+            restored["backupId"].as_str().unwrap()
+        ))
+        .await;
+    e.check("restore of a restore of an update", &json(&res), &[]);
+
+    // The rate limit, last (nothing asks GitHub after it).
+    let reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 600;
+    gh.set(
+        &tree_path("q/gone", "HEAD"),
+        Answer::status(403)
+            .header("x-ratelimit-remaining", "0")
+            .header("x-ratelimit-reset", reset.to_string()),
+    );
+    let gone = c.id_of("skill", "gone").await;
+    let res = c
+        .post("/api/updates/check", &j!({"assetIds": [gone]}))
+        .await;
+    e.check("rate limited check", &json(&res), &[]);
+    e.check("assets at the rate limit", &c.assets().await, &[]);
+    let res = c.post("/api/update-plans", &j!({"assetId": pdf})).await;
+    assert_eq!(res.status, 429, "{}", res.text());
+    e.check("rate limited plan", &json(&res), &[]);
+
+    e.assert_clean();
+    for code in ["not_found", "rate_limited"] {
+        assert!(e.codes.contains(code), "{code} not seen: {:?}", e.codes);
+    }
+    assert!(e.sentences > 30, "{} sentences", e.sentences);
 }

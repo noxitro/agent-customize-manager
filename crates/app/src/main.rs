@@ -4,6 +4,14 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // Debug builds on a fake home only (the e2e tests): the updates of the
+    // lock-file skills may ask a local stand-in for GitHub. A release build
+    // has no such switch and never reads the variable.
+    #[cfg(debug_assertions)]
+    acm_app::server::use_test_github(
+        std::env::var_os(acm_core::paths::ACM_HOME_ENV),
+        std::env::var_os(acm_app::server::TEST_GITHUB_ENV),
+    );
     match acm_app::main_entry(std::env::args().skip(1)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
