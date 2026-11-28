@@ -25,8 +25,9 @@ use serde_json::Value;
 use super::model::{Link, LinkKind, MarketItem, MarketKind, SourceId};
 use super::net::{Fetch, FetchError};
 use super::text::{self, MAX_DESCRIPTION, MAX_NAME};
-use super::{Acc, Ctx, item_id, mtime_secs};
+use super::{Acc, Ctx, about, item_id, mtime_secs};
 use crate::model::HarnessId;
+use crate::text::{Text, common};
 
 /// Copilot's default marketplace.
 pub const COPILOT_DEFAULT: (&str, &str) = ("awesome-copilot", "github/awesome-copilot");
@@ -53,8 +54,12 @@ pub(crate) fn is_network_path(path: &str) -> bool {
     p.starts_with("\\\\")
 }
 
-fn network_note(shown: &str) -> String {
-    format!("{shown}: ネットワーク上の場所にあるため読みません(切断中に待たされるおそれがあるため)")
+fn network_note(shown: &str) -> Text {
+    crate::text!(
+        "{shown}: ネットワーク上の場所にあるため読みません(切断中に待たされるおそれがあるため)",
+        "{shown}: acm does not read it, as it is on a network location (acm could hang while the location is disconnected)",
+        shown = shown,
+    )
 }
 
 /// `true` for a relative path that stays inside its base folder.
@@ -189,8 +194,12 @@ fn parse_marketplace<F: Fetch>(
     Some(out)
 }
 
-fn shape_error(where_: &str) -> String {
-    format!("{where_}: marketplace.json の形式が想定と違います")
+fn shape_error(where_: &str) -> Text {
+    crate::text!(
+        "{where_}: marketplace.json の形式が想定と違います",
+        "{where_}: marketplace.json is not in a form acm knows",
+        where_ = where_,
+    )
 }
 
 /// Fetches `<repo>/<path>` for the first path that exists.
@@ -219,7 +228,10 @@ pub(super) async fn claude<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
     let known = match ctx.local_json(&ctx.paths.claude_known_marketplaces()) {
         Ok(Some(v)) => v,
         Ok(None) => {
-            acc.note("Claude Code に登録された marketplace はありません");
+            acc.note(crate::text!(
+                "Claude Code に登録された marketplace はありません",
+                "No marketplace is registered in Claude Code"
+            ));
             return acc;
         }
         Err(m) => {
@@ -288,7 +300,11 @@ pub(super) async fn claude<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
         // No copy on disk: the marketplace's repository on GitHub.
         let Some(repo) = repo else {
             acc.fail(local_err.unwrap_or_else(|| {
-                format!("{alias_shown}: 手元に写しが無く、GitHub の場所も分かりません")
+                crate::text!(
+                    "{alias}: 手元に写しが無く、GitHub の場所も分かりません",
+                    "{alias}: There is no copy on this PC, and its repository on GitHub is not known",
+                    alias = alias_shown,
+                )
             }));
             continue;
         };
@@ -308,7 +324,7 @@ pub(super) async fn claude<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                 }
                 None => acc.fail(shape_error(&alias_shown)),
             },
-            Err(e) => acc.fail(format!("{alias_shown}: {e}")),
+            Err(e) => acc.fail(about(&alias_shown, &e)),
         }
     }
     acc
@@ -366,9 +382,10 @@ pub(super) async fn copilot<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                 };
                 match reg {
                     Some(r) => registered.push((alias.clone(), r)),
-                    None => acc.note(format!(
-                        "{}: この種類の marketplace は読めません",
-                        text::line(alias, MAX_NAME)
+                    None => acc.note(crate::text!(
+                        "{alias}: この種類の marketplace は読めません",
+                        "{alias}: acm cannot read this kind of marketplace",
+                        alias = text::line(alias, MAX_NAME),
                     )),
                 }
             }
@@ -482,7 +499,7 @@ pub(super) async fn copilot<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                     }
                 }
                 let Some((v, at)) = found else {
-                    acc.fail(format!("{shown}: marketplace.json が見つかりません"));
+                    acc.fail(common::marketplace_json_missing(&shown));
                     continue;
                 };
                 (v, Err(at))
@@ -496,7 +513,7 @@ pub(super) async fn copilot<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                     }
                 },
                 Err(e) => {
-                    acc.fail(format!("{shown}: {e}"));
+                    acc.fail(about(&shown, &e));
                     continue;
                 }
             },
@@ -538,24 +555,27 @@ pub(super) async fn codex<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
         {
             Some(t) => t,
             None => {
-                acc.fail(format!(
-                    "{} を読めませんでした(TOML の形式が正しくありません)",
-                    ctx.display.path(&path)
-                ));
+                acc.fail(common::invalid_toml(&ctx.display.path(&path)));
                 return acc;
             }
         },
         Err(crate::safefs::ReadError::NotFound) => {
-            acc.note("Codex の設定(config.toml)が見つかりません");
+            acc.note(crate::text!(
+                "Codex の設定(config.toml)が見つかりません",
+                "The Codex settings (config.toml) were not found"
+            ));
             return acc;
         }
         Err(_) => {
-            acc.fail(format!("{} を読めませんでした", ctx.display.path(&path)));
+            acc.fail(common::read_failed(&ctx.display.path(&path)));
             return acc;
         }
     };
     let Some(markets) = cfg.get("marketplaces").and_then(toml::Value::as_table) else {
-        acc.note("Codex に登録された marketplace はありません");
+        acc.note(crate::text!(
+            "Codex に登録された marketplace はありません",
+            "No marketplace is registered in Codex"
+        ));
         return acc;
     };
     for (alias, m) in markets {
@@ -565,9 +585,11 @@ pub(super) async fn codex<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
             .and_then(toml::Value::as_str)
             .unwrap_or("");
         if ty != "local" {
-            acc.note(format!(
-                "{shown}: 種類「{}」の marketplace は読めません(手元のフォルダーのものだけ対応)",
-                text::line(ty, 40)
+            acc.note(crate::text!(
+                "{shown}: 種類「{ty}」の marketplace は読めません(手元のフォルダーのものだけ対応)",
+                "{shown}: acm cannot read a marketplace of type “{ty}” (only folders on this PC are supported)",
+                shown = shown,
+                ty = text::line(ty, 40),
             ));
             continue;
         }
@@ -577,7 +599,11 @@ pub(super) async fn codex<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
             continue;
         }
         let Some(root) = source.map(PathBuf::from).filter(|p| p.is_absolute()) else {
-            acc.fail(format!("{shown}: 場所(source)がありません"));
+            acc.fail(crate::text!(
+                "{shown}: 場所(source)がありません",
+                "{shown}: It has no location (source)",
+                shown = shown,
+            ));
             continue;
         };
         let file = root
@@ -587,7 +613,7 @@ pub(super) async fn codex<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
         let v = match ctx.local_json(&file) {
             Ok(Some(v)) => v,
             Ok(None) => {
-                acc.fail(format!("{shown}: marketplace.json が見つかりません"));
+                acc.fail(common::marketplace_json_missing(&shown));
                 continue;
             }
             Err(e) => {

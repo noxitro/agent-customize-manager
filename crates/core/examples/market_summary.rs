@@ -1,18 +1,25 @@
 //! Loads the marketplace listings like the Browse screen does and prints one
 //! line per source (state, count, origin, date, time taken).
 //!
-//! `cargo run --release -p acm-core --example market_summary [-- --refresh] [--installed]`
+//! `cargo run --release -p acm-core --example market_summary [-- --refresh] [--installed] [--en]`
 //!
-//! It contacts only the allow-listed hosts and writes only `~/.acm/cache`.
+//! `--en` prints the sources' messages in English. It contacts only the
+//! allow-listed hosts and writes only `~/.acm/cache`.
 
 use std::time::{Instant, SystemTime};
 
 use acm_core::market::{self, net};
 use acm_core::paths::Paths;
 use acm_core::scan;
+use acm_core::text::Lang;
 
 fn main() {
     let force = std::env::args().any(|a| a == "--refresh");
+    let lang = if std::env::args().any(|a| a == "--en") {
+        Lang::En
+    } else {
+        Lang::Ja
+    };
     let paths = Paths::resolve().expect("home");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -45,7 +52,7 @@ fn main() {
                 .unwrap_or_default(),
         );
         for m in &s.messages {
-            println!("    - {}", m.ja());
+            println!("    - {}", m.pick(lang));
         }
     }
     let installed = res

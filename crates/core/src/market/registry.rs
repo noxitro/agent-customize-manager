@@ -20,7 +20,8 @@ use super::model::{
 };
 use super::net::Fetch;
 use super::text::{self, MAX_DESCRIPTION, MAX_NAME};
-use super::{Acc, Ctx, item_id};
+use super::{Acc, Ctx, about, item_id};
+use crate::text::{Text, common};
 
 pub const BASE: &str = "https://registry.modelcontextprotocol.io";
 pub const API_VERSION: &str = "v0.1";
@@ -57,14 +58,21 @@ struct Walk {
     more: bool,
 }
 
+/// An answer the registry did not give in the shape acm knows.
+fn shape() -> Text {
+    crate::text!(
+        "応答の形式が想定と違います(API の版が変わった可能性があります)",
+        "The response is not in a form acm knows (the API version may have changed)"
+    )
+}
+
 /// One page: `(servers, nextCursor)`, or why its shape is not understood.
-fn split_page(body: &[u8]) -> Result<(Vec<Value>, Option<String>), String> {
-    const SHAPE: &str = "応答の形式が想定と違います(API の版が変わった可能性があります)";
-    let v: Value = serde_json::from_slice(body).map_err(|_| SHAPE.to_string())?;
+fn split_page(body: &[u8]) -> Result<(Vec<Value>, Option<String>), Text> {
+    let v: Value = serde_json::from_slice(body).map_err(|_| shape())?;
     let servers = match v.get("servers") {
         Some(Value::Array(a)) => a.clone(),
         Some(Value::Null) => Vec::new(),
-        _ => return Err(SHAPE.to_string()),
+        _ => return Err(shape()),
     };
     let next = v
         .get("metadata")
@@ -75,7 +83,7 @@ fn split_page(body: &[u8]) -> Result<(Vec<Value>, Option<String>), String> {
     Ok((servers, next))
 }
 
-async fn walk<F: Fetch>(ctx: &Ctx<'_, F>) -> Result<Walk, (String, Walk)> {
+async fn walk<F: Fetch>(ctx: &Ctx<'_, F>) -> Result<Walk, (Text, Walk)> {
     let mut w = Walk {
         servers: Vec::new(),
         pages: 0,
@@ -86,10 +94,14 @@ async fn walk<F: Fetch>(ctx: &Ctx<'_, F>) -> Result<Walk, (String, Walk)> {
         let req = super::net::FetchRequest::new(page_url(cursor.as_deref()));
         let body = match ctx.fetcher.get(req).await {
             Ok(super::net::FetchOutcome::Fresh { body, .. }) => body,
+            // No validators are sent, so a 304 is not an answer.
             Ok(super::net::FetchOutcome::NotModified) => {
-                return Err(("取得できませんでした".into(), w));
+                return Err((
+                    crate::text!("取得できませんでした", "Could not fetch it"),
+                    w,
+                ));
             }
-            Err(e) => return Err((e.to_string(), w)),
+            Err(e) => return Err((e.text(), w)),
         };
         let (mut servers, next) = match split_page(&body) {
             Ok(x) => x,
@@ -131,7 +143,11 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
         .filter(|e| !ctx.force && Cache::is_fresh(e, ctx.now));
     let (walk, cached) = if let Some(e) = fresh {
         let Some(w) = unpack(&e.body) else {
-            acc.fail("MCP Registry: キャッシュを読めませんでした。「更新」で取り直してください");
+            // The screen's button is not named (its name may change).
+            acc.fail(crate::text!(
+                "MCP Registry: キャッシュを読めませんでした。取得し直してください",
+                "MCP Registry: Could not read the cache. Fetch it again"
+            ));
             return acc;
         };
         let c = Cached {
@@ -153,7 +169,7 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                 };
                 let note = ctx.cache.store(SRC.slug(), &entry).err().map(|e| {
                     log::warn!("キャッシュを保存できませんでした: {e}");
-                    "取得した内容をキャッシュに保存できませんでした".to_string()
+                    common::cache_save_failed()
                 });
                 let c = Cached {
                     body: String::new(),
@@ -175,10 +191,22 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                     (w, c)
                 }
                 None if !partial.servers.is_empty() => {
-                    acc.note(format!(
-                        "MCP Registry: 途中までしか取得できませんでした({} ページ)。{why}",
-                        partial.pages
-                    ));
+                    let pages = partial.pages;
+                    acc.note(if pages == 1 {
+                        crate::text!(
+                            "MCP Registry: 途中までしか取得できませんでした({pages} ページ)。{why}",
+                            "MCP Registry: Only part of it could be fetched ({pages} page). {why}",
+                            pages = pages,
+                            why = why,
+                        )
+                    } else {
+                        crate::text!(
+                            "MCP Registry: 途中までしか取得できませんでした({pages} ページ)。{why}",
+                            "MCP Registry: Only part of it could be fetched ({pages} pages). {why}",
+                            pages = pages,
+                            why = why,
+                        )
+                    });
                     let c = Cached {
                         body: String::new(),
                         fetched_at: unix(ctx.now),
@@ -188,7 +216,7 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                     (partial, c)
                 }
                 None => {
-                    acc.fail(format!("MCP Registry: {why}"));
+                    acc.fail(about("MCP Registry", &why));
                     return acc;
                 }
             },

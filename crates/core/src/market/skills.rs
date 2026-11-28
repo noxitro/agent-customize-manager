@@ -16,8 +16,9 @@ use serde_json::Value;
 use super::model::{Link, LinkKind, MarketDetail, MarketItem, MarketKind, SourceId};
 use super::net::Fetch;
 use super::text::{self, MAX_DESCRIPTION, MAX_NAME, MAX_TEXT_BYTES};
-use super::{Acc, Ctx, item_id};
+use super::{Acc, Ctx, about, item_id};
 use crate::scan::frontmatter::{self, Parsed};
+use crate::text::Text;
 
 /// Repositories listed by default.
 pub const DEFAULT_REPOS: [&str; 2] = ["anthropics/skills", "vercel-labs/agent-skills"];
@@ -49,14 +50,18 @@ fn safe_path(p: &str) -> bool {
         && !p.chars().any(|c| c.is_control())
 }
 
+/// An answer GitHub did not give in the shape acm knows.
+fn shape() -> Text {
+    crate::text!(
+        "応答の形式が想定と違います",
+        "The response is not in a form acm knows"
+    )
+}
+
 /// `SKILL.md` paths of a git tree answer, or why it is not understood.
-pub fn skill_paths(body: &str) -> Result<(Vec<String>, bool), String> {
-    let v: Value =
-        serde_json::from_str(body).map_err(|_| "応答の形式が想定と違います".to_string())?;
-    let tree = v
-        .get("tree")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "応答の形式が想定と違います".to_string())?;
+pub fn skill_paths(body: &str) -> Result<(Vec<String>, bool), Text> {
+    let v: Value = serde_json::from_str(body).map_err(|_| shape())?;
+    let tree = v.get("tree").and_then(Value::as_array).ok_or_else(shape)?;
     let truncated = v.get("truncated").and_then(Value::as_bool).unwrap_or(false);
     let mut all: Vec<String> = tree
         .iter()
@@ -93,21 +98,23 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
         let c = match ctx.fetch(SRC, &tree_url(repo)).await {
             Ok(c) => c,
             Err(e) => {
-                acc.fail(format!("{repo}: {e}"));
+                acc.fail(about(repo, &e));
                 continue;
             }
         };
         let (paths, truncated) = match skill_paths(&c.body) {
             Ok(x) => x,
             Err(m) => {
-                acc.fail(format!("{repo}: {m}"));
+                acc.fail(about(repo, &m));
                 continue;
             }
         };
         acc.cached(repo, &c);
         if truncated {
-            acc.note(format!(
-                "{repo}: ファイルが多いため、GitHub が一覧の一部だけを返しました"
+            acc.note(crate::text!(
+                "{repo}: ファイルが多いため、GitHub が一覧の一部だけを返しました",
+                "{repo}: The repository has so many files that GitHub returned only part of the list",
+                repo = repo,
             ));
         }
         for path in paths {

@@ -11,6 +11,10 @@
 //! size and time limits) and [`cache::Cache`] (24 hours, ETag, stale copies on
 //! failure). Nothing is installed and nothing outside `~/.acm/cache` is
 //! written. Every string from a listing goes through [`text`].
+//!
+//! The sentences of a source's status (`messages`) and of a detail are
+//! [`Text`]s in both languages. A sentence about one catalog starts with its
+//! name (`about`); the screen's buttons are never named in them.
 
 pub mod cache;
 pub mod installed;
@@ -31,7 +35,7 @@ use crate::model::AssetsResponse;
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs};
 use crate::scan::util::{Display, asset_id, iso8601};
-use crate::text::Text;
+use crate::text::{Localize, Text, common};
 use cache::{Cache, Cached, Got};
 use installed::Index;
 use model::{
@@ -58,21 +62,17 @@ pub(crate) struct Ctx<'a, F: Fetch> {
 }
 
 impl<F: Fetch> Ctx<'_, F> {
-    /// Reads and parses a local JSON file. `Ok(None)` when it is missing.
-    pub fn local_json(&self, path: &Path) -> Result<Option<Value>, String> {
+    /// Reads and parses a local JSON file. `Ok(None)` when it is missing;
+    /// the error names the file (`~` form).
+    pub fn local_json(&self, path: &Path) -> Result<Option<Value>, Text> {
+        let shown = || self.display.path(path);
         match self.fs.read_all(path, MAX_LOCAL_BYTES) {
-            Ok(b) => serde_json::from_slice(&b).map(Some).map_err(|_| {
-                format!(
-                    "{} を読めませんでした(JSON の形式が正しくありません)",
-                    self.display.path(path)
-                )
-            }),
+            Ok(b) => serde_json::from_slice(&b)
+                .map(Some)
+                .map_err(|_| common::invalid_json(&shown(), "JSON")),
             Err(ReadError::NotFound) => Ok(None),
-            Err(ReadError::Denied) => Err(format!(
-                "{} は読みません(認証情報の可能性があるため)",
-                self.display.path(path)
-            )),
-            Err(_) => Err(format!("{} を読めませんでした", self.display.path(path))),
+            Err(ReadError::Denied) => Err(common::read_denied(&shown())),
+            Err(_) => Err(common::read_failed(&shown())),
         }
     }
 
@@ -80,6 +80,32 @@ impl<F: Fetch> Ctx<'_, F> {
         self.cache
             .fetch(self.fetcher, source.slug(), url, self.now, self.force)
             .await
+    }
+}
+
+/// A sentence about one catalog of a source: `{catalog}: {what}`.
+pub(crate) fn about<T: Localize + ?Sized>(catalog: &str, what: &T) -> Text {
+    crate::text!(
+        "{catalog}: {what}",
+        "{catalog}: {what}",
+        catalog = catalog,
+        what = what,
+    )
+}
+
+/// The previous copy is shown because the network could not be used
+/// (`why`, when known).
+fn previous_copy(why: Option<&Text>) -> Text {
+    match why {
+        Some(why) => crate::text!(
+            "取得できなかったため、前回の取得分を表示しています。{why}",
+            "Could not fetch it, so the previous copy is shown. {why}",
+            why = why,
+        ),
+        None => crate::text!(
+            "取得できなかったため、前回の取得分を表示しています。",
+            "Could not fetch it, so the previous copy is shown."
+        ),
     }
 }
 
@@ -148,22 +174,22 @@ impl Acc {
         if c.got == Got::Stale {
             self.stale = true;
             // The date itself is the status's `fetchedAt` (shown next to it).
-            let why = c.note.clone().unwrap_or_default();
-            self.messages.push(Text::from(format!(
-                "{catalog}: 取得できなかったため、前回の取得分を表示しています。{why}"
-            )));
+            self.messages
+                .push(about(catalog, &previous_copy(c.note.as_ref())));
         } else if let Some(n) = &c.note {
-            self.messages.push(Text::from(format!("{catalog}: {n}")));
+            self.messages.push(about(catalog, n));
         }
     }
 
-    pub fn fail(&mut self, msg: impl Into<Text>) {
+    /// Something could not be read: the source is not complete.
+    pub fn fail(&mut self, msg: Text) {
         self.failed = true;
-        self.messages.push(msg.into());
+        self.messages.push(msg);
     }
 
-    pub fn note(&mut self, msg: impl Into<Text>) {
-        self.messages.push(msg.into());
+    /// Worth saying, but the source is complete without it.
+    pub fn note(&mut self, msg: Text) {
+        self.messages.push(msg);
     }
 
     pub fn finish(self) -> (SourceStatus, Vec<MarketItem>) {
@@ -303,14 +329,15 @@ pub async fn detail<F: Fetch>(
                     _ => Origin::Cache,
                 });
                 if c.got == Got::Stale {
-                    d.message = Some(Text::from(format!(
-                        "取得できなかったため、前回の取得分を表示しています。{}",
-                        c.note.unwrap_or_default()
-                    )));
+                    d.message = Some(previous_copy(c.note.as_ref()));
                 }
             }
             Err(e) => {
-                d.message = Some(Text::from(format!("SKILL.md を取得できませんでした。{e}")));
+                d.message = Some(crate::text!(
+                    "SKILL.md を取得できませんでした。{e}",
+                    "Could not fetch SKILL.md. {e}",
+                    e = e,
+                ));
             }
         }
     }

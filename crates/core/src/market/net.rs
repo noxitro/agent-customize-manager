@@ -12,11 +12,16 @@
 //!
 //! Adapters go through the [`Fetch`] trait so tests can replace the network.
 
+use std::borrow::Cow;
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use url::Url;
+
+use crate::text;
+use crate::text::{Lang, Localize, Text};
 
 /// Hosts acm may contact. Everything else is refused before connecting.
 pub const ALLOWED_HOSTS: [&str; 3] = [
@@ -125,31 +130,70 @@ pub enum FetchOutcome {
     NotModified,
 }
 
-/// Why a request failed. The messages are shown in the UI.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Why a request failed. The sentence ([`FetchError::text`]) is shown in the
+/// UI, after the name of the catalog; `Display` is its Japanese (the logs).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchError {
-    #[error("許可していない接続先です")]
     NotAllowed,
-    #[error("許可していない接続先への転送を止めました")]
     Redirect,
-    #[error("応答が大きすぎるため、読むのをやめました")]
     TooLarge,
-    #[error("時間内に応答がありませんでした")]
     Timeout,
-    #[error("見つかりませんでした(HTTP 404)")]
     NotFound,
-    #[error("回数の上限に達した可能性があります(HTTP {0})。しばらくしてから更新してください")]
+    /// 403 or 429: GitHub's limit for requests without a token.
     RateLimited(u16),
-    #[error("取得できませんでした(HTTP {0})")]
     Status(u16),
-    #[error("接続できませんでした")]
     Network,
 }
 
-/// For now the Japanese of `Display` in both languages.
-impl crate::text::Localize for FetchError {
-    fn localize(&self, _: crate::text::Lang) -> std::borrow::Cow<'_, str> {
-        std::borrow::Cow::Owned(self.to_string())
+impl FetchError {
+    /// The reason in both languages (no end, like the other reasons).
+    pub fn text(&self) -> Text {
+        match self {
+            FetchError::NotAllowed => {
+                text!("許可していない接続先です", "The destination is not allowed")
+            }
+            FetchError::Redirect => text!(
+                "許可していない接続先への転送を止めました",
+                "acm stopped a redirect to a destination that is not allowed"
+            ),
+            FetchError::TooLarge => text!(
+                "応答が大きすぎるため、読むのをやめました",
+                "The response was too large, so acm stopped reading it"
+            ),
+            FetchError::Timeout => {
+                text!("時間内に応答がありませんでした", "No response came in time")
+            }
+            FetchError::NotFound => text!(
+                "見つかりませんでした(HTTP 404)",
+                "It was not found (HTTP 404)"
+            ),
+            // The screen's button is not named (its name may change).
+            FetchError::RateLimited(code) => text!(
+                "回数の上限に達した可能性があります(HTTP {code})。しばらくしてから取得し直してください",
+                "The request limit may have been reached (HTTP {code}). Fetch it again after a while",
+                code = code,
+            ),
+            FetchError::Status(code) => text!(
+                "取得できませんでした(HTTP {code})",
+                "Could not fetch it (HTTP {code})",
+                code = code,
+            ),
+            FetchError::Network => text!("接続できませんでした", "Could not connect"),
+        }
+    }
+}
+
+impl fmt::Display for FetchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text().ja())
+    }
+}
+
+impl std::error::Error for FetchError {}
+
+impl Localize for FetchError {
+    fn localize(&self, l: Lang) -> Cow<'_, str> {
+        Cow::Owned(self.text().pick(l).to_owned())
     }
 }
 
