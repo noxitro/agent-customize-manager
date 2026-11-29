@@ -293,11 +293,14 @@ fn a_claude_code_plan_says_what_the_cli_does() {
     assert!(u.restart);
     let hosts: Vec<&str> = u.network.iter().map(|n| n.host.as_str()).collect();
     assert_eq!(hosts, ["github.com", "api.anthropic.com"]);
-    let brings = u.cautions[0].en();
-    for what in ["hooks", "demo-server", "left-pad", "programs in bin"] {
-        assert!(brings.contains(what), "{brings}");
-    }
-    assert!(u.cautions.iter().any(|c| c.en().contains("approval")));
+    // What the new version brings is the screen's to say (from `plugin`);
+    // the cautions keep the other facts only.
+    let b = &u.plugin.as_ref().unwrap().brings;
+    assert!(b.known && b.hooks && b.bin);
+    assert_eq!(b.mcp_servers, ["demo-server"]);
+    assert_eq!(b.dependencies, ["left-pad"]);
+    assert_eq!(u.cautions.len(), 1, "{:?}", u.cautions);
+    assert!(u.cautions[0].en().contains("approval"));
     // The screen's part.
     let v = serde_json::to_value(display::view(&h.paths, &p)).unwrap();
     assert_eq!(v["kind"], "update");
@@ -327,7 +330,7 @@ fn a_claude_code_plan_says_what_the_cli_does() {
     // registry is where the CLI connects.
     let p = plan(&h, "uptodate", "claude").unwrap();
     let u = p.update.as_ref().unwrap();
-    assert!(u.cautions[0].en().contains("cannot know in advance"));
+    assert!(!u.plugin.as_ref().unwrap().brings.known);
     assert!(u.network.iter().any(|n| n.host == "registry.npmjs.org"));
     assert_eq!(u.to, "", "the CLI decides the version");
 }
@@ -350,10 +353,12 @@ fn a_copilot_plan_names_the_copies_it_may_clear() {
     assert_eq!(u.from, "0.1.0");
     let cleanup = &u.plugin.as_ref().unwrap().cleanup;
     assert_eq!(cleanup, &["~/.copilot/installed-plugins/dirmkt/dplug"]);
-    assert!(u.cautions.iter().any(
-        |c| c.en().contains("~/.copilot/installed-plugins/dirmkt/dplug")
-            && c.en().contains("config.json")
-    ));
+    // The screen names them (from `plugin.cleanup`), not a caution too.
+    assert!(
+        !u.cautions.iter().any(|c| c.en().contains("dirmkt")),
+        "{:?}",
+        u.cautions
+    );
     let hosts: Vec<&str> = u.network.iter().map(|n| n.host.as_str()).collect();
     assert_eq!(hosts, ["github.com"]);
     let predicted = serde_json::to_string(&u.plugin.as_ref().unwrap().predicted).unwrap();

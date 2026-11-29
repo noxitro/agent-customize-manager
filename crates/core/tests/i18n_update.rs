@@ -17,6 +17,7 @@ use acm_core::text::update::{
 };
 use acm_core::text::{Describe, Problem, Text, has_japanese};
 use acm_core::update::git::ConfigName;
+use acm_core::update::plugins::{PluginBrings, PluginPlanInfo};
 use acm_core::update::{
     CommitInfo, Commits, FolderInfo, GitPlanInfo, NetworkUse, UndoScope, UpdateError,
     UpdatePlanInfo,
@@ -850,7 +851,8 @@ fn json_keys(v: &Value, out: &mut BTreeSet<String>) {
         Value::Object(m) => {
             for (k, x) in m {
                 out.insert(k.clone());
-                if !matches!(k.as_str(), "what" | "cautions") {
+                // Server sentences (`Text`), not keys of the view.
+                if !matches!(k.as_str(), "what" | "cautions" | "predicted") {
                     json_keys(x, out);
                 }
             }
@@ -895,7 +897,28 @@ fn the_view_has_the_shape_of_types_ts() {
     });
     u.affected_assets = vec!["fedcba9876543210".into()];
     u.other_files = Some(4);
+    // A CLI update's part (P5d), every optional key set: names it could
+    // not read, and more copies than the list holds.
+    u.plugin = Some(PluginPlanInfo {
+        harness: HarnessId::Copilot,
+        key: "demo@market".into(),
+        predicted: vec![acm_core::text!("予想", "Predicted")],
+        brings: PluginBrings {
+            known: true,
+            hooks: true,
+            mcp_servers: Vec::new(),
+            mcp_unnamed: true,
+            lsp_servers: Vec::new(),
+            lsp_unnamed: true,
+            dependencies: vec!["left-pad".into()],
+            bin: true,
+        },
+        cleanup: (0..display::MAX_FOLDER_PATHS + 2)
+            .map(|i| format!("~/.copilot/installed-plugins/dirmkt/p{i}"))
+            .collect(),
+    });
     let v = serde_json::to_value(display::view(&paths, &plan)).unwrap();
+    assert_eq!(v["update"]["plugin"]["cleanupMore"], 2, "{v:#}");
     let mut rust = BTreeSet::new();
     json_keys(&v["update"], &mut rust);
     let ts = ts_keys();

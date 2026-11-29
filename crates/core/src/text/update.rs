@@ -209,11 +209,12 @@ pub mod reason {
     }
 
     /// A Copilot plugin from a folder marketplace (`directory`): Copilot's
-    /// CLI clears such copies on every command, its update included.
+    /// CLI may clear such copies on any command, its update included (seen
+    /// in stage 1; not reproduced with 1.0.114 in a fake home, docs/PLAN.md).
     pub fn copilot_directory() -> Text {
         text!(
-            "directory の marketplace から入れたプラグインのため、acm では確かめられません(Copilot の CLI は、どのコマンドでもこの種のプラグインの写しを片付けます)",
-            "acm cannot check it because it was installed from a directory marketplace (Copilot’s CLI clears the copies of such plugins on every command)"
+            "directory の marketplace から入れたプラグインのため、acm では確かめられません(Copilot の CLI は、どのコマンドでもこの種のプラグインの写しを片付けることがあります)",
+            "acm cannot check it because it was installed from a directory marketplace (Copilot’s CLI may clear the copies of such plugins on any command)"
         )
     }
 
@@ -1151,78 +1152,8 @@ pub mod plugin_plan {
         )
     }
 
-    // ---- what may come in ----------------------------------------------------------
-
-    pub fn hooks() -> Text {
-        text!("フック", "hooks")
-    }
-
-    /// MCP servers, by name (`names`).
-    pub fn mcp(names: &Text) -> Text {
-        text!(
-            "MCP サーバー({names})",
-            "MCP servers ({names})",
-            names = names,
-        )
-    }
-
-    /// MCP servers whose names acm did not read.
-    pub fn mcp_unnamed() -> Text {
-        text!("MCP サーバー", "MCP servers")
-    }
-
-    /// LSP servers, by name (`names`).
-    pub fn lsp(names: &Text) -> Text {
-        text!(
-            "LSP サーバー({names})",
-            "LSP servers ({names})",
-            names = names,
-        )
-    }
-
-    /// LSP servers whose names acm did not read.
-    pub fn lsp_unnamed() -> Text {
-        text!("LSP サーバー", "LSP servers")
-    }
-
-    /// Dependencies, by name (`names`).
-    pub fn dependencies(names: &Text) -> Text {
-        text!("依存({names})", "dependencies ({names})", names = names)
-    }
-
-    /// A `bin` folder: its programs are put on `PATH`.
-    pub fn bin() -> Text {
-        text!(
-            "bin のプログラム(PATH に足されます)",
-            "programs in bin (put on PATH)"
-        )
-    }
-
-    /// What the plugin's folder in the local copy of its marketplace holds
-    /// (`list`).
-    pub fn brings(list: &Text) -> Text {
-        text!(
-            "手元の marketplace の写しでは、このプラグインに {list} があります。更新すると、次に起動したときから動きます(CLI が取ってくる版は、写しと違うことがあります)",
-            "In the local copy of the marketplace, this plugin has {list}. After the update they run from the next start (the version the CLI fetches may differ from the copy)",
-            list = list,
-        )
-    }
-
-    /// The plugin's folder in the local copy holds none of them.
-    pub fn brings_nothing() -> Text {
-        text!(
-            "手元の marketplace の写しでは、このプラグインにフック・MCP サーバー・LSP サーバー・依存・bin のプログラムはありません(CLI が取ってくる版は、写しと違うことがあります)",
-            "In the local copy of the marketplace, this plugin has no hooks, MCP servers, LSP servers, dependencies or programs in bin (the version the CLI fetches may differ from the copy)"
-        )
-    }
-
-    /// The local copy does not hold the plugin (it comes from elsewhere).
-    pub fn brings_unknown() -> Text {
-        text!(
-            "新しい版にフック・MCP サーバー・依存・bin のプログラムが入るかは、手元の marketplace の写しに無いため、acm には前もって分かりません。入ったものは、次に起動したときから動きます",
-            "acm cannot know in advance whether the new version brings hooks, MCP servers, dependencies or programs in bin, because the local copy of the marketplace does not hold the plugin. Whatever it brings runs from the next start"
-        )
-    }
+    // ---- cautions (what the new version may bring and what Copilot may
+    // clear are said by the screen, from `UpdatePlanView.plugin`) -------------------
 
     /// Claude Code: acm passes no approval of a command the marketplace
     /// declares (no `-y`, no `--accept-command`).
@@ -1230,24 +1161,6 @@ pub mod plugin_plan {
         text!(
             "marketplace が宣言したコマンドの承認を CLI が求めたら、acm は承認せずに止めます",
             "If the CLI asks for your approval of a command the marketplace declares, acm does not approve it and stops"
-        )
-    }
-
-    /// Copilot may clear the copies `list` (`~` form) of plugins from a
-    /// directory marketplace.
-    pub fn copilot_cleanup(list: &Text) -> Text {
-        text!(
-            "Copilot の CLI は、directory の marketplace から入れたプラグインの写しと、config.json のその記録を片付けることがあります。片付けの対象になりうる写し: {list}",
-            "Copilot’s CLI may clear the copies of plugins installed from a directory marketplace, and their records in config.json. Copies it could clear: {list}",
-            list = list,
-        )
-    }
-
-    /// The same, with no such copy in the files acm reads.
-    pub fn copilot_cleanup_none() -> Text {
-        text!(
-            "Copilot の CLI は、directory の marketplace から入れたプラグインの写しと、config.json のその記録を片付けることがありますが、片付けの対象になりうる写しはありません",
-            "Copilot’s CLI may clear the copies of plugins installed from a directory marketplace, and their records in config.json; there are no such copies here"
         )
     }
 

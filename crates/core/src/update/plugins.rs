@@ -137,8 +137,8 @@ pub fn is_network_path(path: &str) -> bool {
 /// Whether `source` (the `source` of an `extraKnownMarketplaces` entry of
 /// Copilot's `settings.json`) is a folder on this machine (`directory`, or
 /// its older name `local`). The marketplace listing and the scan decide it
-/// here: Copilot's CLI clears the copies of such a marketplace's plugins
-/// on every command, so acm does not check or update them.
+/// here: Copilot's CLI may clear the copies of such a marketplace's plugins
+/// on any command (docs/PLAN.md), so acm does not check or update them.
 pub fn is_copilot_directory_source(source: &Value) -> bool {
     matches!(
         source.get("source").and_then(Value::as_str),
@@ -935,38 +935,6 @@ fn brings_of(
     }
 }
 
-/// The caution that says what the new version may bring.
-fn brings_text(b: &PluginBrings) -> Text {
-    if !b.known {
-        return pp::brings_unknown();
-    }
-    let mut items: Vec<Text> = Vec::new();
-    if b.hooks {
-        items.push(pp::hooks());
-    }
-    if !b.mcp_servers.is_empty() {
-        items.push(pp::mcp(&git_plan::names(&b.mcp_servers)));
-    } else if b.mcp_unnamed {
-        items.push(pp::mcp_unnamed());
-    }
-    if !b.lsp_servers.is_empty() {
-        items.push(pp::lsp(&git_plan::names(&b.lsp_servers)));
-    } else if b.lsp_unnamed {
-        items.push(pp::lsp_unnamed());
-    }
-    if !b.dependencies.is_empty() {
-        items.push(pp::dependencies(&git_plan::names(&b.dependencies)));
-    }
-    if b.bin {
-        items.push(pp::bin());
-    }
-    if items.is_empty() {
-        pp::brings_nothing()
-    } else {
-        pp::brings(&crate::text::list(&items, crate::text::Sep::Comma))
-    }
-}
-
 /// The host a marketplace's or a plugin's `source` (`{"source": "github",
 /// "repo"}`, `git` / `url` / `git-subdir` with `url`, `npm`) is fetched
 /// from; `Ok(None)` for a folder or a file on this computer, `Err(())` for
@@ -1178,7 +1146,10 @@ pub fn plan(ctx: &CheckCtx<'_>, scan: &AssetsResponse, asset: &Asset) -> Result<
         .as_ref()
         .map(|o| brings_of(&fs, &display, f.harness, o))
         .unwrap_or_default();
-    let mut cautions = vec![brings_text(&brings)];
+    // What the new version may bring (`brings`) and the copies Copilot may
+    // clear (`cleanup`) are said by the screen from `plugin`; the cautions
+    // hold the other facts of this plan only (not said twice).
+    let mut cautions = Vec::new();
     if f.harness == HarnessId::Claude {
         cautions.push(pp::stops_for_command());
     }
@@ -1228,11 +1199,6 @@ pub fn plan(ctx: &CheckCtx<'_>, scan: &AssetsResponse, asset: &Asset) -> Result<
                 .filter(|c| of_directory(c, &dir_markets))
                 .map(|c| shown(paths, &paths.copilot_installed_plugins().join(c)))
                 .collect();
-            cautions.push(if cleanup.is_empty() {
-                pp::copilot_cleanup_none()
-            } else {
-                pp::copilot_cleanup(&git_plan::names(&cleanup))
-            });
             vec![settings.clone(), installed.clone()]
         }
     };
@@ -1901,26 +1867,8 @@ mod tests {
 
     #[test]
     fn what_may_come_in() {
-        assert_eq!(brings_text(&PluginBrings::default()), pp::brings_unknown());
-        let known = PluginBrings {
-            known: true,
-            ..PluginBrings::default()
-        };
-        assert_eq!(brings_text(&known), pp::brings_nothing());
-        let some = PluginBrings {
-            known: true,
-            hooks: true,
-            mcp_unnamed: true,
-            lsp_servers: vec!["ts".into()],
-            bin: true,
-            ..PluginBrings::default()
-        };
-        assert_eq!(
-            brings_text(&some).en(),
-            "In the local copy of the marketplace, this plugin has hooks, MCP servers, \
-             LSP servers (ts), programs in bin (put on PATH). After the update they run \
-             from the next start (the version the CLI fetches may differ from the copy)"
-        );
+        // Nothing read: acm cannot tell in advance (the screen says so).
+        assert!(!PluginBrings::default().known);
         let (names, file) = field_names(&json!({"a": {}, "b": {}}));
         assert_eq!(
             (names, file),

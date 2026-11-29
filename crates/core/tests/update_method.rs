@@ -231,8 +231,8 @@ fn methods_of_the_fixture() {
 }
 
 /// A Copilot plugin from a folder marketplace (`directory`, or the older
-/// `local`) is neither checked nor given a command: Copilot's CLI clears
-/// such copies on every command. One from a GitHub marketplace of the same
+/// `local`) is neither checked nor given a command: Copilot's CLI may clear
+/// such copies on any command. One from a GitHub marketplace of the same
 /// settings still is.
 #[test]
 fn copilot_plugins_of_directory_marketplaces_are_not_checked() {

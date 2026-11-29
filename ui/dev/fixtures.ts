@@ -39,8 +39,8 @@ const PLUGIN_NO_WAY = text(
 );
 /** directory の marketplace から入れた Copilot のプラグイン(サーバーの reason::copilot_directory と同じ文) */
 export const COPILOT_DIRECTORY = text(
-  'directory の marketplace から入れたプラグインのため、acm では確かめられません(Copilot の CLI は、どのコマンドでもこの種のプラグインの写しを片付けます)',
-  'acm cannot check it because it was installed from a directory marketplace (Copilot’s CLI clears the copies of such plugins on every command)',
+  'directory の marketplace から入れたプラグインのため、acm では確かめられません(Copilot の CLI は、どのコマンドでもこの種のプラグインの写しを片付けることがあります)',
+  'acm cannot check it because it was installed from a directory marketplace (Copilot’s CLI may clear the copies of such plugins on any command)',
 );
 export const FOLDER_MISSING = text('取得元の一覧に skills/docx が見つかりません', 'skills/docx was not found in the source’s file list');
 /** git の確認・更新を断る理由(サーバーの git::code_text と text/update.rs の check_problem と同じ言い方) */

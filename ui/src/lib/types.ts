@@ -102,7 +102,7 @@ export interface UpdatePlanView {
   method: UpdateMethod;
   /**
    * 手元の版と新しい版(7 桁のハッシュか版の文字列)。公式の CLI のプラグインで、新しい版を acm が知らない
-   * (手元の marketplace の写しに版が無い)ときは to が空(画面は「CLI が取得するまで分かりません」と言う)
+   * (手元の marketplace の写しに版が無いか、写しの版が手元と同じ)ときは to が空(画面は「CLI が決めます」と言う)
    */
   from: string;
   to: string;
@@ -164,17 +164,33 @@ export interface UpdatePlanView {
   };
   /**
    * 公式の CLI でのプラグインの更新(method が claudePlugin・copilotPlugin のとき。段 3)。acm は書かず、CLI が書き換える。
-   * 段 3 の初めのサーバーは送らない(無ければ、画面がハーネスごとの一般の文を出す)。
-   * 持ち込まれうるもの(フック・MCP・依存・bin)と次の起動から動くこと・Copilot の片付けの一般の事実は画面の文が言うので、
-   * サーバーはこの計画に固有の事実だけを送る(中身の注意に同じことを書かない)
+   * 持ち込みうるもの(brings)と Copilot が片付けうる写し(cleanup)は画面がここから言い、サーバーは中身の注意に
+   * 同じことを書かない(中身の注意は、承認を求められたら止めること・取得元が読めなかったことなど、この計画のほかの事実)
    */
   plugin?: {
-    /** CLI が書き換える予想のもの(~ 形式のパスと、何が変わるかのサーバーの文) */
-    writes: { path: string; what: Text }[];
-    /** 実行の前に写すだけのファイル(~ 形式。acm では戻さない) */
-    copied: string[];
-    /** Copilot: この実行で写しが片付けられうるプラグイン(フォルダーの marketplace から入れたもの。name@marketplace、訳さない) */
-    cleanup?: string[];
+    harness: HarnessId;
+    /** name@marketplace(訳さない) */
+    key: string;
+    /** CLI が書き換えると予想するもの(サーバーの文。1 つずつ。パスは ~ 形式) */
+    predicted: Text[];
+    /**
+     * 手元の marketplace の写しで読んだ、新しい版が持ち込みうるもの。known が偽なら、写しにこのプラグインが無く、
+     * acm には前もって分からない(ほかの欄は空)。名前は訳さない。mcpUnnamed・lspUnnamed: 名前を読めなかったものがある
+     */
+    brings: {
+      known: boolean;
+      hooks: boolean;
+      mcpServers: string[];
+      mcpUnnamed?: boolean;
+      lspServers: string[];
+      lspUnnamed?: boolean;
+      dependencies: string[];
+      bin: boolean;
+    };
+    /** Copilot の CLI が片付けうる、directory の marketplace から入れたプラグインの写し(~ 形式。最大 100 件) */
+    cleanup: string[];
+    /** cleanup に出しきれなかった数 */
+    cleanupMore?: number;
   };
 }
 
@@ -183,6 +199,9 @@ export type GitPlanView = NonNullable<UpdatePlanView['git']>;
 
 /** 公式の CLI でのプラグインの更新の計画の中身(UpdatePlanView.plugin) */
 export type PluginPlanView = NonNullable<UpdatePlanView['plugin']>;
+
+/** 新しい版が持ち込みうるもの(PluginPlanView.brings) */
+export type PluginBrings = PluginPlanView['brings'];
 
 export interface Reader {
   harness: HarnessId;
@@ -386,8 +405,8 @@ export interface ApplyResult {
  * too_large / folder_missing: 取得元の一覧に skill のフォルダーが無い / upstream_changed: 取得の間に上流が変わった /
  * remote_moved: 計画の後にリモートが動いた(作り直せば通る)/ git_*: git の作業ツリーの状態 /
  * cli_refused_command: marketplace が宣言したコマンドの承認が要る(Claude の shownCommand。acm は承認しない)。
- * 公式の CLI でのプラグインの更新(段 3)の失敗は、P4b と同じ cli_failed(CLI の failureCode は Problem.failureCode)・
- * cli_unexpected(答えの JSON が無い・ほかの記録も変わった)・cli_timeout と、確かめの verify_failed(写しの場所あり)
+ * 公式の CLI でのプラグインの更新(段 3)の失敗は、P4b と同じ cli_failed(CLI の failureCode はサーバーの行の文に入る)・
+ * cli_unexpected(答えの JSON が無い・ほかの記録も変わった)・cli_timeout
  */
 export type WriteErrorCode =
   | 'stale'
@@ -470,7 +489,13 @@ export interface Backup {
   assetId?: string | null;
   /** ~ に置き換え済み */
   dir: string;
+  /** 戻すときに書き戻すファイル(~ 形式) */
   files: string[];
+  /**
+   * 記録のためだけに写したファイル(~ 形式。段 3 の公式の CLI での更新が、CLI の書き換える前に写したもの。
+   * acm はここから戻さない。そのとき files は空)
+   */
+  kept?: string[];
 }
 
 export interface BackupsResponse {

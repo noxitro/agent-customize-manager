@@ -124,13 +124,6 @@
   /** 実行するコマンドがすべて git(git の更新と、その取り消し) */
   const git = $derived(gitOnly(plan?.commands));
   /**
-   * 写しの場所の文。外部のコマンドの失敗のサーバーの文は「書き換える前の設定は {dir} にあります」だが、
-   * git はファイルを写さず、元のコミットの記録だけを残すので、そのことを言う
-   */
-  const errBackup = $derived(
-    errView?.backup && errView.backupDir && git ? t('cf.doneGit', { dir: errView.backupDir }) : (errView?.backup ?? ''),
-  );
-  /**
    * バックアップから git の更新を戻す計画(reset --keep の取り消しと、取り消しの記録から戻すときの、同じ早送りの
    * やり直し)。サーバーは更新の中身(update)を付けない。作業ツリーはコマンドの作業フォルダー(cwd)で分かる
    */
@@ -149,13 +142,39 @@
   const gitTree = $derived(g?.toplevel ?? plan?.commands?.find((c) => c.cwd)?.cwd);
   /**
    * 公式の CLI でのプラグインの更新の計画(段 3)。acm は書かず、CLI が書き換え、acm では戻せない。
-   * 持ち込まれうるもの・次の起動から動くこと・Copilot の片付けは、ハーネスごとの一般の事実として画面が言う
+   * 持ち込みうるもの(brings)と Copilot が片付けうる写し(cleanup)は、サーバーの plugin から画面が言う
+   * (サーバーは中身の注意に同じことを書かない)
    */
   const cliUpdate = $derived(!!u && isCliMethod(u.method) && plan?.kind === 'update');
-  /** CLI が書き換える予想・写すファイル・Copilot が片付けうるプラグイン(段 3 の初めのサーバーは送らない) */
-  const pu = $derived(u?.plugin);
+  /** CLI が書き換える予想・持ち込みうるもの・Copilot が片付けうる写し */
+  const pu = $derived(cliUpdate ? u?.plugin : undefined);
   /** どのハーネスの CLI か */
-  const cliHarness = $derived<HarnessId>(u?.method === 'copilotPlugin' ? 'copilot' : 'claude');
+  const cliHarness = $derived<HarnessId>(pu?.harness ?? (u?.method === 'copilotPlugin' ? 'copilot' : 'claude'));
+  /**
+   * 手元の marketplace の写しで読んだ、新しい版が持ち込みうるもの(1 行ずつ。名前は訳さない)。
+   * 名前を読めなかった MCP・LSP のサーバーは、種類だけを出す
+   */
+  const brings = $derived.by(() => {
+    const b = pu?.brings;
+    if (!b?.known) return [];
+    const out: { what: string; names: string[] }[] = [];
+    if (b.hooks) out.push({ what: t('cf.upd.bHooks'), names: [] });
+    if (b.mcpServers.length || b.mcpUnnamed) out.push({ what: t('cf.upd.bMcp'), names: b.mcpServers });
+    if (b.lspServers.length || b.lspUnnamed) out.push({ what: t('cf.upd.bLsp'), names: b.lspServers });
+    if (b.dependencies.length) out.push({ what: t('cf.upd.bDeps'), names: b.dependencies });
+    if (b.bin) out.push({ what: t('cf.upd.bBin'), names: [] });
+    return out;
+  });
+  /**
+   * 写しの場所の文。外部のコマンドの失敗のサーバーの文は「書き換える前の設定は {dir} にあります」だが、
+   * git はファイルを写さず、元のコミットの記録だけを残すので、そのことを言う。公式の CLI の更新は、
+   * 書き換える前の設定ファイルを記録のために写すだけで、acm はそこから戻さないので、そのことを言う
+   */
+  const errBackup = $derived(
+    errView?.backup && errView.backupDir && (git || cliUpdate)
+      ? t(git ? 'cf.doneGit' : 'cf.doneCli', { dir: errView.backupDir })
+      : (errView?.backup ?? ''),
+  );
   /** 見出しはサーバーの題名(計画を読むまでは、開いた側が渡した同じ形の題名) */
   const title = $derived((u || gitUndo) && plan ? tx(plan.title) || heading : heading);
   /** 同じ作業ツリーで変わる、ほかの資産(サーバーが id で送る。更新する資産は除く。名前を引けないものは数だけ) */
@@ -234,7 +253,7 @@
   const changesShown = $derived(
     !!plan &&
       (plan.files.length > 0 ||
-        cliUpdate ||
+        !!pu ||
         !!u?.folder ||
         (gitUpdate && !!g?.toplevel) ||
         affected.names.length > 0 ||
@@ -310,10 +329,6 @@
       <div>
         <p>{errView.head}</p>
         {#each errView.detail as line, i (i)}<p class="detail">{line}</p>{/each}
-        {#if errView.failure}
-          <!-- 公式の CLI が答えた失敗のコード(訳さない) -->
-          <p class="detail">{t('cf.err.failureCode')}<code class="fcode" translate="no">{errView.failure}</code></p>
-        {/if}
         {#if errView.retry}<p class="detail">{errView.retry}</p>{/if}
         {#if errView.state}<p class="detail">{errView.state}</p>{/if}
         {#if errView.hint}<p class="detail">{errView.hint}</p>{/if}
@@ -383,11 +398,15 @@
         <dd>
           <p class="vline">
             <!-- git の更新はコミットの範囲(abc1234..def5678)、ほか(取り消しを含む)は今の版 → 後の版。
-                 公式の CLI のプラグインで新しい版を acm が知らないときは、手元の版だけ -->
+                 公式の CLI のプラグインで新しい版を acm が知らないときは、後の版の代わりに「CLI が決めます」(訳す文なので等幅にしない) -->
             {#if gitUpdate}{@render rangeLine(u.from, u.to)}{:else if u.to}{@render versionLine(u.from, u.to)}{:else}<span
                 class="ver"
                 translate="no">{u.from}</span
-              >{/if}
+              ><span class="arrow"
+                ><span class="vh">→</span><svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true"
+                  ><path d="M1 5h11M8.5 1.5 12 5 8.5 8.5" fill="none" stroke="currentColor" stroke-width="1.5" /></svg
+                ></span
+              ><b class="decides">{t('cf.upd.toCli')}</b>{/if}
             {#if u.commits}<span class="note">{u.commits.count === 1 ? t('cf.upd.commitsOne') : t('cf.upd.commits', { n: u.commits.count })}</span>{/if}
           </p>
           {#if cliUpdate}
@@ -441,11 +460,10 @@
           </ol>
           <!-- 設定ファイルを書かないこと・結果を確かめることは、サーバーの補足が言う。ここでは重ならない事実だけ -->
           <p class="note">{t('cf.commandsNote')}</p>
-          {#if cliUpdate}
+          {#if cliUpdate && plan.commands.some((c) => c.cwd)}
             <!-- 作業フォルダーは空の ~/.acm/run(CLI の範囲の自動判定と、信頼したフォルダーの判定を避ける)。
-                 承認の要るコマンドを acm は承認しない(-y・--accept-command を付けない。docs/PLAN.md の P5 のユーザーの判断) -->
-            {#if plan.commands.some((c) => c.cwd)}<p class="note">{t('cf.upd.cwdRun')}</p>{/if}
-            {#if u?.method === 'claudePlugin'}<p class="note">{t('cf.upd.noAccept')}</p>{/if}
+                 承認の要るコマンドを acm は承認しない(-y・--accept-command を付けない)ことは、サーバーの中身の注意が言う -->
+            <p class="note">{t('cf.upd.cwdRun')}</p>
           {/if}
           {#if gitFastForward}<p class="note">{t('cf.upd.ffOnly')}</p>{/if}
           {#if git}
@@ -458,36 +476,24 @@
       {#if changesShown}
       <dt>{u || gitUndo ? t('cf.upd.changes') : t('cf.files')}</dt>
       <dd>
-        {#if cliUpdate}
-          <!-- 公式の CLI が書き換える予想(acm は書かない)。サーバーが送らなければ、ハーネスごとの一般の文 -->
+        {#if pu}
+          <!-- 公式の CLI が書き換えると予想するもの(acm は書かない。サーバーの文を 1 つずつ。パスは文の中) -->
           <div class="cli">
-            <p class="fhead"><span class="fname">{t('cf.predicted')}</span></p>
-            {#if pu?.writes.length}
-              <ul class="writes">
-                {#each pu.writes as w, i (i)}<li><span class="path strong" translate="no">{w.path}</span><span class="note">{tx(w.what)}</span></li>{/each}
-              </ul>
-            {:else}
-              <p class="note">{t(cliHarness === 'copilot' ? 'cf.upd.cliWritesCopilot' : 'cf.upd.cliWritesClaude')}</p>
+            <p class="fhead"><span class="fname">{t('cf.upd.cliWrites')}</span></p>
+            {#if pu.predicted.length}
+              <ul class="writes">{#each pu.predicted as w, i (i)}<li>{tx(w)}</li>{/each}</ul>
             {/if}
-            {#if pu?.copied.length}
-              <p class="note">{t('cf.upd.copied')}</p>
-              <ul class="plist" translate="no">{#each pu.copied as p, i (i)}<li>{p}</li>{/each}</ul>
-            {/if}
-            {#if u?.method === 'copilotPlugin'}
-              {#if pu?.cleanup?.length}
-                <!-- Copilot の CLI は、どのコマンドでも directory の marketplace のプラグインの写しを片付ける(実測)。
-                     一覧から消えうるものは錆色の注意で名前を出す -->
-                <div class="warn">
-                  <Icon name="alert" size={13} />
-                  <div>
-                    <p>{t('cf.upd.cleanup')}</p>
-                    <ul class="plist" translate="no">{#each pu.cleanup as n, i (i)}<li>{n}</li>{/each}</ul>
-                  </div>
+            {#if pu.cleanup.length}
+              <!-- Copilot の CLI が片付けうる、directory の marketplace から入れたプラグインの写し(錆色の注意で場所を出す)。
+                   片付けは偽 HOME の実測では起きなかった(docs/PLAN.md)ので「ことがあります」と言う -->
+              <div class="warn">
+                <Icon name="alert" size={13} />
+                <div>
+                  <p>{t('cf.upd.cleanup')}</p>
+                  <ul class="plist" translate="no">{#each pu.cleanup as n, i (i)}<li>{n}</li>{/each}</ul>
+                  {#if pu.cleanupMore}<p class="note">{t('cf.upd.more', { n: pu.cleanupMore })}</p>{/if}
                 </div>
-              {:else if !pu}
-                <!-- 片付けうるプラグインをサーバーが言わないときは、起こりうることだけを言う -->
-                <p class="note">{t('cf.upd.cleanupMaybe')}</p>
-              {/if}
+              </div>
             {/if}
           </div>
         {/if}
@@ -591,41 +597,50 @@
       </dd>
       {/if}
 
-      {#if u?.network.length || cliUpdate}
+      {#if u?.network.length}
         <!-- 通信: どこへ・何を・何回(git と CLI は acm の許可リストの外へ接続する)。git が計画を作るときに取得済みで、
              .git にオブジェクトだけを書いたことは、サーバーの文(what と中身の注意)が言う。この PC の上のリモートでは、
-             サーバーは通信の段を送らない。公式の CLI の計画では、接続先を決めるのは CLI なので、サーバーが送らなくても
-             ハーネスごとの一般の文で段を出す -->
+             サーバーは通信の段を送らない。公式の CLI の計画では、サーバーは必ず接続先を送る(Claude Code は Anthropic、
+             Copilot は GitHub)。接続先を決めるのは CLI なので、予想であることを添える -->
         <dt>{t('cf.upd.network')}</dt>
         <dd>
-          {#if u?.network.length}
-            <ul class="net">
-              {#each u.network as n, i (i)}
-                <li>
-                  <span class="path strong" translate="no">{n.host}</span><span>{tx(n.what)}</span>{#if n.count != null}<span class="note num"
-                      >{n.count === 1 ? t('cf.upd.once') : t('cf.upd.times', { n: n.count })}</span
-                    >{/if}
-                </li>
-              {/each}
-            </ul>
-            {#if cliUpdate}<p class="note">{t('cf.upd.netCli')}</p>{/if}
-          {:else}
-            <p>{t(cliHarness === 'copilot' ? 'cf.upd.netCopilot' : 'cf.upd.netClaude')}</p>
-          {/if}
+          <ul class="net">
+            {#each u.network as n, i (i)}
+              <li>
+                <span class="path strong" translate="no">{n.host}</span><span>{tx(n.what)}</span>{#if n.count != null}<span class="note num"
+                    >{n.count === 1 ? t('cf.upd.once') : t('cf.upd.times', { n: n.count })}</span
+                  >{/if}
+              </li>
+            {/each}
+          </ul>
+          {#if cliUpdate}<p class="note">{t('cf.upd.netCli')}</p>{/if}
           {#if outside}<p class="note">{t('cf.upd.outside')}</p>{/if}
         </dd>
       {/if}
 
       <!-- git の設定(名前と範囲)とフックの名前は、サーバーが中身の注意の文にして送る(値は出さない) -->
 
-      {#if cliUpdate || u?.cautions.length}
+      {#if pu || u?.cautions.length}
         <dt>{t('cf.upd.cautions')}</dt>
         <dd>
           <ul class="notes">
-            {#if cliUpdate}
-              <!-- 公式の CLI の更新が持ち込みうるもの(docs/PLAN.md の P5 のユーザーの判断: 確認の画面で先に見せる)。どのプラグインにも当てはまるので、画面の文で言う。
-                   失敗でも警告でもないので錆色にせず、先頭の 1 文を墨にして読ませる -->
-              <li class="lead">{t('cf.upd.brings')}</li>
+            {#if pu}
+              <!-- 公式の CLI の更新が持ち込みうるもの(docs/PLAN.md の P5 のユーザーの判断: 確認の画面で先に見せる)。
+                   手元の marketplace の写しで読んだもの(サーバーの brings)。写しに無ければ、前もって分からないと言う。
+                   失敗でも警告でもないので錆色にせず、先頭の項目を墨にして読ませる -->
+              {#if !pu.brings.known}
+                <li class="lead">{t('cf.upd.bringsUnknown')}</li>
+              {:else if brings.length}
+                <li class="lead">
+                  {t('cf.upd.bringsHead')}
+                  <ul class="plist brings">
+                    {#each brings as b, i (i)}<li>{b.what}{#if b.names.length}{' '}<span class="bnames" translate="no">{b.names.join(t('sep.list'))}</span>{/if}</li>{/each}
+                  </ul>
+                </li>
+                <li>{t('cf.upd.bringsCopy')}</li>
+              {:else}
+                <li class="lead">{t('cf.upd.bringsNone')}</li>
+              {/if}
               <li>{t('cf.upd.bringsStart', { name: HARNESS_NAME[cliHarness] })}</li>
               <li>{t('cf.upd.bringsUnchecked')}</li>
             {/if}
@@ -1081,7 +1096,7 @@
     padding-top: 10px;
     border-top: 1px solid var(--hair);
   }
-  /* CLI が書き換える予想: パス(等幅の太字)の下に、何が変わるか */
+  /* CLI が書き換えると予想するもの(サーバーの文を 1 行ずつ。間に細い線) */
   .writes {
     list-style: none;
     margin: 2px 0 0;
@@ -1094,24 +1109,25 @@
   .writes li + li {
     border-top: 1px solid var(--hair);
   }
-  .writes .path,
-  .writes .note {
-    display: block;
+  /* 後の版の代わりの「CLI が決めます」(訳す文なので等幅にしない) */
+  .decides {
+    font-weight: 700;
   }
-  .writes .note {
-    margin-top: 0;
-  }
-  /* 中身の注意の先頭(持ち込まれうるもの)は墨で読ませる。錆色にはしない */
+  /* 中身の注意の先頭(持ち込みうるもの)は墨で読ませる。錆色にはしない */
   .notes li.lead {
     color: var(--ink);
   }
-  /* 公式の CLI が答えた失敗のコード */
-  .fcode {
-    margin-left: 6px;
-    padding: 0 4px;
-    font: var(--fs-1) / 1.6 var(--mono);
-    background: var(--label);
-    border: 1px solid var(--hair);
+  /* 持ち込みうるものの一覧: 種類は本文の字、名前は等幅(訳さない) */
+  .plist.brings {
+    font-family: var(--font);
+  }
+  .plist.brings li {
+    color: var(--ink);
+    margin-top: 0;
+  }
+  .bnames {
+    margin-left: 4px;
+    font-family: var(--mono);
     overflow-wrap: anywhere;
   }
   .actions {

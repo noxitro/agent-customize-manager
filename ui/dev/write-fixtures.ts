@@ -24,13 +24,15 @@
 // 取り消し: ?mode=gitundodirty(計画を作れない)/ ?mode=gitfail(reset --keep が失敗)
 // 公式の CLI でのプラグインの更新(P5 段 3。commit-commands・frontend-design・security-guidance は Claude、
 // independent-review・docs-helper は Copilot):
-// (mode なし): CLI の計画(コマンドと作業フォルダー・書き換える予想・写すファイル・Copilot が片付けうるプラグイン・通信)→
-//   適用 → 更新した(版の前 → 後)。バックアップの一覧には「acm では戻せない」記録が足される
+// (mode なし): CLI の計画(コマンドと作業フォルダー・書き換える予想・持ち込みうるもの・Copilot が片付けうる写し・通信。
+//   サーバーの update.plugin と同じ形)→ 適用 → 更新した(版の前 → 後)。バックアップの一覧には「acm では戻せない」
+//   記録(kept の写しだけ)が足される
 // 一覧: ?mode=nocli(CLI が見つからない: 理由と手で実行するコマンド)
-// 計画: ?mode=pluginbare(サーバーが plugin・通信の欄を送らない形。画面の一般の文)/ ?mode=pluginplanfail(not_updatable)
+// 計画: ?mode=pluginplanfail(not_updatable)
 // 適用: ?mode=pluginuptodate(すでに最新)/ pluginskipped(CLI が飛ばした。理由は補足)/ plugincleanup(成功。Copilot が
-//   ほかのプラグインを片付けた注意)/ pluginfail(cli_failed と failureCode)/ pluginrefused(cli_refused_command)/
-//   pluginnojson・pluginother(cli_unexpected)/ plugintimeout(cli_timeout)/ pluginverify(確かめで違った。巻き戻さない)/
+//   directory の marketplace の写しを片付けた注意)/ pluginfail(cli_failed。failureCode はサーバーの行の文)/
+//   pluginrefused(cli_refused_command)/ pluginnojson・pluginother(cli_unexpected)/ plugintimeout(cli_timeout)/
+//   pluginverify(CLI は更新したと答えたが、記録の版が違う。cli_failed。巻き戻さない)/
 //   pluginstale(計画の後に記録が変わった。「確かめ直す」)
 import type { Plugin } from 'vite';
 import type { Text } from '../src/lib/text';
@@ -104,8 +106,8 @@ interface PluginUpdate {
   harness: HarnessId;
   from: string;
   to: string;
-  /** 実行の前に写すファイル(バックアップの記録に残す) */
-  copied: string[];
+  /** 実行の前に記録のためだけに写すファイル(バックアップの kept。acm はここから戻さない) */
+  kept: string[];
 }
 
 const plans = new Map<
@@ -168,7 +170,9 @@ const backups: DevBackup[] = [
     title: text('「security-guidance」を更新する', 'Update “security-guidance”'),
     status: 'applied',
     dir: '~/.acm/backups/20261120-101500-f6a7b8',
-    files: ['~/.claude/plugins/installed_plugins.json', '~/.claude/settings.json'],
+    // 戻すファイルは無く、CLI が書き換える前の写しは記録のためだけ(サーバーの GET /api/backups の kept)
+    files: [],
+    kept: ['~/.claude/plugins/installed_plugins.json', '~/.claude/settings.json'],
   },
 ];
 let seq = 0;
@@ -184,8 +188,6 @@ interface Fail {
   retryAt?: string;
   backup?: { dir: string; text: Text };
   cliOutput?: string;
-  /** 公式の CLI が答えた失敗のコード(段 3) */
-  failureCode?: string;
 }
 
 /** サーバーのエラーの本文と同じ形。message は lines・state・戻していないパス・backup をつないだ全文 */
@@ -208,7 +210,6 @@ function fail(status: number, error: string, p: Fail): { status: number; body: u
     body.backupDir = p.backup.dir;
   }
   if (p.cliOutput) body.cliOutput = p.cliOutput;
-  if (p.failureCode) body.failureCode = p.failureCode;
   return { status, body };
 }
 
@@ -1192,9 +1193,15 @@ const NODE_EXE = 'C:/Program Files/nodejs/node.exe';
 /** 作業フォルダー(空の ~/.acm/run。CLI の範囲の自動判定と、信頼したフォルダーの判定を避ける) */
 const RUN_DIR = '~/.acm/run';
 
-/** Copilot の CLI が片付けうるプラグイン(directory の marketplace から入れたもの。サーバーは走査の事実から作る) */
-const directoryPlugins = () =>
-  fixture.assets.filter((x) => x.kind === 'plugin' && x.updateInfo?.reason === COPILOT_DIRECTORY).map((x) => x.updateInfo?.origin ?? x.name);
+/**
+ * Copilot の CLI が片付けうる写し(directory の marketplace から入れたプラグインの installed-plugins/<mkt>/<name>。
+ * ~ 形式。サーバーはフォルダーの事実から作る)
+ */
+const directoryCopies = () =>
+  fixture.assets
+    .filter((x) => x.kind === 'plugin' && x.updateInfo?.reason === COPILOT_DIRECTORY)
+    .map((x) => x.updateInfo?.origin ?? `${x.name}@${x.source.label}`)
+    .map((k) => `~/.copilot/installed-plugins/${k.split('@')[1]}/${k.split('@')[0]}`);
 
 /** 合成の新しい版(手元の写しに版が無いとき、CLI が入れた体の版) */
 const bumped = (v: string) => v.replace(/(\d+)$/, (n) => String(Number(n) + 1));
@@ -1227,15 +1234,16 @@ function pluginPlan(a: Asset, u: UpdateInfo, mode: string | null): { status: num
   const key = u.origin ?? `${a.name}@${a.source.label}`;
   const [name, mkt] = key.split('@');
   const from = u.current ?? '';
-  // 新しい版を acm が知るのは、手元の写しで違う版が見つかったときだけ
+  // 新しい版を acm が知るのは、手元の写しで違う版が見つかったときだけ(サーバーと同じく、写しにプラグインがあるとき)
   const to = a.update === 'available' ? (u.latest ?? '') : '';
-  const bare = mode === 'pluginbare';
   const command: CliCommand = claude
     ? { harness: 'claude', program: 'claude', args: ['plugin', 'update', key, '--scope', 'user', '--json'], resolved: CLAUDE_EXE, cwd: RUN_DIR }
     : { harness: 'copilot', program: 'copilot', args: ['plugin', 'update', key], resolved: COPILOT_LOADER, runner: NODE_EXE, cwd: RUN_DIR };
-  const copied = claude
+  const kept = claude
     ? ['~/.claude/plugins/installed_plugins.json', '~/.claude/settings.json']
     : ['~/.copilot/settings.json', `~/.copilot/installed-plugins/${mkt}/${name}/plugin.json`];
+  // 通信の what と予想と中身の注意は、サーバーの text::update::plugin_plan の文
+  const fetches = text('CLI が marketplace と新しい版を取得します', 'The CLI fetches the marketplace and the new version');
   const update: UpdatePlanView = {
     method: u.method!,
     from,
@@ -1244,43 +1252,73 @@ function pluginPlan(a: Asset, u: UpdateInfo, mode: string | null): { status: num
     readers: a.readers.map((r) => r.harness),
     restart: true,
     undo: 'none',
-    network: bare
-      ? []
-      : claude
+    network: claude
+      ? [
+          { host: 'github.com', what: fetches },
+          {
+            host: 'api.anthropic.com',
+            what: text(
+              'Claude Code の CLI が接続します(このパソコンの marketplace から更新するときも)',
+              'Claude Code’s CLI connects to it (also when the marketplace is on this computer)',
+            ),
+          },
+        ]
+      : [
+          {
+            host: 'github.com',
+            what: text(
+              'Copilot の CLI が接続することがあります(サインインを確かめるために gh を起動します)',
+              'Copilot’s CLI may connect to it (it starts gh to check the sign-in)',
+            ),
+          },
+        ],
+    // この計画のほかの事実だけ(持ち込みうるもの・Copilot の片付けは、画面が plugin から言う)
+    cautions: claude
+      ? [
+          text(
+            'marketplace が宣言したコマンドの承認を CLI が求めたら、acm は承認せずに止めます',
+            'If the CLI asks for your approval of a command the marketplace declares, acm does not approve it and stops',
+          ),
+        ]
+      : [],
+    plugin: {
+      harness: claude ? 'claude' : 'copilot',
+      key,
+      predicted: claude
         ? [
-            { host: 'github.com', what: text('marketplace とプラグインの取得元(CLI が取得します)', 'Where the marketplace and the plugin come from (the CLI fetches them)') },
-            { host: 'registry.npmjs.org', what: text('依存のパッケージ(あれば)', 'Dependencies (if any)') },
-            { host: 'api.anthropic.com', what: text('Claude Code の CLI が起動したときの通信', 'What the Claude Code CLI sends when it starts') },
+            text(
+              `~/.claude/plugins/installed_plugins.json の「${key}」の記録(version・installPath・lastUpdated・gitCommitSha)`,
+              `The record of “${key}” in ~/.claude/plugins/installed_plugins.json (version, installPath, lastUpdated, gitCommitSha)`,
+            ),
+            text(
+              `新しい版のフォルダー(~/.claude/plugins/cache/${mkt}/${name} の下)。前の版のフォルダーには印(.orphaned_at)が付き、後で Claude Code が消します`,
+              `A folder for the new version (under ~/.claude/plugins/cache/${mkt}/${name}); the previous version’s folder gets a mark (.orphaned_at), and Claude Code deletes it later`,
+            ),
+            text(
+              `marketplace の写し(~/.claude/plugins/marketplaces/${mkt})を、先に新しくすることがあります`,
+              `It may bring the local copy of the marketplace (~/.claude/plugins/marketplaces/${mkt}) up to date first`,
+            ),
           ]
-        : [{ host: 'api.github.com', what: text('marketplace とプラグインの取得元(CLI が取得します)', 'Where the marketplace and the plugin come from (the CLI fetches them)') }],
-    // この計画に固有の注意だけ(持ち込まれうるもの・次の起動から動くことは、画面の文が言う)
-    cautions: [],
+        : [
+            text(
+              `~/.copilot/installed-plugins/${mkt}/${name} の中身(新しい版のファイルに入れ替わります)`,
+              `The files in ~/.copilot/installed-plugins/${mkt}/${name} (replaced by those of the new version)`,
+            ),
+            text(
+              'marketplace の写し(~/AppData/Local/copilot/marketplaces の下)を、git で取り直します',
+              'It fetches its local copy of the marketplace again with git (under ~/AppData/Local/copilot/marketplaces)',
+            ),
+            text('~/.copilot/config.json(Copilot の記録。acm は読みません)', '~/.copilot/config.json (Copilot’s records; acm does not read it)'),
+          ],
+      // 写しにプラグインがあるとき(新しい版が分かるとき)だけ、持ち込みうるものが分かる
+      brings: to
+        ? claude
+          ? { known: true, hooks: true, mcpServers: ['git-helper'], lspServers: [], dependencies: ['left-pad'], bin: true }
+          : { known: true, hooks: false, mcpServers: [], lspServers: [], dependencies: [], bin: false }
+        : { known: false, hooks: false, mcpServers: [], lspServers: [], dependencies: [], bin: false },
+      cleanup: claude ? [] : directoryCopies(),
+    },
   };
-  if (!bare) {
-    update.plugin = claude
-      ? {
-          writes: [
-            {
-              path: '~/.claude/plugins/installed_plugins.json',
-              what: text('このプラグインの記録の version・installPath・lastUpdated・gitCommitSha', 'The version, installPath, lastUpdated and gitCommitSha of this plugin’s entry'),
-            },
-            {
-              path: `~/.claude/plugins/cache/${mkt}/${name}/`,
-              what: text('新しい版のフォルダー(古い版のフォルダーは、Claude Code があとで片付けます)', 'A folder for the new version (Claude Code clears the old version’s folder later)'),
-            },
-          ],
-          copied,
-        }
-      : {
-          writes: [
-            { path: `~/.copilot/installed-plugins/${mkt}/${name}/`, what: text('プラグインのフォルダーの中身(入れ替わります)', 'The contents of the plugin’s folder (replaced)') },
-            { path: '~/.copilot/config.json', what: text('Copilot の記録(acm は読みません)', 'Copilot’s own records (acm does not read this file)') },
-          ],
-          copied,
-          cleanup: directoryPlugins(),
-        };
-  }
-  const label = claude ? 'Claude Code' : 'Copilot';
   const title = text(`「${a.name}」を更新する`, `Update “${a.name}”`);
   const plan = newPlan({
     kind: 'update',
@@ -1289,20 +1327,12 @@ function pluginPlan(a: Asset, u: UpdateInfo, mode: string | null): { status: num
     effects: [],
     skipped: [],
     files: [],
-    notes: [
-      text(
-        `${label} の公式の CLI で更新します。acm は設定ファイルを書かず、実行の後に記録を確かめます`,
-        `acm updates it with the official ${label} CLI. acm does not write the settings files; it checks the records after the run`,
-      ),
-      text(
-        '計画の後に、このプラグインの記録が変わっていたら、CLI を起動せずに止めます',
-        'If this plugin’s record changed after the plan was made, acm stops without starting the CLI',
-      ),
-    ],
+    // サーバーの計画は補足を付けない(実行するコマンドの段の画面の文と、中身の注意が言う)
+    notes: [],
     commands: [command],
     update,
   });
-  plans.set(plan.id, { plan, title, plugin: { assetId: a.id, harness: claude ? 'claude' : 'copilot', from, to, copied } });
+  plans.set(plan.id, { plan, title, plugin: { assetId: a.id, harness: claude ? 'claude' : 'copilot', from, to, kept } });
   return { status: 200, body: plan };
 }
 
@@ -1314,16 +1344,22 @@ function applyPlugin(p: PluginUpdate, title: Text, dir: string, mode: string | n
   const a = assetOf(p.assetId);
   const key = a?.updateInfo?.origin ?? '';
   const backup = cliBackup(dir);
+  // 失敗の行は、サーバーの text::update::plugin_plan の文(Claude Code の failureCode は行の文に入る)
   switch (mode) {
     case 'pluginstale':
       return fail(409, 'stale', { lines: [text(`${installed} が計画の後に変わりました。`, `${installed} changed after the plan was made.`)], state: REPLAN });
     case 'pluginfail':
       return fail(502, 'cli_failed', {
-        lines: [text(`${prog} plugin update は失敗しました(終了コード 1)。`, `${prog} plugin update failed (exit code 1).`)],
-        failureCode: 'not_found',
+        lines: [
+          claude
+            ? text(`${prog} が更新に失敗しました(failureCode: not_found)。`, `${prog} could not update it (failureCode: not_found).`)
+            : text(`${prog} が終了コード 1 で終わりました。`, `${prog} ended with exit code 1.`),
+        ],
         state: NOT_UNDONE,
         backup,
-        cliOutput: `{"command":"update","plugin":"${key}","outcome":"failed","failureCode":"not_found","message":"Plugin not found in marketplace (synthetic)"}`,
+        cliOutput: claude
+          ? `× Failed to update plugin "${key}" (synthetic)\n{"command":"update","plugin":"${key}","outcome":"failed","failureCode":"not_found"}`
+          : `Failed to update plugin: Plugin "${key}" is not installed (synthetic)`,
       });
     case 'pluginrefused':
       return fail(422, 'cli_refused_command', {
@@ -1339,38 +1375,30 @@ function applyPlugin(p: PluginUpdate, title: Text, dir: string, mode: string | n
       });
     case 'pluginnojson':
       return fail(502, 'cli_unexpected', {
-        lines: [text(`${prog} を実行しましたが、出力に JSON の答えがありませんでした。`, `Ran ${prog}, but its output had no JSON answer.`)],
+        lines: [text(`${prog} の答え(JSON)を読めませんでした。`, `Could not read the answer (JSON) of ${prog}.`)],
         state: NOT_UNDONE,
         backup,
-        cliOutput: 'Updating plugin… done (synthetic)',
+        cliOutput: `Plugin "${key}" updated. (synthetic)`,
       });
     case 'pluginother':
       return fail(502, 'cli_unexpected', {
-        lines: [
-          text(
-            `${prog} plugin update の実行で、${installed} のほかのプラグインの記録も変わりました。`,
-            `Running ${prog} plugin update also changed the entries of other plugins in ${installed}.`,
-          ),
-        ],
+        lines: [text(`${prog} の実行で、${installed} のほかの記録も変わりました。`, `Running ${prog} also changed other records in ${installed}.`)],
         state: NOT_UNDONE,
         backup,
         cliOutput: `{"command":"update","plugin":"${key}","outcome":"ok","updateOutcome":"updated","newVersion":"${p.to || bumped(p.from)}"}`,
       });
     case 'plugintimeout':
-      return fail(504, 'cli_timeout', {
-        lines: [text(`${prog} が時間内(300 秒)に終わらなかったため、止めました。`, `acm stopped ${prog} because it did not finish in time (300 seconds).`)],
-        state: text(
-          'acm は元に戻していません。CLI が途中まで書き換えていることがあります。',
-          'acm has not undone anything. The CLI may have changed part of it.',
-        ),
+      return fail(502, 'cli_timeout', {
+        lines: [text(`${prog} が 300 秒以内に終わらなかったため、止めました。`, `${prog} did not finish within 300 seconds, so acm stopped it.`)],
+        state: NOT_UNDONE,
         backup,
       });
     case 'pluginverify':
-      return fail(500, 'verify_failed', {
+      return fail(502, 'cli_failed', {
         lines: [
           text(
-            `${prog} の実行の後、${installed} のこのプラグインの版が ${p.from} のままです。`,
-            `After ${prog} ran, this plugin’s version in ${installed} is still ${p.from}.`,
+            `${prog} は更新したと答えましたが、${installed} の「${key}」の版が ${p.to || bumped(p.from)} になっていません。`,
+            `${prog} said it updated it, but the version of “${key}” in ${installed} is not ${p.to || bumped(p.from)}.`,
           ),
         ],
         state: NOT_UNDONE,
@@ -1380,7 +1408,7 @@ function applyPlugin(p: PluginUpdate, title: Text, dir: string, mode: string | n
   }
   const now = new Date().toISOString();
   const backupId = dir.split('/').pop() ?? '';
-  backups.unshift({ id: backupId, createdAt: now, kind: 'update', restorable: false, reason: CLI_NOT_RESTORABLE, title, status: 'applied', dir, files: p.copied });
+  backups.unshift({ id: backupId, createdAt: now, kind: 'update', restorable: false, reason: CLI_NOT_RESTORABLE, title, status: 'applied', dir, files: [], kept: p.kept });
   const done = (to: string) => {
     if (!a?.updateInfo) return;
     a.updateInfo.current = to;
@@ -1402,7 +1430,7 @@ function applyPlugin(p: PluginUpdate, title: Text, dir: string, mode: string | n
         backupId,
         backupDir: dir,
         outcome: { kind: 'skipped' },
-        notes: [text('CLI は更新を飛ばしました(CLI の理由: plugin is pinned to a version (synthetic))', 'The CLI skipped the update (its reason: plugin is pinned to a version (synthetic))')],
+        notes: [text('CLI は更新を見送りました(理由: plugin is pinned to a version (synthetic))', 'The CLI skipped the update (reason: plugin is pinned to a version (synthetic))')],
       },
     };
   }
@@ -1412,8 +1440,8 @@ function applyPlugin(p: PluginUpdate, title: Text, dir: string, mode: string | n
     mode === 'plugincleanup' && !claude
       ? [
           text(
-            `実行の後、ほかのプラグインが一覧から消えていました: ${directoryPlugins().join('、')}(Copilot の CLI が directory の marketplace の写しを片付けたためです)`,
-            `After the run, other plugins were gone from the list: ${directoryPlugins().join(', ')} (Copilot’s CLI cleared the copies of a directory marketplace)`,
+            `Copilot の CLI が、directory の marketplace のプラグインの写しを片付けました: ${directoryCopies().join('、')}`,
+            `Copilot’s CLI cleared copies of plugins from a directory marketplace: ${directoryCopies().join(', ')}`,
           ),
         ]
       : undefined;

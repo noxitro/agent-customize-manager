@@ -1,7 +1,7 @@
 /**
  * 書き込みの失敗の読み方と描き方(api.ts の WriteError と ConfirmDialog.svelte の失敗の枠が使う)。
  * - readProblem: サーバーのエラーの本文(error・message・lines・state・left・paths・retryAt・backup・backupDir・
- *   cliOutput・failureCode)を読む。
+ *   cliOutput)を読む。公式の CLI が答えた失敗のコード(Claude Code の failureCode)は、サーバーが行の文に入れる。
  * - errorView: 画面に出す行を決める(どのコードを画面の文で言い換えるか、サーバーの state を出すか、
  *   「バックアップを開く」を出すか)。
  * runes も画面の言語も読まない(訳は t と tx を引数で受け取る)ので、node のテスト
@@ -15,8 +15,7 @@ import type { Text } from './text';
  * lines: 何が起きたか(1 文ずつ。先頭を太字にする)/ state: acm がどうしたか /
  * left: 元に戻していないパス(~ 形式)/ paths: 該当するファイル(git_dirty の未コミットの変更など。
  * left とは別の見出しで出す)/ retryAt: この時刻(ISO 8601)まで問い合わせない(rate_limited。画面の地の時刻で書く)/
- * backup: 書き換える前の写しがどこにあるかの文 / backupDir: その場所(~ 形式)/ cliOutput: CLI の出力(訳さない)/
- * failureCode: 公式の CLI が答えた失敗のコード(Claude Code の --json の failureCode。訳さない。段 3)
+ * backup: 書き換える前の写しがどこにあるかの文 / backupDir: その場所(~ 形式)/ cliOutput: CLI の出力(訳さない)
  */
 export interface Problem {
   lines: Text[];
@@ -27,7 +26,6 @@ export interface Problem {
   backup?: Text;
   backupDir?: string;
   cliOutput?: string;
-  failureCode?: string;
 }
 
 /** 受け取った値が文か(ja と en を文字列で持つオブジェクト) */
@@ -44,12 +42,6 @@ const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((p): p is
 const isoOf = (v: unknown): string | undefined => {
   const s = str(v);
   return s && !Number.isNaN(Date.parse(s)) ? s : undefined;
-};
-
-/** CLI の失敗のコードとして出せる形(1 行の短い記号。CLI の答えを等幅でそのまま出すので、長い文や改行は捨てる) */
-const codeOf = (v: unknown): string | undefined => {
-  const s = str(v);
-  return s && /^[A-Za-z0-9_.:-]{1,64}$/.test(s) ? s : undefined;
 };
 
 /**
@@ -71,7 +63,6 @@ export function readProblem(body: unknown): { code: string; problem: Problem } {
     backup: textOf(data.backup),
     backupDir: str(data.backupDir),
     cliOutput: str(data.cliOutput),
-    failureCode: codeOf(data.failureCode),
   };
   return { code: str(data.error) ?? 'internal', problem };
 }
@@ -160,8 +151,6 @@ export interface ErrorView {
   /** 該当するファイルと、その見出し(left とは別の欄) */
   paths: string[];
   pathsHead: string;
-  /** 公式の CLI が答えた失敗のコード(訳さず等幅で出す。無ければ空) */
-  failure: string;
   /** acm がしないことと、利用者にできること(cli_refused_command: acm は承認しない。無ければ空) */
   hint: string;
   backup: string;
@@ -170,7 +159,7 @@ export interface ErrorView {
 }
 
 /**
- * 失敗の描き方。サーバーが分けて返した順(何が起きたか → CLI の失敗のコード → 再開できる時刻 → acm がどうしたか →
+ * 失敗の描き方。サーバーが分けて返した順(何が起きたか → 再開できる時刻 → acm がどうしたか →
  * acm がしないことと利用者にできること → 該当するファイル → 戻していないパス → 写しの場所 → CLI の出力)に、
  * 1 文ずつ別の行と枠で出す
  * (句点では分けない)。先頭の行だけを太字にする。
@@ -223,7 +212,6 @@ export function errorView(
     left: p.left,
     paths: p.paths,
     pathsHead,
-    failure: p.failureCode ?? '',
     hint,
     backup: tx(p.backup),
     out: p.cliOutput ?? '',

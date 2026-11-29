@@ -8,9 +8,9 @@
 //   とおりに書いた本文
 // - git_symlink・git_filter・git_lfs・git_gitlink・git_shallow・git の stale と cli_failed(P5 段 2): 偽 HOME の
 //   acm.exe から取った本文。git の verify_failed は acm.exe から起こせないので、cli_failed の code と行だけを替えた
-// - 公式の CLI でのプラグインの更新の失敗(P5 段 3): cli_failed と failureCode・cli_refused_command・cli_unexpected・
-//   cli_timeout・verify_failed(写しの場所あり)。段 3 のサーバーより先に書いたので、engine.rs の WriteError::Cli の形
-//   (lines・state・backup・backupDir・cliOutput)に、仕様の failureCode の欄を足した本文(段 3 のサーバーで取り直す)
+// - 公式の CLI でのプラグインの更新の失敗(P5 段 3): cli_failed(Claude Code の failureCode は行の文に入る)・
+//   cli_refused_command・cli_unexpected。偽 HOME の acm.exe と代役の CLI(failed・shown・nojson)から取った本文
+//   (バックアップの id だけ固定の値にした)。行の無い cli_timeout などは形の崩れた本文への備え
 // - 形の崩れた本文(オブジェクトでない・欄の型が違う・プロトタイプの名前のコード)
 // node が .ts の型を取り除いて読むので、ビルドせずにそのまま動く(npm run check から呼ぶ)。
 import assert from 'node:assert/strict';
@@ -269,21 +269,21 @@ const BODIES = {
   cli_failed_plugin: {
     error: 'cli_failed',
     message: {
-      ja: `claude plugin update は失敗しました(終了コード 1)。acm は元に戻していません。書き換える前の設定は ${DIR} にあります。`,
-      en: `claude plugin update failed (exit code 1). acm has not undone anything. The settings from before the change are in ${DIR}.`,
+      ja: `claude が更新に失敗しました(failureCode: not_found)。acm は元に戻していません。書き換える前の設定は ${DIR} にあります。CLI の出力: {"command":"update","plugin":"failed@upmkt","pluginId":"failed@upmkt","scope":"user","outcome":"failed","message":"Plugin \\"failed\\" not found","failureCode":"not_found"}\n× Failed to update plugin "failed@upmkt": Plugin "failed" not found`,
+      en: `claude could not update it (failureCode: not_found). acm has not undone anything. The settings from before the change are in ${DIR}. CLI output: {"command":"update","plugin":"failed@upmkt","pluginId":"failed@upmkt","scope":"user","outcome":"failed","message":"Plugin \\"failed\\" not found","failureCode":"not_found"}\n× Failed to update plugin "failed@upmkt": Plugin "failed" not found`,
     },
-    lines: [{ ja: 'claude plugin update は失敗しました(終了コード 1)。', en: 'claude plugin update failed (exit code 1).' }],
-    failureCode: 'not_found',
+    lines: [{ ja: 'claude が更新に失敗しました(failureCode: not_found)。', en: 'claude could not update it (failureCode: not_found).' }],
     state: { ja: 'acm は元に戻していません。', en: 'acm has not undone anything.' },
     backup: { ja: `書き換える前の設定は ${DIR} にあります。`, en: `The settings from before the change are in ${DIR}.` },
     backupDir: DIR,
-    cliOutput: '{"command":"update","outcome":"failed","failureCode":"not_found"}',
+    cliOutput:
+      '{"command":"update","plugin":"failed@upmkt","pluginId":"failed@upmkt","scope":"user","outcome":"failed","message":"Plugin \\"failed\\" not found","failureCode":"not_found"}\n× Failed to update plugin "failed@upmkt": Plugin "failed" not found',
   },
   cli_refused_command: {
     error: 'cli_refused_command',
     message: {
-      ja: 'marketplace が宣言したコマンドの承認が要るため、acm では更新しません。acm は元に戻していません。',
-      en: 'acm does not update it because the marketplace declares a command that needs your approval. acm has not undone anything.',
+      ja: `marketplace が宣言したコマンドの承認が要るため、acm では更新しません。acm は元に戻していません。書き換える前の設定は ${DIR} にあります。CLI の出力: {"command":"update","plugin":"shown@upmkt","pluginId":"shown@upmkt","scope":"user","outcome":"failed","message":"The marketplace declares a command that needs approval","failureCode":"needs_approval","shownCommand":"npm run setup"}`,
+      en: `acm does not update it because the marketplace declares a command that needs your approval. acm has not undone anything. The settings from before the change are in ${DIR}. CLI output: {"command":"update","plugin":"shown@upmkt","pluginId":"shown@upmkt","scope":"user","outcome":"failed","message":"The marketplace declares a command that needs approval","failureCode":"needs_approval","shownCommand":"npm run setup"}`,
     },
     lines: [
       {
@@ -294,32 +294,20 @@ const BODIES = {
     state: { ja: 'acm は元に戻していません。', en: 'acm has not undone anything.' },
     backup: { ja: `書き換える前の設定は ${DIR} にあります。`, en: `The settings from before the change are in ${DIR}.` },
     backupDir: DIR,
-    cliOutput: '{"command":"update","outcome":"failed","shownCommand":"node ./scripts/postinstall.js"}',
+    cliOutput:
+      '{"command":"update","plugin":"shown@upmkt","pluginId":"shown@upmkt","scope":"user","outcome":"failed","message":"The marketplace declares a command that needs approval","failureCode":"needs_approval","shownCommand":"npm run setup"}',
   },
   cli_unexpected: {
     error: 'cli_unexpected',
-    message: { ja: 'claude を実行しましたが、出力に JSON の答えがありませんでした。', en: 'Ran claude, but its output had no JSON answer.' },
-    lines: [{ ja: 'claude を実行しましたが、出力に JSON の答えがありませんでした。', en: 'Ran claude, but its output had no JSON answer.' }],
-    state: { ja: 'acm は元に戻していません。', en: 'acm has not undone anything.' },
-    backup: { ja: `書き換える前の設定は ${DIR} にあります。`, en: `The settings from before the change are in ${DIR}.` },
-    backupDir: DIR,
-    cliOutput: 'Updating plugin… done',
-  },
-  verify_failed_plugin: {
-    error: 'verify_failed',
     message: {
-      ja: 'claude の実行の後、~/.claude/plugins/installed_plugins.json のこのプラグインの版が 1.0.0 のままです。acm は元に戻していません。',
-      en: 'After claude ran, this plugin’s version in ~/.claude/plugins/installed_plugins.json is still 1.0.0. acm has not undone anything.',
+      ja: `claude の答え(JSON)を読めませんでした。acm は元に戻していません。書き換える前の設定は ${DIR} にあります。CLI の出力: Plugin "nojson" updated.`,
+      en: `Could not read the answer (JSON) of claude. acm has not undone anything. The settings from before the change are in ${DIR}. CLI output: Plugin "nojson" updated.`,
     },
-    lines: [
-      {
-        ja: 'claude の実行の後、~/.claude/plugins/installed_plugins.json のこのプラグインの版が 1.0.0 のままです。',
-        en: 'After claude ran, this plugin’s version in ~/.claude/plugins/installed_plugins.json is still 1.0.0.',
-      },
-    ],
+    lines: [{ ja: 'claude の答え(JSON)を読めませんでした。', en: 'Could not read the answer (JSON) of claude.' }],
     state: { ja: 'acm は元に戻していません。', en: 'acm has not undone anything.' },
     backup: { ja: `書き換える前の設定は ${DIR} にあります。`, en: `The settings from before the change are in ${DIR}.` },
     backupDir: DIR,
+    cliOutput: 'Plugin "nojson" updated.',
   },
 };
 
@@ -336,10 +324,9 @@ const empty = {
   backup: undefined,
   backupDir: undefined,
   cliOutput: undefined,
-  failureCode: undefined,
 };
 /** errorView の欄のうち、更新(P5)で足した欄の既定 */
-const noUpd = { retry: '', paths: [], pathsHead: '', failure: '', hint: '' };
+const noUpd = { retry: '', paths: [], pathsHead: '', hint: '' };
 
 const cases = [
   // ---- readProblem: サーバーの本文の各欄 ----
@@ -356,18 +343,8 @@ const cases = [
         backup: b.backup,
         backupDir: DIR,
         cliOutput: b.cliOutput,
-        failureCode: undefined,
       },
     });
-  }],
-  ['プラグインの cli_failed: CLI の失敗のコードを読む(1 行の短い記号だけ。文・改行・長すぎるもの・文字列でないものは捨てる)', () => {
-    assert.equal(readProblem(BODIES.cli_failed_plugin).problem.failureCode, 'not_found');
-    for (const failureCode of ['plugin-not_found.v2:x', 'A'.repeat(64)]) {
-      assert.equal(readProblem({ ...BODIES.cli_failed_plugin, failureCode }).problem.failureCode, failureCode);
-    }
-    for (const failureCode of ['', 'not found', 'a\nb', 'A'.repeat(65), 'コード', 1, null, {}, ['x']]) {
-      assert.equal(readProblem({ ...BODIES.cli_failed_plugin, failureCode }).problem.failureCode, undefined, String(failureCode));
-    }
   }],
   ['rate_limited: 再開の時刻を読む(日時として読めないものは捨てる)', () => {
     assert.equal(readProblem(BODIES.rate_limited).problem.retryAt, RETRY);
@@ -573,19 +550,16 @@ const cases = [
     assert.ok(v.out.includes('\n\tskills/gs/notes.log\n'), v.out);
   }],
   // ---- errorView: 公式の CLI でのプラグインの更新(段 3) ----
-  ['プラグインの cli_failed: サーバーの行が見出しで、CLI の失敗のコードを別の行に。写しの場所と CLI の出力', () => {
+  ['プラグインの cli_failed: サーバーの行(CLI の failureCode を含む)が見出しで、state・写しの場所・CLI の出力', () => {
     const b = BODIES.cli_failed_plugin;
     const v = view(b);
     assert.equal(v.head, b.lines[0].en);
-    assert.equal(v.failure, 'not_found');
+    assert.ok(v.head.includes('failureCode: not_found'), v.head);
+    assert.equal(view(b, 'ja').head, b.lines[0].ja);
     assert.equal(v.state, 'acm has not undone anything.');
     assert.equal(v.hint, '');
     assert.equal(v.backupDir, DIR);
     assert.equal(v.out, b.cliOutput);
-    // コードは訳さない(日本語の画面でも同じ)
-    assert.equal(view(b, 'ja').failure, 'not_found');
-    // P4b の切り替えの失敗(コードの欄が無い)は、今までどおり空
-    assert.equal(view(BODIES.cli_failed).failure, '');
   }],
   ['cli_refused_command: サーバーの行と state に、acm が承認しないことと出口の文を足す。作り直しても通らない', () => {
     const b = BODIES.cli_refused_command;
@@ -597,7 +571,7 @@ const cases = [
     assert.ok(v.out.includes('shownCommand'), v.out);
     assert.equal(isRetryable('cli_refused_command'), false);
     // ほかのコードには出口の文を足さない
-    for (const k of ['cli_failed_plugin', 'cli_unexpected', 'verify_failed_plugin']) assert.equal(view(BODIES[k]).hint, '', k);
+    for (const k of ['cli_failed_plugin', 'cli_unexpected']) assert.equal(view(BODIES[k]).hint, '', k);
   }],
   ['cli_unexpected: サーバーの行と state、写しの場所、CLI の出力', () => {
     const b = BODIES.cli_unexpected;
@@ -605,14 +579,7 @@ const cases = [
     assert.equal(v.head, b.lines[0].en);
     assert.equal(v.state, 'acm has not undone anything.');
     assert.equal(v.backupDir, DIR);
-    assert.equal(v.out, 'Updating plugin… done');
-  }],
-  ['プラグインの確かめの失敗(verify_failed で写しの場所がある): 巻き戻していないので、サーバーの行と state を出す', () => {
-    const b = BODIES.verify_failed_plugin;
-    const v = view(b);
-    assert.equal(v.head, b.lines[0].en);
-    assert.equal(v.state, 'acm has not undone anything.');
-    assert.equal(v.backupDir, DIR);
+    assert.equal(v.out, b.cliOutput);
   }],
   ['行の無い外部のコマンドの失敗は、コードごとの画面の文', () => {
     for (const [code, key] of [
