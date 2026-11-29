@@ -794,6 +794,7 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
 - Copilot の出力: `Plugin "probe-plugin@gitmkt" updated successfully (v0.1.0 → v0.2.0).` と終了コード 0、すでに最新は `(v0.2.0, already at latest).` と終了コード 0、入っていないものは終了コード 1 と標準エラーの `Failed to update plugin: Plugin "nope@gitmkt" is not installed`。directory の marketplace から入れると「その場で読み込み、何も写さない」と言い、`settings.json` だけを書いた。
 - Copilot の更新が書いたもの: `installed-plugins/<m>/<p>/plugin.json`、`~/.copilot/config.json`、偽 HOME の `%LOCALAPPDATA%/copilot/marketplaces/url+gitmkt-<ハッシュ>/**` への git の取得(objects・FETCH_HEAD・HEAD・index・logs・marketplace のファイル)、`marketplaces/freshness.json`、`~/.copilot/logs/**`、`TEMP` の `node-compile-cache/**`。切り替えは `config.json` と `settings.json`。どの変更も `~/.copilot`・偽 HOME の `%LOCALAPPDATA%/copilot`・テストの `TEMP`・gh の代役の記録の中だった。
 - Copilot が起動したもの: `git.exe`・`sh.exe`・`git-upload-pack.exe`(file:// のため)と、`gh auth token --hostname github.com`(本体のテストで 31 回、git の作業ツリーのテストで 12 回)。gh にトークンの変数は届かず、`GH_CONFIG_DIR` は偽 HOME の中だった。GitHub にサインインしていない偽 HOME では、copilot・node・gh・git のどのプロセスからも TCP は見えなかった(3 回)。サインインしているときは測っていない。
+- url の取得元のプラグイン(Claude Code。審査の後に足した `real_claude_cli_updates_a_plugin_from_a_git_url` を、段 3 の審査の後に親が 1 回走らせた): marketplace の項目が `{"source":"url","url":"file:///<一時の git リポジトリ>"}` のプラグインを入れ、上流にコミットを足して `plugin update --scope user --json` を動かすと、`"updateOutcome":"updated","oldVersion":"1.0.0","newVersion":"1.1.0"` と終了コード 0 で、`installed_plugins.json` の記録は `version` が `1.1.0`、`installPath` が `cache/urlmkt/gdemo/1.1.0`、`gitCommitSha` が新しいコミットになった(記録の版は `newVersion` と同じ)。続けて acm の計画と適用で `1.1.0` → `1.2.0` に更新でき、もう一度動かすと「すでに最新」(`up_to_date`)だった。どの実行も `DISABLE_TELEMETRY=1` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` 付きで、1 回 0.8〜0.9 秒。
 - Copilot の片付け: `installed-plugins/dirmkt/dplug` に手で置いた写し(`config.json` に記録の無いもの)は、`copilot plugin list --json`・`plugin update`・acm の更新・切り替えのどれでも消えなかった(1.0.114)。段 1 の報告(どのコマンドでも片付ける)は、この条件では再現しなかった。acm は確認の画面の予告を「片付けることがあります」にし、消えたときの注意は残した。
 
 ### 決めたこと
@@ -871,7 +872,7 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
 | 失敗の全文 | 画面は写しの場所の文を言い換えるが、サーバーの `message`(全文)は「書き換える前の設定は {dir} にあります」のまま |
 | 見送った理由の括弧 | 審査の後に直した(`mask_urls_in` は、アドレスの前後の括弧と句読点を伏せ字の外に残す) |
 | P4b の切り替えの作業フォルダー | 審査の後に直した(切り替えも `~/.acm/run` で起動する) |
-| url の取得元のプラグイン(Claude Code) | 仕様の 10 章の「プラグインを一時の git リポジトリに置き、marketplace が `{"source":"url","url":"file:///…"}` で指す」場合は、段 3 の測定に入っていなかった(測ったのは marketplace のフォルダーの中のプラグインだけ)。審査の後に `cli_real.rs` の `real_claude_cli_updates_a_plugin_from_a_git_url` として足したが、本物の CLI を起動するので、この段ではまだ走らせていない。走らせたら、Claude Code が書いたもの(`gitCommitSha` を含む記録)と答えを、上の「確かめた事実」に足す。それまでは、git で取ってくるプラグインの記録の版が `newVersion` と同じになるか(acm の確かめ)は実測されていない |
+| url の取得元のプラグイン(Claude Code) | 仕様の 10 章の「プラグインを一時の git リポジトリに置き、marketplace が `{"source":"url","url":"file:///…"}` で指す」場合は、段 3 の測定に入っていなかった(測ったのは marketplace のフォルダーの中のプラグインだけ)。審査の後に `cli_real.rs` の `real_claude_cli_updates_a_plugin_from_a_git_url` として足し、親が 1 回走らせて通った(記録の版は `newVersion` と同じ。結果は上の「確かめた事実」)。測ったのはこの PC の file:// の git リポジトリだけで、GitHub などの遠いリポジトリは測っていない |
 | 適用のロック | エンジンの `APPLY_LOCK` はプロセスで 1 つなので、同じテストのバイナリの中の適用は 1 件ずつになる。`crates/app/tests` に時間を測るテストを足すときは、`update_api.rs` の `TIMED` の形にする |
 | 実 HOME のカナリア | 実 HOME での CLI の更新は、利用者の許可を得てから行う(まだしていない) |
 | 画面の点検 | `/impeccable audit` と web-design-guidelines の照合は、段 3 の審査で行う(取り込みの後の `impeccable detect --json ui/src` は 0 件) |
