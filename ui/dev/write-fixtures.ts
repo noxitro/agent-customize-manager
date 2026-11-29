@@ -774,8 +774,10 @@ export function makeUpdatePlan(data: AssetsResponse, assetId: string, mode: stri
 const GIT_SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'credential.interactive=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0'];
 const gitCommand = (top: string, rest: string[]): CliCommand => ({
   program: 'git',
-  args: ['-C', top, ...GIT_SAFE, ...rest],
+  args: [...GIT_SAFE, ...rest],
   resolved: 'C:/Program Files/Git/cmd/git.exe',
+  // サーバーと同じく -C を使わず、作業ツリーを作業フォルダーにして動かす
+  cwd: top,
 });
 /** 作業ツリーの下の資産を読むハーネス(重ねずに) */
 const readersOf = (tree: GitTree): HarnessId[] => [...new Set(tree.assets.flatMap((id) => assetOf(id)?.readers.map((r) => r.harness) ?? []))];
@@ -935,9 +937,7 @@ function gitPlan(a: Asset, from: string, to: string, mode: string | null): { sta
         'If HEAD, the branch or the tracked files changed after the plan was made, acm stops without starting git',
       ),
     ],
-    commands: [
-      { ...gitCommand(tree.toplevel, ['-c', 'merge.autoStash=false', 'merge', '--ff-only', '--no-overwrite-ignore', '--no-edit', '--no-stat', fullSha(to)]), cwd: tree.toplevel },
-    ],
+    commands: [gitCommand(tree.toplevel, ['-c', 'merge.autoStash=false', 'merge', '--ff-only', '--no-overwrite-ignore', '--no-edit', '--no-stat', fullSha(to)])],
     update,
   });
   plans.set(plan.id, { plan, title, update: { assetId: a.id, from, to, toplevel: tree.toplevel } });
@@ -1073,7 +1073,7 @@ function gitResetPlan(b: DevBackup, mode: string | null): { status: number; body
       ),
       text('変わるファイル: skills/commit-style/SKILL.md、README.md', 'Files that change: skills/commit-style/SKILL.md, README.md'),
     ],
-    commands: [{ ...gitCommand(tree.toplevel, ['reset', '--keep', fullSha(g.from)]), cwd: tree.toplevel }],
+    commands: [gitCommand(tree.toplevel, ['reset', '--keep', fullSha(g.from)])],
   });
   plans.set(plan.id, { plan, title, restore: b.id, gitReset: { tree, from: g.to, to: g.from } });
   return { status: 200, body: plan };

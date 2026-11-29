@@ -66,12 +66,12 @@ skills / agents / MCP を、1 つのブラウザ画面で一覧・有効/無効�
   - `claude` と `copilot` は npm のシム(`.ps1` / `.cmd`)なので、シムから `node.exe` と CLI の js を解決して直接起動する。
   - 解決できないとき(`codex` は PATH に無い)は、その操作を「CLI が見つかりません」として無効にする。
 - 書き込みは「計画 → 差分表示 → 確認(digest 一致)→ 適用」の順に限る。適用の前に `~/.acm/backups/<ts>/` へ写し、一時ファイルを書いてから atomic rename で入れ替える。
-  - P5 の例外(段 2 で入る。まだ実装していない): git の作業ツリーの更新は写さない(元のコミットは HEAD の祖先と reflog に残り、`reset --keep` の計画で戻す)。計画を作るときの `git fetch --refmap=` は、確認より前にオブジェクトだけを書く(ref・FETCH_HEAD は書かない。実測)。どちらも確認の画面に出す。
+  - P5 の例外(段 2 で実装した): git の作業ツリーの更新は写さない(元のコミットは HEAD の祖先と reflog に残り、`reset --keep` の計画で戻す。バックアップには `manifest.json` だけを置き、`subject.git` に作業ツリー・枝・前と後のコミットを記録する)。計画を作るときの `git fetch --refmap=` は、確認より前に `.git/objects` へオブジェクトだけを書く(ref・FETCH_HEAD・作業ツリーは書かない。実測)。fetch の途中で acm が止まると、`.git/objects/pack` に `tmp_pack_*` が残りうる(git の `gc` が片付ける。acm は消さない)。どちらも確認の画面(ボタンの下の注意・中身の注意・バックアップの段)に出す。
   - 段 1 の「更新を確認」が書くのは `~/.acm/cache/updates.json` と探索と同じキャッシュ(`~/.acm/cache/skill-repos/`)だけで、設定ファイルには書かない。
 - JSON はキー単位、JSONC と TOML は該当箇所だけを編集する。その他のキーが変わっていないことを検証し、パースに失敗したら中止する(空として扱わない)。
 - `~/.claude.json` は Claude Code が頻繁に書き換える。だから適用の直前に読み直し、計画時のハッシュと違えば計画を作り直す。
 - **リンク越しに書かない**: 削除・移動・差し替えは、対象がリンクならリンクそのものだけに行う。リンク先の実体には触れない。
-  - P5 の例外(段 2 で入る。まだ実装していない。ユーザーの判断 2): リンク越しに読まれる skill の実体が git の作業ツリーなら、git の早送りでその実体を書き換える。条件は、早送りだけ・追跡しているファイルが綺麗なときだけ・フックは動かさない・確認の画面で「リンク先の実体を git が書き換え、同じ実体を読むハーネスすべてに及ぶ」と明示する・`reset --keep` で戻せること。
+  - P5 の例外(段 2 で実装した。ユーザーの判断 2): リンク越しに読まれる skill の実体が git の作業ツリーなら、git の早送りでその実体を書き換える。条件は、早送りだけ・追跡しているファイルが綺麗なときだけ・フックと fsmonitor は動かさない・確認の画面で「リンク先の実体を git が書き換え、同じ実体を読むハーネスすべてに及ぶ」と明示する(中身の注意の先頭の文)・`reset --keep` で戻せること。
   - 段 1 のロックの skill の更新が書くのは、`~/.agents/skills/<名前>` の実体(途中も含めてリンクでないことを確かめる)と、ロックファイル(リンクなら書かない)だけ。Claude Code の `~/.claude/skills/<名前>` のジャンクションには触れない。同じパスの中身が変わるので、リンクは有効なまま。
 
 ## マーケットプレイス(読み取り専用)と懸念点
@@ -90,7 +90,7 @@ skills / agents / MCP を、1 つのブラウザ画面で一覧・有効/無効�
 3. **外部の説明文と README は信頼できない入力**。Markdown をサニタイズし、外部画像は読み込まない(CSP)。
 4. **MCP Registry API は版が変わりうる**(preview 扱い)。取得部分はアダプタで分けて、失敗したら掲載元ごとに「取得できませんでした」と出す。
 5. 外部への通信は掲載元の取得だけに限り、個人の情報は送らない。
-   - P5 の例外(段 1 から): acm 自身の通信は 3 つのホストのまま(更新の確認と計画でも `api.github.com` と `raw.githubusercontent.com` だけ)。ただし、acm が起動するプログラム(git・claude・copilot)は、それぞれのリモートへ通信する(acm の許可リストとプロキシの決まりは効かない)。段 1 では「更新を確認」の `git ls-remote` と、P4b からのプラグインの切り替えの CLI。README の「どこへ通信するか」に別の表として書いた。段 2 で `git fetch`、段 3 で `claude plugin update`・`copilot plugin update` が加わる。
+   - P5 の例外(段 1 から): acm 自身の通信は 3 つのホストのまま(更新の確認と計画でも `api.github.com` と `raw.githubusercontent.com` だけ)。ただし、acm が起動するプログラム(git・claude・copilot)は、それぞれのリモートへ通信する(acm の許可リストとプロキシの決まりは効かない)。段 1 では「更新を確認」の `git ls-remote` と、P4b からのプラグインの切り替えの CLI。段 2 で、git の更新の確認の画面を開いたとき(計画を作るとき)の `git fetch` が加わった(適用の早送りと取り消しは通信しない)。README の「どこへ通信するか」に別の表として書いた。段 3 で `claude plugin update`・`copilot plugin update` が加わる。
 
 ## 有効/無効と更新
 
@@ -103,7 +103,7 @@ skills / agents / MCP を、1 つのブラウザ画面で一覧・有効/無効�
 - **更新**(P5 で書き直した。詳細は「P5: 更新」):
   - 確かめるのは「更新を確認」を押したときだけ(全体と 1 件ずつ)。起動したときも定期的にも確かめない。結果は `~/.acm/cache/updates.json` に残す。
   - `~/.agents/.skill-lock.json` 由来の skill は、GitHub の trees の一覧のフォルダーの tree の sha を、ロックファイルの `skillFolderHash` と比べて検出する。適用は自前で行う(段 1 で実装): 変わるファイルだけをコミットに固定して取得し、既存の書き込みのエンジン(バックアップ・読み直し・巻き戻し)でファイル単位に差し替え、ロックファイルは `skillFolderHash`・`updatedAt` を書き換えて `commit` を消す。フォルダーの丸ごとの差し替えと npx はしない。
-  - リンク越しに読まれる skill の実体が git の作業ツリーなら、確認では `git ls-remote` だけをする(段 1)。適用は段 2 で、`git pull` ではなく、計画を作るときの `fetch --refmap=`(オブジェクトだけ)と、適用の `merge --ff-only --no-overwrite-ignore <sha>` に分ける。未コミットの変更があれば更新しない。取り消しは `reset --keep`。
+  - リンク越しに読まれる skill の実体が git の作業ツリーなら、確認では `git ls-remote` だけをする(段 1)。適用は段 2 で実装した: `git pull` ではなく、計画を作るときの `fetch --refmap=`(オブジェクトだけ)と、適用の `merge --ff-only --no-overwrite-ignore <sha>` に分ける。追跡しているファイルに未コミットの変更があれば更新しない。取り消しは `reset --keep`(下の「P5: 更新(段 2)」)。
   - プラグインは、確認では手元の marketplace の写しと比べる(通信も CLI もなし。段 1)。適用は段 3 で公式 CLI に任せ(`claude plugin update`・`copilot plugin update`)、失敗しても巻き戻さない(P4b の方針)。
   - 更新元が分からない資産は「更新元不明」と表示する(推測で決めない)。
 
@@ -252,7 +252,7 @@ P0 と P1 は互いに依存しないので並行して進める。
 4. **P2b 一覧(OpenCode + Codex + Strata)**: 残りのアダプタ。
 5. **P3 マーケット閲覧**: 掲載元アダプタ、キャッシュ、Browse 画面、導入済みとの照合(「導入済み」バッジ)。
 6. **P4 有効/無効**: 計画・差分・確認・適用・退避・復元、バックアップ一覧。偽 HOME に対する Playwright の e2e(差分確認 → 適用 → 復元)をゲートに加える。P4a(印と退避、Strata とプラグインを除く)と P4b(Claude・Copilot のプラグインを公式 CLI で)に分けた。
-7. **P5 更新**: 更新の検出、適用、結果の表示。段 1(検出と、ロックの skill の適用)→ 段 2(git の作業ツリーの適用と取り消し)→ 段 3(公式の CLI でのプラグインの更新)→ 段 M(marketplace の表示・追加・削除)の順に進め、段ごとにゲートと独立の審査を置く。段 1 は実装した(「P5: 更新」)。
+7. **P5 更新**: 更新の検出、適用、結果の表示。段 1(検出と、ロックの skill の適用)→ 段 2(git の作業ツリーの適用と取り消し)→ 段 3(公式の CLI でのプラグインの更新)→ 段 M(marketplace の表示・追加・削除)の順に進め、段ごとにゲートと独立の審査を置く。段 1 と段 2 は実装した(「P5: 更新」と「P5: 更新(段 2)」)。
 8. **納品**: README(日本語と英語。目的・起動・使い方)、LICENSE、`acm.exe` の release ビルド、性能の実測値を記録する。
 
 ## P1 の審査から持ち越す項目
@@ -383,11 +383,11 @@ P0 と P1 は互いに依存しないので並行して進める。
 
 2 回目の見直し(同じ 2026-11。画面だけ): 読めなかった設定の通知を 1 行にたたむ、数字キー(自分のものは 1–5、探索は 1–3)と R の近道、上部の帯の「見方」、確認の画面の主ボタンに操作の名前(「無効にする」「CLI で無効にする」「戻す」「元に戻す」など)、詳細の操作の欄を下端に貼り付ける、記号の下の線(そのハーネスで無効・状態不明)と凡例、狭い幅の頭文字、Plugins の出所の表記、MCP Registry の取得範囲の注意、URL をホスト名の途中で折らない、探索の長い名前を 1 行で省く、CLI の計画の注意の重複をなくす、広い幅の状態の欄から「有効」を外す、行を詰めて 1440×900 で 20 行以上を見せる。どれも `DESIGN.md` と README に書いた。
 
-持ち越す項目(解決したものは消し線と、どこで対応したか。残るのは P5 の更新(段 2・3 の git とプラグイン)・行の Space / Enter・狭い幅の一覧のスイッチ・375px の種類タブの帯・既定の並び順の 5 つ):
+持ち越す項目(解決したものは消し線と、どこで対応したか。残るのは P5 の更新(段 3 のプラグイン)・行の Space / Enter・狭い幅の一覧のスイッチ・375px の種類タブの帯・既定の並び順の 5 つ):
 
 - ~~サーバーが返す文(切り替えられない理由、注意、エラー、バックアップの題名)は日本語だけ。英語の画面にも日本語のまま出る(P4a からの持ち越しと同じ)。~~ 「サーバーの文の 2 言語化と設定の保存」で対応(サーバーは文を日本語と英語の両方で返す)。
 - ~~言語の選択は `localStorage` に保存しているが、ポートが起動のたびに変わるので、次の起動には引き継がれない(オリジンが変わるため。実測ではなく、仕組みからの推測)。種類タブ・並べ替えも同じ理由で保存していない。引き継ぐなら `~/.acm/` に設定を持つ。~~ 同じ節で対応(`~/.acm/prefs.json`。起動し直して最初の描画から戻ることを e2e で確かめた)。
-- ~~「更新あり」は P5 まで画面から片付けられない。それまでの出口は、詳細の「更新元」のリンク(GitHub のリポジトリと分かるものだけ)。手元の版と新しい版は、資産のモデルに無いので出していない。~~ P5 の段 1 で一部対応: 「更新を確認」で確かめ、skills ツールの skill は詳細の「更新する」で片付けられる。手元の版と新しい版は `updateInfo.current`・`latest` で詳細と札の説明に出す。git の作業ツリーとプラグインは、段 2・3 までは手で実行するコマンドが出口。
+- ~~「更新あり」は P5 まで画面から片付けられない。それまでの出口は、詳細の「更新元」のリンク(GitHub のリポジトリと分かるものだけ)。手元の版と新しい版は、資産のモデルに無いので出していない。~~ P5 の段 1 で一部対応: 「更新を確認」で確かめ、skills ツールの skill は詳細の「更新する」で片付けられる。手元の版と新しい版は `updateInfo.current`・`latest` で詳細と札の説明に出す。git の作業ツリーは段 2 で「git で更新する」で片付けられるようになった。プラグインは、段 3 までは手で実行するコマンドが出口。
 - 行の Space / Enter は、広い幅では詳細を選ぶだけ(切り替えにはしていない)。
 - ~~種類タブの数字キーなどの近道は無い。~~ 2 回目の見直しで対応(数字キーと R。一覧・絞り込み・詳細・種類タブに焦点があるときだけ効く)。WCAG 2.1.4 は、効く範囲を絞るだけでは例外に当たらないので、審査の後に「見方」のスイッチで `/`・数字・R をまとめて止められるようにした(利用者の判断。設定の `shortcuts` に保存し、止めている間は `aria-keyshortcuts` も付けない)。
 - 狭い幅(1023px 以下)の一覧には、スイッチが無い(詳細で切り替える)。出すかどうかは製品の判断として残す。
@@ -535,10 +535,10 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
 ### 段の分け方
 
 - **段 1(実装した)**: P5a 検出(3 種類の更新元の方法の判定・押したときだけの確認・`~/.acm/cache/updates.json`・一覧と詳細への重ね合わせ)と、P5b ロックの skill の適用(GitHub の木と raw のファイルで計画を作り、既存の書き込みのエンジンで適用・確かめ・巻き戻し・戻す)。
-- **段 2(次)**: P5c git の作業ツリーの適用(計画の `fetch --refmap=` → 適用の直前の読み直し → `merge --ff-only --no-overwrite-ignore <sha>` → HEAD の確かめ)と、`reset --keep` での取り消し。
+- **段 2(実装した。下の「P5: 更新(段 2)」)**: P5c git の作業ツリーの適用(計画の `fetch --refmap=` → 適用の直前の読み直し → `merge --ff-only --no-overwrite-ignore <sha>` → HEAD の確かめ)と、`reset --keep` での取り消し。
 - **段 3**: P5d 公式の CLI でのプラグインの更新(`claude plugin update <名前@mkt> --scope user --json` と `copilot plugin update <名前@mkt>`。実行の後に確かめ、巻き戻さない)。
 - **段 M**: marketplace の表示と、公式の CLI での追加・削除(別の仕様で扱う)。
-- 段 1 だけでも出せる形にした。git とプラグインは確かめるだけで、詳細に「この方法の更新には、acm はまだ対応していません」と手で実行するコマンドを出す。段 2・3 で、サーバーの `GIT_APPLY_READY`(`update/method.rs`)と画面の `APPLY_METHODS`(`ui/src/lib/labels.ts`)に足す。型(`Expect::GitFastForward`・`GitResetKeep`・`PluginUpdate`、`UpdateCode` の git と CLI のコード、`Subject::Update` の `git`)は段 1 で先に入れてある。
+- 段 1 だけでも出せる形にした。段 1 では、git とプラグインは確かめるだけで、詳細に「この方法の更新には、acm はまだ対応していません」と手で実行するコマンドを出した。段 2 で git を、サーバーの `GIT_APPLY_READY`(`update/method.rs`)と画面の `APPLY_METHODS`(`ui/src/lib/labels.ts`)に足した。プラグインは段 3 で足す。型(`Expect::GitFastForward`・`GitResetKeep`・`PluginUpdate`、`UpdateCode` の git と CLI のコード、`Subject::Update` の `git`)は段 1 で先に入れてある。
 
 ### 確かめた事実
 
@@ -662,7 +662,89 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
 | 英文 | 段 1 の審査で直した: 計画のときの取得の失敗は「何が失敗したか」と「理由」を別の文にし(“acm could not get the file list from GitHub.” / “Could not connect.”)、ロックファイルをその場で書き換えられない理由は小文字の句にした(“not valid JSON”)。ほかの文の括弧の中の文は、まだ通して読んでいない |
 | 実 HOME の 2 つ目のカナリア | 「更新を確認」を押すカナリアは通信して git も起動するので、利用者の許可を得てから別に行う(まだしていない) |
 | 画面の点検 | `/impeccable audit` と web-design-guidelines の照合は、段 1 の後の審査で行う(`impeccable detect` は 0 件) |
-| 段 2 で残ること(予告) | 計画を作るときの fetch の途中で終了すると、`tmp_pack` が残りうる。`cli_timeout` のときは index.lock が残りうる(acm は消さない) |
+| 段 1 の審査の残り W-1(計画の保持) | 親の判断で案 (a) を採った: ファイルのバイト列を持ち始めた後に失敗した更新の計画も、いちばん古い保持中の計画を捨てたままにする(まれで、利用者はその計画を作り直せる)。一時的に 3 件目を持つ案は、30MB の目標を破る(作っている間のピークのワーキングセット 37.6MB を実測)ので採らなかった |
+| 段 2 で残ること | 段 2 で実装した。残りは下の「P5: 更新(段 2)」の「残る弱点」 |
+
+## P5: 更新(段 2、2026-11)
+
+段 2(P5c)は、リンク越しに読まれる skill の実体が git の作業ツリーにあるとき、その作業ツリーを git の早送りで更新し、`git reset --keep` で取り消す。確度の書き方は段 1 と同じ。
+
+### 実装の要点
+
+- **計画**(`update/git.rs` の `plan`): 確認と同じ読み取り(版・HEAD と枝・`status --no-optional-locks`・追跡先)で、未コミットの変更(`git_dirty` とファイルの一覧)・`index.lock`(`git_locked`)・分離 HEAD などを断る。`ls-remote` でリモートの先端を得てから `fetch --refmap= --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance`(リモートが file:// か手元のパスのときだけ `--upload-pack=git-upload-pack`)。取得したコミットが無ければ `remote_moved`(作り直せば通る)、早送りで届かなければ `git_diverged`。差分(`diff --raw`)で、gitlink(`git_gitlink`)・新しいシンボリックリンク(`git_symlink`)・LFS(`git_lfs`)・LFS のほかの filter(`git_filter`。`check-attr --source`、コマンドラインの長さで分けて呼ぶ)を断る。確認の画面のために、コミット(50 件まで)・変わるファイル・実行できる印の増減・フック・プログラムを動かす設定の名前と範囲・同じ作業ツリーで変わるほかの資産・資産の外のファイルの数を集める。`Plan.commands = [git merge --ff-only --no-overwrite-ignore --no-edit --no-stat <sha>]`、`changes = []`、`Expect::GitFastForward`。コマンドは `-C` ではなく、作業ツリーを作業フォルダー(`cwd`)にして動かす。
+- **適用**(既存の `POST /api/plans/{id}/apply`。`engine::apply_cli`): 直前に `update::git::precheck` が、HEAD と枝が計画のとき と同じ・追跡しているファイルが綺麗・移る先のコミットがある、を確かめる(違えば `stale` で何も起動しない)。`index.lock` があれば `stale` ではなく `git_locked` で断る。バックアップは `manifest.json` だけ(`entries` は空、`subject.git` に記録)。早送りの後に `verify` が HEAD と枝を確かめ、追跡しているファイルの変更は注意(`notes`)にする。git の失敗は巻き戻さず、`cli_failed`(何も変わっていない・HEAD が動いた、で文を分ける)・`cli_timeout`(作業ツリーが途中のままで `index.lock` が残りうる。acm は何も直さない)・`verify_failed` で、写しの場所(元のコミットの記録)と git の出力を返す。成功したら `updates.json` に記録し、同じ作業ツリーの資産は確認し直さずに「最新」になる。
+- **取り消し**(`update/restore.rs` の `git_tree`): 更新のバックアップ(と、偶数回戻した記録)は `reset --keep <前のコミット>`(`Expect::GitResetKeep`)、取り消しの記録(奇数回)は同じ早送りのやり直し。どちらも作業ツリーを読み直してから計画を作り、HEAD がその記録の置いたコミットで同じ枝にあることを求める。その後のコミット・ほかへの移動・枝の違い・コミットが無い・履歴の書き換え・`index.lock`・LFS と filter・戻すと変わるファイルの未コミットの変更と「触られた」ファイル・戻す所の追跡していないファイルは、理由を出して断る(`not_restorable`・`git_dirty`・`git_locked`・`git_lfs`・`git_filter`。どれも 422)。適用の結果には HEAD の前と後(`outcome`)を返す。
+- **一覧とバックアップの一覧**: `GET /api/backups` は git の記録に `git: {toplevel, branch, from, to}`(その記録が HEAD を動かした向き。取り消しの記録は逆向き)を付ける。取り消しの後の一覧は「未確認」になる(記録は更新した後のコミットについてのもの。「指紋が違えば未確認」の規則どおり)。
+- **画面**: 詳細は「git で更新する」(普通のボタン)と、確認の画面を開くと git が取得することの注意。確認の画面の git の段(枝・`abc1234..def5678` の範囲・コミットの題・作業ツリーの変わるファイル・同じ作業ツリーの資産・コマンドと作業フォルダー)。リンク先の実体の書き換え・取得済み・フック・設定・実行できる印の増減は、サーバーの中身の注意の文だけで出す(画面の側の同じ文は外した。二重に出ていた)。取り消しの計画はサーバーが更新の中身を付けないので、作業ツリーはコマンドの作業フォルダーから出す。主ボタンは「git で更新する」「git で戻す」「git で元に戻す」。
+
+### 確かめた事実(Git 2.53.0.windows.2。空にした環境・一時 HOME・`GIT_CONFIG_NOSYSTEM=1`・一時の `GIT_CONFIG_GLOBAL` の、使い捨てのリポジトリで実測)
+
+- `config -z --show-scope --get-all` の出力は `範囲\0値\0` の並び。`-c core.hooksPath=/dev/null` の下の `rev-parse --git-path hooks` は `/dev/null` を返す(フックの有無は、利用者の設定の `core.hooksPath`(acm の `-c` を除く)か `.git/hooks` を、acm がファイルの一覧で読んで決める)。
+- `merge --ff-only --no-overwrite-ignore` は、無視したファイルか追跡していないファイルが更新の入れる場所にあると、終了コード 1 と `would be overwritten by merge` で止まり、何も変えない。
+- `reset --keep`:
+  - 戻す所に追跡していないファイルがあると、終了コード 128 と `Untracked working tree file ... would be overwritten by merge` で止まり、ファイルは残る。
+  - 戻す所に無視したファイル(`.git/info/exclude`)があると、終了コード 0 で黙って上書きする。acm は計画のときに断り、適用の直前にもう一度確かめる。
+  - 変わるファイルに手元の編集があると、終了コード 128 と `Entry ... not uptodate. Cannot merge.`。消すファイルにステージだけの変更があると、終了コード 128 と `would be overwritten by merge`。
+  - 変えないファイルの手元の編集は残る(終了コード 0)。ステージした変更は、ステージから外れる。
+  - 同じバイト列で書き直しただけのファイル(更新日時だけが変わったもの)は、`status --no-optional-locks --porcelain=v2` には出ないが、`diff-files --name-only` には出て、`reset --keep` は `not uptodate` で止まる。普通の `git status`(index を読み直す)の後なら通る。`diff-files` は `.git/index` の更新日時を変えなかった。acm はこのファイルを名前で示して断る(作業ツリーで `git status` をすると解ける)。
+- テストの遅い smudge filter(シェルの組み込みだけ)は、1 ファイルの checkout に 1,421 ms かかり、中身を変えないことを、別の使い捨てのリポジトリで確かめた。
+- 推測のまま残したもの: `merge --ff-only` も「触られた」だけのファイルで止まるか(測っていない。止まるなら、更新の計画にも同じ `diff-files` の確かめを足す)。
+
+### 親が決めたこと(段 2 の取り込み)
+
+- **段 1 の審査の残り W-1**: 案 (a) を採った。ファイルのバイト列を持ち始めた後に失敗した更新の計画も、いちばん古い保持中の計画を捨てたままにする(まれで、利用者はその計画を作り直せる)。失敗するまで一時的に 3 件目を持つ案は、30MB の目標を破るので採らなかった(作っている間のピークのワーキングセット 37.6MB を実測。段 1 の「測った数字」)。
+- **画面とサーバーの形のつなぎ**(取り込みのときに決めた): `UpdatePlanView.git` はサーバーの形(toplevel・branch・remote・host・config・hooks の名前の列)にし、types.ts の `UpdatePlanView` の中に書いた(`i18n_update.rs` が両向きで同じ鍵を確かめる)。`affectedAssets` は、更新する資産を除いたほかの資産の id にした(画面が一覧から名前を引く。以前のサーバーは自分を含む名前を送っていた)。取り消しの適用の結果にも `outcome` を返す(画面の「変わったこと」)。git の失敗の写しの場所は、画面が「元のコミットの記録は {dir} にあります。」に言い換える(サーバーの外部のコマンドの文は「書き換える前の設定は…」のまま)。
+
+### 互換(変わった文)
+
+- 詳細(git の作業ツリーの skill): `canApply` が真になり、理由(「この方法の更新には、acm はまだ対応していません」/ “acm does not support updates of this kind yet”)と手で実行するコマンドが出なくなった(acm が更新できる間)。
+- 確認が未コミットの変更・`index.lock`・履歴の分かれを記録した後の `POST /api/update-plans` は、以前の `not_updatable`(一覧の理由の文)ではなく、git の計画のコード(`git_dirty` とファイルの一覧・`git_locked`・`git_diverged`)とその文で答える。作業ツリーが綺麗に戻っていれば計画を作る。新しい文は無い。
+- 新しいサーバーの文(日本語と英語。`crates/core/src/text/update.rs`):
+  - `reason::git_path_not_unicode`: 「作業ツリーのパスに git へそのまま渡せない文字があるため、acm では更新できません」/ “acm cannot update it because the path of its working tree holds characters acm cannot pass to git as they are”
+  - `already_latest`(`lock.rs` から移した。文は同じ): 「すでに最新です」/ “It is already up to date”
+  - `git_plan::refused`(`GitSymlink`・`GitGitlink`・`GitLfs`・`GitFilter`・`RemoteMoved`・`TooLarge`)、`path_too_long`、`not_in_tree`、`name_not_unicode`
+  - 確認の画面の注意(`git_plan`): `rewrites_link_target`・`fetched`・`fetched_what`・`hooks`・`config`・`renamed`・`removes_skill`・`gains_exec`・`loses_exec`・`more_executables`(1 件と n 件)・`untracked_in_the_way`・`names`(「{list} ほか {n} 件」/ “{list} and {n} more”)
+  - 適用の直前と後・時間切れ(`git_plan`): `unreadable`・`merge_blocked`・`command_failed_unchanged`・`command_failed_moved`・`head_elsewhere`・`branch_elsewhere`・`left_partway`・`dirty_after`(1 件と n 件)・`not_a_plan_of_acm`
+  - `git_plan::reset_blocked`: 「変わるファイルに手元の変更(未コミットの変更・ステージした変更・追跡していないファイル)があるか、git がそのファイルを触られたものと見ているため、git は取り消さずに止まりました。何も変わっていません」/ “git stopped without undoing the update because files it would change have changes of yours (uncommitted or staged changes, or files that are not tracked), or git sees them as touched. Nothing changed”
+  - 計画の `Skip` の文(`git.rs` の中): 「HEAD を読めないため、acm では更新できません」/ “acm cannot update it because it cannot read HEAD”、「reftable の形式で持つリポジトリのため、acm では更新できません(HEAD を読めません)」/ “acm cannot update it because the repository keeps its refs as a reftable, which acm does not read”、「.git がフォルダーではない(サブモジュールか worktree の)ため、acm では更新できません」/ “acm cannot update it because its .git is not a folder (a submodule or a worktree)”、「作業ツリーがホームフォルダーか、その上にあるため、acm では更新できません」/ “acm cannot update it because its working tree is the home folder or above it”
+  - 取り消し(`git_restore`。英語): `no_record` “acm cannot restore it because the record of the backup does not say where the git update was”、`tree_gone(p)` “acm cannot restore it because the working tree {p} is gone”、`locked` “acm does not restore it because another git process is running (.git/index.lock exists)”、`other_branch(p, branch)` “acm cannot restore it because HEAD of {p} is not on the branch “{branch}” any more”、`commits_after(head)` “acm cannot restore it because commits were added to the branch after this backup (HEAD is at {head})”、`moved(p, head, want)` “acm cannot restore it because HEAD of {p} is at {head}, not at {want} where this backup left it”、`commit_gone(sha)` “acm cannot restore it because the commit it goes to ({sha}) is not in the repository any more”、`not_in_history` “acm cannot restore it because the commit from before the update is not in the history of the one after it (the history seems to have been rewritten)”、`dirty_undo(list)` “acm does not restore it because files the undo changes have uncommitted changes (git reset --keep would stop there): {list}”、`touched(list)` “acm does not restore it because git sees files the undo changes as touched since it last looked at them (their contents may be the same, but git reset --keep would stop there; a git status in the working tree makes git look again): {list}”、`dirty_redo(list)` “acm does not restore it because tracked files have uncommitted changes (acm fast-forwards only while tracked files are clean): {list}”、`in_the_way(list)` “acm does not restore it because files that are not tracked are where the undo puts files back (git would overwrite ignored ones): {list}”、`lfs(list)` と `filter(list)` “acm does not restore it because files it writes back are Git LFS files: {list}” / “… use a git filter other than LFS, which would run a program when they are checked out: {list}”、`undo_moves(branch, head, target)` “git reset --keep moves HEAD of the branch “{branch}” back from {head} to {target}. The commits of the update leave the branch; git’s reflog keeps them”、`redo_moves(branch, head, target)` “git fast-forwards the branch “{branch}” from {head} to {target} again (the commits are here already, so no network is used)”、`files(list)` “Files that change: {list}”、`others_stay` “Uncommitted changes in other files stay in the working tree (staged changes become unstaged)”
+- 画面の辞書(`ui/src/lib/i18n.svelte.ts`。日本語と英語を同時に直した):
+  - `help.upd.netBody`: git が接続するのは、確認するときと、git の更新の確認の画面を開いたとき、と書いた。
+  - `help.upd.undoBody`: 「git の作業ツリーとプラグインは acm ではまだ更新しません」→ git の更新は `git reset --keep` で元のコミットへ戻せる(条件つき)、プラグインはまだ、に変えた。
+  - 「見方」に段を足した: `help.upd.git` / `help.upd.gitBody`(「git で更新するとき」/ “Updating with git”)。「更新」の段は 5 項目から 6 項目になった。
+  - 戻す計画(restore・undo)を作れないときの見出し: 「この切り替えはできません」/ “This cannot be switched” から `cf.planFailedRestore`「この変更の前には戻せません」/ “This change cannot be restored” に変えた(切り替えは変えていない)。
+  - git の計画を適用した後の状態の文: `cf.doneBackup`「元のファイルは {dir} に写してあります。」の代わりに `cf.doneGit`「元のコミットの記録は {dir} にあります。」/ “The record of the previous commit is in {dir}.”。git の失敗の写しの場所も同じ文。
+  - git の失敗の出力の見出し: 「CLI の出力」の代わりに `cf.gitOutput`「git の出力」/ “git output”(プラグインの CLI は「CLI の出力」のまま)。
+  - git の記録から戻すときの見出しの下の文: `cf.restoreSubGit`「{date} の変更({title})の前のコミットへ、作業ツリーを戻します。」
+  - 詳細の更新のボタンの下の文: git のときは `detail.updateNoteGit`(確認の画面を開くと git がコミットを取得し、.git にオブジェクトだけを書く)。
+  - git の更新を開くときの仮の題名 `cf.titleGitUpdate`「「{name}」のリポジトリを git で更新する」(サーバーの題名と同じ形)と、読み込み中の文 `cf.loadingGitUpdate`。
+  - 主ボタン: `cf.doGitRestore`「git で戻す」/ “Restore with git”、`cf.doGitUndo`「git で元に戻す」/ “Undo with git”。
+  - 失敗の描き方: 写しの場所のある `verify_failed` は、`cf.err.verify`「…すべて元に戻しました。」ではなく、サーバーの行と state を出す。git の断る理由(dirty・diverged・locked・auth・shallow・lfs・gitlink・symlink・filter)で行が無いときは、まとめた `cf.err.git` の代わりにコードごとの文(`cf.err.git*`)を出す。
+  - 辞書は 458 → 491 項目(U2 で 45 足し、取り込みで、サーバーの中身の注意と重なる 12 項目を外した)。
+
+### 測った数字(2026-11-29、この PC、実測)
+
+- `update_git.rs` は 32 件で 40〜53 秒(3 秒の時間切れのテストがいちばん長い)。`update_api.rs` のテスト 18 件(git の 4 件を含む)は 29.87 秒、`english.rs` 8 件は 33.13 秒(どれも本物の git)。
+- `check-attr` を分けて呼ぶテスト: 402 個のパスを、コマンドラインの上限 4000 文字で 3 回以上に分けて呼んだ(ログの行で確かめた)。
+- e2e は 28 件(git の更新の 3 件を含む)。git の 1 件(確認 → 確認の画面 → 早送り → バックアップから取り消し)は約 10 秒。
+
+### 残る弱点
+
+| 弱点 | 状態 |
+|---|---|
+| 計画のときの取得 | 確認より前に `.git/objects` へオブジェクトを書く(利用者が「git で更新する」を押した時点。ボタンの下と確認の画面で予告する)。途中で止まると `tmp_pack_*` が残りうる |
+| 時間切れ | 早送りや取り消しを時間切れで止めると、作業ツリーが途中の状態のままで `index.lock` が残りうる。acm は消さず、何も直さない(リポジトリの場所と状態を出す) |
+| `index.lock` の扱い | 適用の直前に `index.lock` があると、`stale` ではなく `git_locked`(422)で断る。「確かめ直す」は出ない(ほかの git が終わってから、もう一度押す) |
+| 取り消しの「触られた」ファイル | 中身が同じで更新日時だけが変わったファイルは、`reset --keep` が止めるので先に断る。`status` には出ないので、利用者には分かりにくい(作業ツリーで `git status` をすると解ける、と文に書いた) |
+| 取り消しの断る理由のファイル | 取り消しの `git_dirty` などは、ファイルの名前を文の中に並べる(`Problem.paths` には入れない。`WriteError::Refused` がパスを持たないため。分けるなら engine.rs の変更が要る) |
+| 取り消しの後の一覧 | 「未確認」になる(記録は更新した後のコミットについてのもの)。もう一度確かめると「更新あり」に戻る |
+| 失敗した記録の範囲 | git が止めた更新のバックアップの記録にも、計画した範囲(前..後)が出る(状態は「失敗」で、HEAD は動いていない) |
+| 手元がリモートより先 | 計画は `git_ahead` ではなく `git_diverged`(履歴が分かれているため、早送りできません)で断る。一覧が「最新」なので、画面からは計画を求めない |
+| 英語の検査 | `reset_blocked`(取り消しを git が止めた)は、文の単体の検査だけで、HTTP の英語の検査(`english.rs`)では通していない(適用の直前の検査の後に「触る」必要があるため) |
+| 画面の失敗の描き分けのテストの本文 | `ui/scripts/test-problem.mjs` の git の本文(symlink・filter・lfs・gitlink・shallow・git の verify_failed と stale)は手で書いた形で、acm.exe から取り直していない |
+| 時間に依る既存のテスト | `crates/app/tests/server.rs` の `authenticated_requests_postpone_idle_shutdown`(600ms のアイドル、200ms ごとの要求)が、負荷の高いときに 1 回落ちた。余裕を広げるかは未定 |
+| 実 HOME の git の更新 | 実 HOME での「更新を確認」と git の更新のカナリアは、通信して利用者のリポジトリを書き換えるので、利用者の許可を得てから別に行う(まだしていない) |
+| 画面の点検 | `/impeccable audit` と web-design-guidelines の照合は、段 2 の審査で行う |
 
 ## 検証
 
@@ -684,6 +766,11 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
   - `update_git.rs`(本物の git。偽 HOME の中のリポジトリ、空にした環境、git が無ければ飛ばす): 同じ・遅れ・先行・分岐・分離 HEAD・追跡先なし・手元の枝・枝が消えた・未コミット・index.lock・浅いクローン・認証(127.0.0.1 の 401)・接続できない・黙るサーバーの時間切れ・git なし・出力の切れ・停止、確認の前後で `.git` の一覧が変わらないこと、fsmonitor と uploadpack とフックが動かないこと、上へ探さないこと、本物の HOME の形で呼び出し元の変数が届かないこと。
   - `update_method.rs`: 方法の判定、git の探索が本物のプロフィールに届かないこと(探索した場所を記録して確かめる)、記録の重ね方。`update_plugins.rs`: 写しとの比較。`update_restore.rs`: 3 つの値の戻し・ほかの skill の記録・×2 と ×3。`i18n_update.rs`: 更新のエラーと文の両言語。
   - app の `update_api.rs`: 確認(1 件・全体・止める)・計画・適用・バックアップと戻す計画・通信なし・回数の上限・計画の数の上限と期限・接続を切ったとき・debug ビルドの代役。`english.rs` に更新の経路を足した。
+- 更新(P5 の段 2。`cargo test`。本物の git を、偽 HOME の中のリポジトリと file:// の bare リモートに対して、空にした環境で動かす):
+  - `update_git.rs`: 計画(fetch がオブジェクトだけを書く・未コミット・分岐・index.lock・LFS・gitlink・シンボリックリンク・filter・出力の切れ・`check-attr` の分け方)、早送り(HEAD とファイル、フックと fsmonitor が動かない、手で git を使えば動く)、無視したファイルを上書きしない、計画の後に HEAD が変わったら `stale`、確認の画面の注意(名前の変更・消える skill・実行できる印・設定の名前で、値は出さない)、`reset --keep` の取り消し。
+  - `update_restore.rs`: 取り消しとやり直し(×2・×3)、断る理由(その後のコミット・ほかへの移動・枝の違い・コミットが無い・履歴の書き換え・未コミット・触られた・追跡していないファイル・LFS と filter)。
+  - app の `update_api.rs`: 確認 → 計画 → 早送り → 記録 → バックアップの一覧(`git` の欄)→ 取り消し(`outcome`)→ やり直し、計画と適用と取り消しを断るコードと HTTP の状態。`english.rs`: git の更新の確認・一覧・計画・適用・失敗・バックアップ・取り消しに日本語が出ないこと。
+  - e2e の `update.spec.ts`: 1 件の確認(`ls-remote` だけで `.git` に書かない)→ 詳細 → 確認の画面(計画の fetch は `.git/objects` の外を変えない。枝・範囲・コミット・作業ツリーのファイル・同じ作業ツリーの資産・中身の注意)→ 早送り(フックと fsmonitor に置いた印が書かれない)→ バックアップの一覧の git の記録 → `reset --keep` で取り消す → 手で git を使えば印が書かれる。未コミットの変更で断ってファイルを並べること、無視したファイルを上書きする早送りを git が止めること。`english.spec.ts` で同じ流れに日本語が出ないこと。
 - Playwright e2e(偽 HOME):
   - 更新(`update.spec.ts`。GitHub は 127.0.0.1 の代役で、acm には `ACM_TEST_GITHUB_BASE` で向ける。git の作業ツリーは偽 HOME の中の file:// の bare リポジトリで、準備の git は空にした環境・一時の HOME・`GIT_CONFIG_NOSYSTEM=1`・一時の `GIT_CONFIG_GLOBAL` で動かす。acm が起動した git は、偽 HOME の `.gitconfig` の trace2 で数える): 起動して一覧・詳細・「見方」・確認の画面・バックアップを開いただけでは GitHub にも git にも問い合わせず、CLI も起動せず、`updates.json` も作らない。全体の確認 → 黄色の札と説明 → 詳細の表 → 確認の画面(手元で書き換えたファイルの錆色の注意・残すファイル・ロックの 3 つのキー)→ 適用 → ファイルとロックの中身 → バックアップから戻す(バイト単位)→ 戻す操作を戻す(×2 の題名)。git の作業ツリーの skill の確認(`ls-remote`、`.git` が変わらない、出所の「git: …」、手で実行するコマンド)。1 件の確認(焦点がボタンに残る、Enter と Esc)と、全体の確認を止める。回数の上限(通知・戻る時刻・その時刻まで問い合わせない)。接続できないとき(確認と計画)と、計画のときの上限。acm の子が受け取った `PATH` が「代役・node・Git の cmd」だけで、本物の claude と copilot が見つからないこと(代役が子の環境を書き出す)。
   - 英語の画面(`english.spec.ts`)にも、同じ更新の流れと、上限・接続の失敗を足した(どの段階でも日本語が出ない)。
