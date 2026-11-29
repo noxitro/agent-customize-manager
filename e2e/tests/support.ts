@@ -4,7 +4,8 @@
 // (acm.exe の PATH を「代役のフォルダー; node のフォルダー; Git の cmd フォルダー」だけにする)。本物の claude で
 // 確かめるときは ACM_TEST_REAL_CLI=1 を付ける(偽 HOME に向けるが、ネットワークには出うる)。
 // 更新(P5)の e2e のために、GitHub の代役(GithubStandIn。acm には debug ビルドの ACM_TEST_GITHUB_BASE で
-// 向ける)と、隔離した環境で動かす git(GitSetup)も置く。
+// 向ける)と、隔離した環境で動かす git(GitSetup)も置く。段 3 の公式の CLI でのプラグインの更新は、代役の CLI が
+// 偽 HOME の記録を書き換える(addClaudeUpdatable・addCopilotUpdatable で置き、cliCalls・cliRuns で起動を数える)。
 import { expect, type Page } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -95,6 +96,102 @@ export function addPlugin(home: string, description: string, name = 'demo'): str
   s.enabledPlugins = { ...s.enabledPlugins, [key]: true };
   write(settings, JSON.stringify(s, null, 2) + '\n');
   return settings;
+}
+
+// ---- 更新(P5 段 3): 公式の CLI で更新するプラグイン ------------------------------------------------
+
+/** 公式の CLI で更新する Claude Code のプラグインの marketplace(取得元は GitHub の owner/upmkt) */
+export const UP_MARKET = 'upmkt';
+/** 公式の CLI で更新する Copilot のプラグインの marketplace(取得元は GitHub の owner/cmarket) */
+export const COPILOT_MARKET = 'cmarket';
+
+/** JSON を 2 字下げと末尾の改行で書く */
+function writeJson(path: string, v: unknown) {
+  write(path, JSON.stringify(v, null, 2) + '\n');
+}
+
+/**
+ * 公式の CLI で更新する Claude Code の user のプラグイン name@upmkt(1.0.0)を偽 HOME に置く(有効の状態)。
+ * marketplace の手元の写しは ~/.claude/plugins/marketplaces/upmkt(取得元は GitHub の owner/upmkt。acm は通信しない)。
+ * offered を渡すと、写しの中のプラグインのフォルダーにその版を置き、フック・MCP サーバー(demo-server)・依存(left-pad)・
+ * bin も置く(更新を確認すると「更新あり」になり、確認の画面に持ち込みうるものが出る)。渡さなければ、写しの一覧に
+ * 項目があるだけで、フォルダーは無い(新しい版も持ち込みうるものも、acm には前もって分からない)。
+ * 代役の CLI は名前の頭で答えを変える(uptodate・shown・failed など。crates/core/tests/cli_stub/stub.js)。
+ * 何度呼んでも、前に置いたプラグインは残る。
+ */
+export function addClaudeUpdatable(home: string, name: string, offered?: string) {
+  const c = join(home, '.claude');
+  const key = `${name}@${UP_MARKET}`;
+  const install = join(c, 'plugins/cache', UP_MARKET, name, '1.0.0');
+  write(join(install, '.claude-plugin/plugin.json'), JSON.stringify({ name, version: '1.0.0', description: `The ${name} plugin` }));
+  const installed = join(c, 'plugins/installed_plugins.json');
+  const ip = readJson<{ version: number; plugins: Record<string, unknown> }>(installed, { version: 2, plugins: {} });
+  ip.plugins[key] = [
+    {
+      scope: 'user',
+      installPath: install,
+      version: '1.0.0',
+      installedAt: '2026-01-01T00:00:00.000Z',
+      lastUpdated: '2026-01-01T00:00:00.000Z',
+      gitCommitSha: '0123456789abcdef0123456789abcdef01234567',
+    },
+  ];
+  writeJson(installed, ip);
+  const copy = join(c, 'plugins/marketplaces', UP_MARKET);
+  type Listing = { name: string; owner: { name: string }; plugins: { name: string; source: string; description: string }[] };
+  const listing = join(copy, '.claude-plugin/marketplace.json');
+  const ml = readJson<Listing>(listing, { name: UP_MARKET, owner: { name: 'owner' }, plugins: [] });
+  ml.plugins = [...ml.plugins.filter((p) => p.name !== name), { name, source: `./plugins/${name}`, description: `The ${name} plugin` }];
+  writeJson(listing, ml);
+  if (offered) {
+    const dir = join(copy, 'plugins', name);
+    writeJson(join(dir, '.claude-plugin/plugin.json'), { name, version: offered, dependencies: ['left-pad'] });
+    writeJson(join(dir, 'hooks/hooks.json'), { hooks: {} });
+    writeJson(join(dir, '.mcp.json'), { mcpServers: { 'demo-server': { command: 'node' } } });
+    write(join(dir, 'bin', `${name}-tool`), '#!/bin/sh\n');
+  }
+  const known = join(c, 'plugins/known_marketplaces.json');
+  const km = readJson<Record<string, unknown>>(known, {});
+  km[UP_MARKET] = { source: { source: 'github', repo: `owner/${UP_MARKET}` }, installLocation: copy, lastUpdated: '2026-11-20T10:00:00.000Z' };
+  writeJson(known, km);
+  const settings = join(c, 'settings.json');
+  const s = readJson<{ enabledPlugins?: Record<string, boolean> }>(settings, {});
+  s.enabledPlugins = { ...s.enabledPlugins, [key]: true };
+  writeJson(settings, s);
+}
+
+/** 偽 HOME の Claude Code の installed_plugins.json の、key の user の記録の版 */
+export function claudeVersion(home: string, key: string): string | undefined {
+  const ip = readJson<{ plugins: Record<string, { scope?: string; version?: string }[]> }>(join(home, '.claude/plugins/installed_plugins.json'), {
+    plugins: {},
+  });
+  return ip.plugins[key]?.find((e) => (e.scope ?? 'user') === 'user')?.version;
+}
+
+/**
+ * 公式の CLI で更新する Copilot のプラグイン name@cmarket(0.1.0)を偽 HOME に置く(有効の状態)。あわせて、
+ * directory の marketplace dirmkt から入れた dplug の写し(~/.copilot/installed-plugins/dirmkt/dplug)も置く
+ * (Copilot の CLI が片付けうる写しとして、確認の画面に出る。名前が purge で始まるプラグインの更新で、代役の CLI が片付ける)。
+ * 何度呼んでも、前に置いたプラグインは残る。
+ */
+export function addCopilotUpdatable(home: string, name: string) {
+  const cp = join(home, '.copilot');
+  writeJson(join(cp, 'installed-plugins', COPILOT_MARKET, name, 'plugin.json'), { name, version: '0.1.0', description: `The ${name} plugin` });
+  writeJson(join(cp, 'installed-plugins/dirmkt/dplug/plugin.json'), { name: 'dplug', version: '0.1.0' });
+  const settings = join(cp, 'settings.json');
+  const s = readJson<{ enabledPlugins?: Record<string, boolean>; extraKnownMarketplaces?: Record<string, unknown> }>(settings, {});
+  s.enabledPlugins = { ...s.enabledPlugins, [`${name}@${COPILOT_MARKET}`]: true, 'dplug@dirmkt': true };
+  s.extraKnownMarketplaces = {
+    ...s.extraKnownMarketplaces,
+    [COPILOT_MARKET]: { source: { source: 'github', repo: `owner/${COPILOT_MARKET}` } },
+    dirmkt: { source: { source: 'directory', path: join(home, 'dirmkt') } },
+  };
+  writeJson(settings, s);
+}
+
+/** 偽 HOME の Copilot の、name@cmarket の plugin.json の版 */
+export function copilotVersion(home: string, name: string): string | undefined {
+  return readJson<{ version?: string }>(join(home, '.copilot/installed-plugins', COPILOT_MARKET, name, 'plugin.json'), {}).version;
 }
 
 /** acm の Snap::digest と同じ値(sha256 の 16 進) */
@@ -244,6 +341,24 @@ export function cliCalls(home: string): string[][] {
     .split('\n')
     .filter(Boolean)
     .map((l) => JSON.parse(l) as string[]);
+}
+
+/** 代役が起動された記録の詳細(起動したフォルダーと、acm が付ける環境変数。null は無かったもの) */
+export interface CliRun {
+  cli: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string | null>;
+}
+
+/** 偽 HOME の代役の、起動した場所と環境の記録(stub.js の runs.log) */
+export function cliRuns(home: string): CliRun[] {
+  const log = join(home, 'stub-bin/node_modules/stub/runs.log');
+  if (!existsSync(log)) return [];
+  return readFileSync(log, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as CliRun);
 }
 
 /** 代役が最後に書いた、子の環境の記録(PROBE) */

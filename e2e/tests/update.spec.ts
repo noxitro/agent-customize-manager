@@ -10,8 +10,13 @@
 // ファイル・同じ作業ツリーの資産・中身の注意)→ 早送り(フックと fsmonitor は動かない。手で git を使えば動く)→
 // バックアップから reset --keep で取り消す。未コミットの変更で断ることと、無視したファイルを上書きする早送りを
 // git が止めること。
+// 段 3(公式の CLI でのプラグインの更新。代役の claude と copilot): 全体の確認で手元の marketplace の写しの違う版が
+// 見つかる → 詳細 → 確認の画面の段(コマンドと作業フォルダー・CLI が書き換えるものの予想・通信・持ち込みうるもの・
+// 戻せないこと)→ 適用 → 更新した。すでに最新・承認の要るコマンド(acm は承認しない)・CLI の失敗と出力・Copilot が
+// 片付けうる写しの注意と片付けた注意・バックアップの一覧の戻せない記録。一覧・詳細・確認の画面を開いただけでは、
+// CLI は 1 回も起動しない(calls.log は適用まで空)。
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
   GitSetup,
@@ -19,11 +24,16 @@ import {
   GithubStandIn,
   REAL_CLI,
   Repo,
+  addClaudeUpdatable,
+  addCopilotUpdatable,
   addGitSkill,
   addPlugin,
   childEnv,
+  claudeVersion,
   cleanUp,
   cliCalls,
+  cliRuns,
+  copilotVersion,
   gitCmdDir,
   installSkill,
   isUnder,
@@ -706,5 +716,286 @@ test('acm の子の環境: PATH は代役・node・Git の cmd フォルダー�
   }
   if (gitDir) expect(isUnder(env!.found.git[0], gitDir), env!.found.git[0]).toBe(true);
   await dialog.getByRole('button', { name: '閉じる' }).click();
+  await stopAcm(page, acm!.proc);
+});
+
+// ---- 段 3: 公式の CLI でのプラグインの更新(代役の claude と copilot) --------------------------------
+
+/** 確認の画面の 2 列の表の、項目名 name の値 */
+const cfRow = (dialog: Locator, name: string) => dialog.locator('dl.kv > dt', { hasText: new RegExp(`^${literal(name)}$`) }).locator('+ dd');
+/** 公式の CLI の更新の結果の、写しの場所の文(acm では戻せない) */
+const CLI_COPIES = new RegExp(
+  `^${literal('CLI が書き換える前のファイルの写しは ~/.acm/backups/')}\\d{8}-\\d{6}-[0-9a-f]{6}${literal(' にあります(acm ではこの更新を戻せません)。')}$`,
+);
+const NOT_RESTORABLE = '公式の CLI で更新したものは、acm では戻せません(CLI の記録と食い違うため)';
+
+test('プラグイン(Claude Code): 全体の確認 → 写しの違う版 → 詳細 → 確認の画面の段 → CLI で更新 → 戻せない記録(キーボードで)', async ({ page }) => {
+  test.skip(REAL_CLI, '代役の CLI で確かめる');
+  test.setTimeout(120_000);
+  addClaudeUpdatable(home, 'demo', '1.1.0');
+  const key = 'demo@upmkt';
+
+  await launch(page);
+  await page.getByRole('tab', { name: /Plugins/ }).click();
+  const demo = row(page, 'demo');
+  await expect(demo).toBeVisible();
+  await demo.click();
+  const detail = page.getByRole('complementary');
+  // 確かめる前から「CLI で更新する」(新しい版があるかは CLI が確かめ、すでに最新なら何も変えない)
+  const update = detail.getByRole('button', { name: 'CLI で更新する', exact: true });
+  await expect(update).toBeVisible();
+  await expect(detail.locator('#detail-note-upd')).toHaveText(
+    '確認の画面で、実行するコマンドと、持ち込まれうるもの・接続先を先に見せます。すでに最新なら、CLI は何も変えません。',
+  );
+  await expect(updRow(detail, '方法')).toContainText('Claude Code の公式の CLI');
+  await expect(updRow(detail, '方法')).toContainText(key);
+  await expect(updRow(detail, '手元')).toHaveText('1.0.0');
+  await expect(updRow(detail, '確認')).toHaveText('未確認');
+
+  // 全体の確認: 手元の marketplace の写しと比べる(通信しない。CLI も起動しない)
+  await checkAll(page).click();
+  await expect(said(page)).toHaveText('確認しました。更新あり 1 件。');
+  await expect(demo.getByText('更新あり', { exact: true })).toBeVisible();
+  await expect(updRow(detail, '新しい版')).toHaveText('1.1.0');
+  await expect(updRow(detail, '確認')).toContainText('手元の marketplace の写しには、違う版があります');
+  await expect(detail.locator('#detail-note-upd')).toHaveText('確認の画面で、実行するコマンドと、持ち込まれうるもの・接続先を先に見せます。');
+  expect(gh.seen()).toEqual([]);
+  expect(cliCalls(home)).toEqual([]);
+
+  // 確認の画面(キーボードで開く): 計画はファイルを読むだけで、CLI を起動しない
+  await update.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: '「demo」を更新する' })).toBeVisible();
+  const apply = dialog.getByRole('button', { name: 'CLI で更新する', exact: true });
+  await expect(apply).toBeVisible();
+  expect(cliCalls(home)).toEqual([]);
+  // 更新元・版(写しの版は「違う版」で、CLI が入れる版とは限らない)・影響するハーネス
+  await expect(cfRow(dialog, '更新元')).toContainText(key);
+  await expect(cfRow(dialog, '更新元')).toContainText('Claude Code の公式の CLI');
+  await expect(dialog.locator('.vline').first()).toHaveText('1.0.0→1.1.0');
+  await expect(cfRow(dialog, '版')).toContainText('新しい版は、手元の marketplace の写しにある版です。CLI が入れる版と違うことがあります。');
+  await expect(cfRow(dialog, '影響するハーネス')).toContainText('Claude Code');
+  // 実行するコマンド: -y も --accept-command も付けず、acm の空のフォルダー(~/.acm/run)で動かす
+  await expect(dialog.locator('.cmds code')).toHaveText(`claude plugin update ${key} --scope user --json`);
+  await expect(dialog.locator('.cmds .resolved').filter({ hasText: '作業フォルダー' }).locator('.path')).toHaveText('~/.acm/run');
+  await expect(
+    dialog.getByText('作業フォルダーは、acm が用意した空のフォルダーです(どのプロジェクトのフォルダーでも CLI を動かさないため)。', { exact: true }),
+  ).toBeVisible();
+  // 書き換えるもの(予想。acm は書かない)
+  const changes = cfRow(dialog, '書き換えるもの');
+  await expect(changes.locator('.fhead')).toHaveText('CLI が書き換えるもの(予想)');
+  await expect(changes.locator('ul.writes li')).toHaveText([
+    `~/.claude/plugins/installed_plugins.json の「${key}」の記録(version・installPath・lastUpdated・gitCommitSha)`,
+    '新しい版のフォルダー(~/.claude/plugins/cache/upmkt/demo の下)。前の版のフォルダーには印(.orphaned_at)が付き、後で Claude Code が消します',
+    'marketplace の写し(~/.claude/plugins/marketplaces/upmkt)を、先に新しくすることがあります',
+  ]);
+  await expect(changes.locator('.warn')).toHaveCount(0);
+  // 通信: CLI が接続する先(acm の許可リストの外。決めるのは CLI)
+  const net = cfRow(dialog, '通信');
+  await expect(net.locator('ul.net li .path')).toHaveText(['github.com', 'api.anthropic.com']);
+  await expect(net).toContainText('Claude Code の CLI が接続します(このパソコンの marketplace から更新するときも)');
+  await expect(net).toContainText('接続先を決めるのは CLI です。ここに挙げたのは、acm に分かる範囲の予想です。');
+  await expect(net).toContainText('acm の許可リストの外へ、git や CLI が接続します。');
+  // 中身の注意: 写しで読んだ、新しい版が持ち込みうるもの → 次の起動から動く → acm は中身を確かめない → 承認しない
+  const cautions = cfRow(dialog, '中身の注意');
+  await expect(cautions.locator('li.lead')).toContainText('手元の marketplace の写しでは、新しい版に次のものがあります:');
+  await expect(cautions.locator('ul.brings li')).toHaveText(['フック', 'MCP サーバー demo-server', '依存のパッケージ left-pad', 'bin のプログラム(PATH に足されます)']);
+  await expect(cautions).toContainText('CLI が取ってくる版は、写しと違うことがあります。');
+  await expect(cautions).toContainText('持ち込まれたものは、Claude Code を次に起動したときから動きます。');
+  await expect(cautions).toContainText('acm は、新しい版の中身を確かめません。');
+  await expect(cautions).toContainText('marketplace が宣言したコマンドの承認を CLI が求めたら、acm は承認せずに止めます');
+  // バックアップ: acm では戻せない(写すのは記録のためだけ)
+  await expect(cfRow(dialog, 'バックアップ')).toContainText('公式の CLI が自分の記録を持つため、acm では戻せません。');
+  expect(cliCalls(home)).toEqual([]);
+
+  // 適用(キーボードで): 代役の claude が新しい版を入れる
+  await apply.focus();
+  await page.keyboard.press('Enter');
+  await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.locator('.msg.ok')).toHaveText(CLI_COPIES);
+  await expect(dialog.locator('.vline')).toHaveText('1.0.0→1.1.0');
+  await expect(dialog.getByText('起動し直すと新しい版が使われます。', { exact: true })).toBeVisible();
+  // 戻せない更新なので「元に戻す」は出さない
+  await expect(dialog.getByRole('button', { name: '元に戻す' })).toHaveCount(0);
+  // 代役の CLI は 1 回だけ、~/.acm/run で、遠隔計測を切って起動された(-y も --accept-command も無い)
+  expect(cliCalls(home)).toEqual([['claude', 'plugin', 'update', key, '--scope', 'user', '--json']]);
+  const [run] = cliRuns(home);
+  expect(norm(run.cwd)).toBe(norm(join(home, '.acm/run')));
+  expect(run.env.DISABLE_TELEMETRY).toBe('1');
+  expect(run.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBeNull();
+  expect(claudeVersion(home, key)).toBe('1.1.0');
+  expect(readdirSync(join(home, '.acm/run'))).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  // 一覧は記録から最新になり、手元の版も新しくなる
+  await expect(demo.getByText('更新あり', { exact: true })).toHaveCount(0);
+  await expect(detail.getByText('最新', { exact: true })).toBeVisible();
+  await expect(updRow(detail, '手元')).toHaveText('1.1.0');
+
+  // バックアップの一覧: 写しは記録のためだけで、戻すボタンは押せず、理由を出す
+  await page.getByRole('button', { name: 'バックアップ' }).click();
+  const list = page.getByRole('dialog', { name: 'バックアップ' });
+  const entry = list.locator('ol.list > li').filter({ hasText: '「demo」を更新する' }).first();
+  await expect(entry.locator('.kind')).toHaveText('更新');
+  await expect(
+    entry.getByText('CLI が書き換える前のファイルの写し(記録のためだけに写しました。acm はここから戻しません):', { exact: true }),
+  ).toBeVisible();
+  await expect(entry.locator('ul.paths li')).toHaveText(['~/.claude/plugins/installed_plugins.json', '~/.claude/settings.json']);
+  await expect(entry.getByText('写したファイルはありません。', { exact: true })).toHaveCount(0);
+  await expect(entry.getByRole('button', { name: 'この変更の前に戻す' })).toBeDisabled();
+  await expect(entry.locator('.why')).toHaveText(NOT_RESTORABLE);
+  await page.keyboard.press('Escape');
+  await expect(list).toBeHidden();
+  expect(cliCalls(home)).toHaveLength(1);
+  await stopAcm(page, acm!.proc);
+});
+
+test('プラグイン(Claude Code): すでに最新・承認の要るコマンド(acm は承認しない)・CLI の失敗と出力。どれも巻き戻さない', async ({ page }) => {
+  test.skip(REAL_CLI, '代役の CLI で確かめる');
+  test.setTimeout(120_000);
+  for (const n of ['uptodate', 'shown', 'failed']) addClaudeUpdatable(home, n);
+  const installed = join(home, '.claude/plugins/installed_plugins.json');
+
+  await launch(page);
+  await page.getByRole('tab', { name: /Plugins/ }).click();
+  const detail = page.getByRole('complementary');
+  const dialog = page.getByRole('dialog');
+  const alert = dialog.getByRole('alert');
+  const open = async (name: string) => {
+    await row(page, name).click();
+    await detail.getByRole('button', { name: 'CLI で更新する', exact: true }).click();
+    await expect(dialog.getByRole('heading', { name: `「${name}」を更新する` })).toBeVisible();
+  };
+  const apply = () => dialog.getByRole('button', { name: 'CLI で更新する', exact: true }).click();
+
+  // 写しにプラグインのフォルダーが無い: 新しい版は CLI が決め、持ち込みうるものは前もって分からない
+  await open('uptodate');
+  await expect(dialog.locator('.vline').first()).toHaveText('1.0.0→CLI が決めます');
+  await expect(cfRow(dialog, '版')).toContainText('手元の marketplace の写しからは新しい版が分からないため、入れる版は CLI が決めます。');
+  await expect(cfRow(dialog, '中身の注意').locator('li.lead')).toHaveText(
+    '新しい版がフック・MCP サーバー・依存のパッケージ・bin のプログラムを持ち込むかは、前もって分かりません(手元の marketplace の写しに、このプラグインが無いため)。',
+  );
+  expect(cliCalls(home)).toEqual([]);
+  // すでに最新: 情報の文(錆色にしない)。「元に戻す」は出さない
+  await apply();
+  await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByText('すでに最新でした。何も変わっていません。', { exact: true })).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: '元に戻す' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: '閉じる' }).click();
+  expect(claudeVersion(home, 'uptodate@upmkt')).toBe('1.0.0');
+
+  // 承認の要るコマンド(shownCommand): acm は承認せず、更新しない。出口(ターミナルで自分で)を言う
+  const before = readFileSync(installed);
+  await open('shown');
+  await apply();
+  await expect(dialog.getByRole('heading', { name: '適用できませんでした' })).toBeVisible({ timeout: 60_000 });
+  await expect(alert.locator('p').first()).toHaveText('marketplace が宣言したコマンドの承認が要るため、acm では更新しません。');
+  await expect(alert.getByText('acm は元に戻していません。', { exact: true })).toBeVisible();
+  await expect(alert.getByText('acm はそのコマンドを承認しません。中身を確かめてから、ターミナルで自分で更新してください。', { exact: true })).toBeVisible();
+  await expect(alert.getByText(CLI_COPIES)).toBeVisible();
+  await expect(alert.locator('code.out')).toContainText('"shownCommand":"npm run setup"');
+  await expect(dialog.getByRole('button', { name: '確かめ直す' })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'バックアップを開く' })).toBeVisible();
+  // acm は承認の引数を渡していない
+  expect(cliCalls(home).at(-1)).toEqual(['claude', 'plugin', 'update', 'shown@upmkt', '--scope', 'user', '--json']);
+  expect(readFileSync(installed)).toEqual(before);
+  await dialog.getByRole('button', { name: '閉じる' }).click();
+
+  // CLI の失敗: サーバーの行(CLI の failureCode を含む)・acm がどうしたか・写しの場所・CLI の出力
+  await open('failed');
+  await apply();
+  await expect(dialog.getByRole('heading', { name: '適用できませんでした' })).toBeVisible({ timeout: 60_000 });
+  await expect(alert.locator('p').first()).toHaveText('claude が更新に失敗しました(failureCode: not_found)。');
+  await expect(alert.getByText('acm は元に戻していません。', { exact: true })).toBeVisible();
+  await expect(alert.getByText(CLI_COPIES)).toBeVisible();
+  await expect(alert.getByText('CLI の出力', { exact: true })).toBeVisible();
+  await expect(alert.locator('code.out')).toContainText('× Failed to update plugin "failed@upmkt"');
+  await expect(alert.getByText(part('acm はそのコマンドを承認しません'))).toHaveCount(0);
+  expect(readFileSync(installed)).toEqual(before);
+  // その記録は「失敗」で、写しは記録のためだけ(戻すボタンは無い)
+  await dialog.getByRole('button', { name: 'バックアップを開く' }).click();
+  const list = page.getByRole('dialog', { name: 'バックアップ' });
+  const entry = list.locator('ol.list > li').filter({ hasText: '「failed」を更新する' }).first();
+  await expect(entry.locator('.status')).toHaveText('失敗');
+  await expect(entry.locator('ul.paths li')).toHaveText(['~/.claude/plugins/installed_plugins.json', '~/.claude/settings.json']);
+  await expect(entry.getByRole('button', { name: 'この変更の前に戻す' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(list).toBeHidden();
+  expect(cliCalls(home)).toHaveLength(3);
+  await stopAcm(page, acm!.proc);
+});
+
+test('プラグイン(Copilot): 確認の画面に片付けうる写しを錆色で出し、片付けた写しは成功のうえの注意にする', async ({ page }) => {
+  test.skip(REAL_CLI, '代役の CLI で確かめる');
+  test.setTimeout(120_000);
+  // 名前が purge で始まるプラグインの更新では、代役の copilot が directory の marketplace の写しを片付ける
+  addCopilotUpdatable(home, 'purge-notes');
+  const key = 'purge-notes@cmarket';
+
+  await launch(page);
+  await page.getByRole('tab', { name: /Plugins/ }).click();
+  const detail = page.getByRole('complementary');
+  // directory の marketplace のプラグインは確かめず、更新のボタンも手で実行するコマンドも出さない
+  await row(page, 'dplug').click();
+  await expect(updRow(detail, '理由')).toContainText('directory の marketplace から入れたプラグインのため、acm では確かめられません');
+  await expect(detail.getByRole('button', { name: 'CLI で更新する', exact: true })).toHaveCount(0);
+  await expect(updRow(detail, '手で実行するコマンド')).toHaveCount(0);
+
+  // 確認の画面: 片付けうる写しを先に見せる。Copilot の CLI には承認の文を出さない
+  await row(page, 'purge-notes').click();
+  await detail.getByRole('button', { name: 'CLI で更新する', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: '「purge-notes」を更新する' })).toBeVisible();
+  expect(cliCalls(home)).toEqual([]);
+  await expect(dialog.locator('.cmds code')).toHaveText(`copilot plugin update ${key}`);
+  await expect(cfRow(dialog, '更新元')).toContainText('Copilot の公式の CLI');
+  const changes = cfRow(dialog, '書き換えるもの');
+  await expect(changes.locator('ul.writes li')).toHaveText([
+    '~/.copilot/installed-plugins/cmarket/purge-notes の中身(新しい版のファイルに入れ替わります)',
+    'marketplace の写し(~/AppData/Local/copilot/marketplaces の下)を、git で取り直します',
+    '~/.copilot/config.json(Copilot の記録。acm は読みません)',
+  ]);
+  const warn = changes.locator('.warn');
+  await expect(warn.locator('p').first()).toHaveText(
+    'Copilot の CLI は、directory の marketplace から入れたプラグインの写しを片付けることがあります。片付けられうる写し:',
+  );
+  await expect(warn.locator('li')).toHaveText(['~/.copilot/installed-plugins/dirmkt/dplug']);
+  await expect(cfRow(dialog, '通信').locator('ul.net li .path')).toHaveText(['github.com']);
+  const cautions = cfRow(dialog, '中身の注意');
+  await expect(cautions).toContainText('持ち込まれたものは、Copilot を次に起動したときから動きます。');
+  await expect(cautions).not.toContainText('承認');
+
+  // 適用: 更新は成功し、片付けた写しと enabledPlugins の項目は注意にする(失敗にしない)
+  await dialog.getByRole('button', { name: 'CLI で更新する', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.locator('.vline')).toHaveText('0.1.0→0.2.0');
+  await expect(dialog.locator('.msg.ok')).toHaveText(CLI_COPIES);
+  await expect(cfRow(dialog, '補足').locator('li')).toHaveText([
+    'Copilot の CLI が、directory の marketplace のプラグインの写しを片付けました: ~/.copilot/installed-plugins/dirmkt/dplug',
+    'Copilot の CLI が、~/.copilot/settings.json の enabledPlugins から directory の marketplace のプラグインの項目を外しました: dplug@dirmkt',
+  ]);
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  expect(cliCalls(home)).toEqual([['copilot', 'plugin', 'update', key]]);
+  const [run] = cliRuns(home);
+  expect(norm(run.cwd)).toBe(norm(join(home, '.acm/run')));
+  // 遠隔計測の変数は claude にだけ付ける。Copilot の自動更新は止める
+  expect(run.env.DISABLE_TELEMETRY).toBeNull();
+  expect(run.env.COPILOT_AUTO_UPDATE).toBe('false');
+  expect(copilotVersion(home, 'purge-notes')).toBe('0.2.0');
+  await dialog.getByRole('button', { name: '閉じる' }).click();
+  await expect(dialog).toBeHidden();
+  // 片付けられた dplug は一覧から消える
+  await expect(row(page, 'purge-notes')).toBeVisible();
+  await expect(row(page, 'dplug')).toHaveCount(0);
+
+  // バックアップの一覧: Copilot の設定と、そのプラグインの plugin.json の写し(記録のためだけ)
+  await page.getByRole('button', { name: 'バックアップ' }).click();
+  const list = page.getByRole('dialog', { name: 'バックアップ' });
+  const entry = list.locator('ol.list > li').filter({ hasText: '「purge-notes」を更新する' }).first();
+  await expect(entry.locator('ul.paths li')).toHaveText(['~/.copilot/settings.json', `~/.copilot/installed-plugins/cmarket/purge-notes/plugin.json`]);
+  await expect(entry.locator('.why')).toHaveText(NOT_RESTORABLE);
+  await page.keyboard.press('Escape');
   await stopAcm(page, acm!.proc);
 });
