@@ -1,4 +1,4 @@
-// 更新(P5 の段 1)を、偽 HOME の acm.exe で画面から通す(日本語の画面)。
+// 更新(P5 の段 1 と段 2)を、偽 HOME の acm.exe で画面から通す(日本語の画面)。
 // - GitHub は 127.0.0.1 の代役(support.ts の GithubStandIn)。acm には debug ビルドだけの ACM_TEST_GITHUB_BASE で向ける
 // - git の作業ツリーは偽 HOME の中の bare リポジトリ(file://)。準備の git は隔離した環境で動かす(GitSetup)。
 //   acm が起動した git は、偽 HOME の .gitconfig に書いた trace2 の記録で数える
@@ -6,11 +6,16 @@
 // 確かめる流れ: 1 件の確認と全体の確認(止める)、一覧の「更新あり」の札、詳細の「更新」の表、確認の画面
 // (手元で書き換えたファイルの上書きの注意)、適用、ファイルの中身、バックアップから戻す(×2 の題名)、
 // 回数の上限と接続の失敗の表示、acm の子の環境に本物の claude と copilot が無いこと。
+// 段 2(git の作業ツリーの skill): 1 件の確認 → 詳細 → 確認の画面の git の段(枝・範囲・コミット・作業ツリーの
+// ファイル・同じ作業ツリーの資産・中身の注意)→ 早送り(フックと fsmonitor は動かない。手で git を使えば動く)→
+// バックアップから reset --keep で取り消す。未コミットの変更で断ることと、無視したファイルを上書きする早送りを
+// git が止めること。
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
   GitSetup,
+  GitTree,
   GithubStandIn,
   REAL_CLI,
   Repo,
@@ -26,6 +31,7 @@ import {
   lockEntry,
   lockFile,
   makeHome,
+  outsideObjects,
   rateLimited,
   skillMd,
   startAcm,
@@ -33,6 +39,7 @@ import {
   traceGit,
   treeOf,
   treePath,
+  write,
   writeLock,
   type Acm,
 } from './support';
@@ -196,15 +203,16 @@ test('ロックの skill: 全体の確認 → 札と詳細 → 確認の画面(�
   const update = detail.getByRole('button', { name: '更新する' });
   await expect(update).toBeVisible();
 
-  // git の作業ツリーの skill: 状態と、手で実行するコマンド(段 1 では acm は git で更新しない)
+  // git の作業ツリーの skill: 段 2 からは acm が git の早送りで更新する(理由と手で実行するコマンドは出ない)。
+  // 更新の流れは下の git のテストで通す
   if (gs) {
     await row(page, 'gs').click();
     await expect(detail.getByText('新しい版があります', { exact: true })).toBeVisible();
     await expect(updRow(detail, '方法')).toContainText('git の作業ツリー');
     await expect(updRow(detail, '手元')).toHaveText(short(gs.head));
-    await expect(updRow(detail, '理由')).toHaveText('この方法の更新には、acm はまだ対応していません');
-    await expect(detail.locator('code.cmd')).toContainText('git');
-    await expect(detail.getByRole('button', { name: 'git で更新する' })).toHaveCount(0);
+    await expect(updRow(detail, '理由')).toHaveCount(0);
+    await expect(detail.locator('code.cmd')).toHaveCount(0);
+    await expect(detail.getByRole('button', { name: 'git で更新する' })).toBeVisible();
     await pdf.click();
   }
 
@@ -421,6 +429,220 @@ test('接続できないときと、計画を作るときの回数の上限: 理
   // どちらの失敗でも、何も書いていない
   expect(treeOf(skillDir('pdf'))).toEqual(filesBefore);
   expect(readFileSync(lockFile(home))).toEqual(lockBefore);
+  await stopAcm(page, acm!.proc);
+});
+
+// ---- 段 2: git の作業ツリーの skill を git の早送りで更新し、reset --keep で取り消す --------------------
+
+/** 同じ作業ツリーの skill 2 つ(gs と gs2)。上流は 2 件のコミット先にある(gs が変わってファイルが増え、gs2 と README が変わる) */
+function gitTree(): { tree: GitTree; from: string; to: string } {
+  const tree = GitTree.create(home, git!, ['gs', 'gs2']);
+  const from = tree.head();
+  tree.upstream({ 'skills/gs/SKILL.md': skillMd('gs', 'v2'), 'skills/gs/more.md': 'more\n' }, 'gs: v2 with more');
+  const to = tree.upstream({ 'skills/gs2/SKILL.md': skillMd('gs2', 'v2'), 'README.md': 'the tree, v2\n' }, 'gs2: v2, and the readme');
+  return { tree, from, to };
+}
+
+const read = (p: string) => (existsSync(p) ? readFileSync(p, 'utf8') : null);
+
+test('git の skill: 1 件の確認 → 詳細 → 確認の画面(git の段)→ 早送り(フックは動かない)→ バックアップから reset --keep で取り消す', async ({ page }) => {
+  test.skip(!git, 'git が見つからない');
+  test.setTimeout(120_000);
+  const { tree, from, to } = gitTree();
+  const dotGit = join(tree.work, '.git');
+  // フックと fsmonitor に、動いたら印を書くスクリプトを置く(acm は止める)
+  const hookRan = join(home, 'hook-ran.txt');
+  const fsmonRan = join(home, 'fsmonitor-ran.txt');
+  tree.plantPrograms(hookRan, fsmonRan, ['post-checkout', 'post-merge', 'reference-transaction']);
+  const skillFile = join(tree.work, 'skills/gs/SKILL.md');
+
+  await launch(page);
+  const gs = row(page, 'gs');
+  await expect(gs).toBeVisible();
+  expect(gitRuns()).toEqual([]);
+
+  // 1 件の確認: ls-remote だけで、.git には何も書かない。ボタンが「git で更新する」に替わり、焦点はそこに残る
+  const before = listing(dotGit);
+  await gs.click();
+  const detail = page.getByRole('complementary');
+  await detail.getByRole('button', { name: '更新を確認' }).click();
+  await expect(said(page)).toHaveText('「gs」には新しい版があります。');
+  const update = detail.getByRole('button', { name: 'git で更新する', exact: true });
+  await expect(update).toBeFocused();
+  expect(gitRuns().some((c) => c.includes(' ls-remote '))).toBe(true);
+  expect(gitRuns().some((c) => c.includes(' fetch '))).toBe(false);
+  expect(listing(dotGit)).toEqual(before);
+  await expect(updRow(detail, '方法')).toContainText('git の作業ツリー');
+  await expect(updRow(detail, '手元')).toHaveText(short(from));
+  await expect(updRow(detail, '新しい版')).toHaveText(short(to));
+  await expect(updRow(detail, '理由')).toHaveCount(0);
+  // 操作の欄の注意: 確認の画面を開くと git が取得すること(.git にオブジェクトだけを書く)
+  await expect(detail.getByText(part('確認の画面を開くと、git がリモートから新しいコミットを取得します(.git の中にオブジェクトだけを書きます)。'))).toBeVisible();
+
+  // 確認の画面: 計画を作るときに fetch する(書くのは .git の中のオブジェクトだけ。ref・FETCH_HEAD・作業ツリーは変えない)
+  const outside = outsideObjects(dotGit);
+  await update.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: '「gs」のリポジトリを git で更新する' })).toBeVisible();
+  const apply = dialog.getByRole('button', { name: 'git で更新する', exact: true });
+  await expect(apply).toBeVisible();
+  expect(gitRuns().some((c) => c.includes(' fetch '))).toBe(true);
+  expect(outsideObjects(dotGit)).toEqual(outside);
+  expect(listing(dotGit).length).toBeGreaterThan(before.length);
+  expect(existsSync(join(dotGit, 'FETCH_HEAD'))).toBe(false);
+  expect(tree.head()).toBe(from);
+  expect(read(skillFile)).toBe(skillMd('gs', 'v1'));
+  expect(existsSync(join(tree.work, 'skills/gs/more.md'))).toBe(false);
+
+  // 更新元・枝・コミットの範囲と題(訳さない)
+  await expect(dialog.getByText('~/remotes/tree.git', { exact: true })).toBeVisible();
+  await expect(dialog.locator('.branch .path')).toHaveText('main');
+  await expect(dialog.locator('.vline .ver').first()).toHaveText(`${short(from)}..${short(to)}`);
+  await expect(dialog.locator('.vline .note').first()).toHaveText('2 件のコミット');
+  await expect(dialog.locator('ol.commits li span')).toHaveText(['gs2: v2, and the readme', 'gs: v2 with more']);
+  // 書き換えるもの: 作業ツリー、追加・変更・削除の数とファイルの一覧、同じ作業ツリーのほかの資産、skill の外のファイル
+  await expect(dialog.locator('.folder .fhead')).toContainText('作業ツリー');
+  await expect(dialog.locator('.folder .fhead .path')).toHaveText('~/repos/tree');
+  await expect(dialog.locator('.counts')).toContainText('追加 1');
+  await expect(dialog.locator('.counts')).toContainText('変更 3');
+  await expect(dialog.locator('.counts')).toContainText('削除 0');
+  await dialog.getByRole('button', { name: 'ファイルの一覧' }).click();
+  await expect(dialog.locator('#cf-folder li').filter({ hasText: 'skills/gs/more.md' })).toContainText('追加');
+  await expect(dialog.getByText('同じ作業ツリーにある、ほかの資産も変わります:', { exact: true })).toBeVisible();
+  await expect(dialog.locator('ul.plist.names li')).toHaveText(['gs2']);
+  await expect(dialog.getByText('ほかに 1 個のファイルが変わります。', { exact: true })).toBeVisible();
+  // 実行するコマンド: 作業ツリーで merge --ff-only(フックと fsmonitor は止める)
+  await expect(dialog.locator('.cmds code')).toContainText(`merge --ff-only --no-overwrite-ignore --no-edit --no-stat ${to}`);
+  await expect(dialog.locator('.cmds code')).toContainText('-c core.hooksPath=/dev/null');
+  await expect(dialog.locator('.cmds .resolved').filter({ hasText: '~/repos/tree' })).toBeVisible();
+  await expect(dialog.getByText('早送り(merge --ff-only)だけを行います。無視しているファイルは上書きしません。', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('git のフックと fsmonitor は動かしません。', { exact: true })).toBeVisible();
+  // 中身の注意(サーバーの文): リンク先の実体を git が書き換えること、取得済みであること、フックの名前
+  const cautions = dialog.locator('dt', { hasText: '中身の注意' }).locator('+ dd');
+  await expect(cautions).toContainText('リンク先の実体がある作業ツリー(~/repos/tree)を git が書き換えます。同じ実体を読むハーネスすべてに及びます');
+  await expect(cautions).toContainText('この計画を作るために、git が新しいコミットをすでに取得しました');
+  await expect(cautions).toContainText('このリポジトリにはフック(post-checkout、post-merge、reference-transaction)がありますが、acm は動かしません');
+  // この PC の上のリモート(file://)なので、通信の段は無い。戻せる範囲は git reset --keep
+  await expect(dialog.locator('dt', { hasText: /^通信$/ })).toHaveCount(0);
+  await expect(dialog.getByText(part('ファイルは写しません。右上の「バックアップ」の「この変更の前に戻す」で、元のコミットへ git reset --keep で戻せます'))).toBeVisible();
+
+  // 早送り: HEAD とファイルが新しいコミットになり、フックも fsmonitor も動かない
+  await apply.click();
+  await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
+  await expect(dialog.locator('.msg.ok')).toHaveText(/^元のコミットの記録は ~\/\.acm\/backups\/\d{8}-\d{6}-[0-9a-f]{6} にあります。$/);
+  await expect(dialog.locator('.vline')).toHaveText(`${short(from)}→${short(to)}`);
+  await expect(dialog.getByRole('button', { name: '元に戻す' })).toBeVisible();
+  expect(tree.head()).toBe(to);
+  expect(read(skillFile)).toBe(skillMd('gs', 'v2'));
+  expect(read(join(tree.work, 'skills/gs/more.md'))).toBe('more\n');
+  expect(read(join(tree.work, 'skills/gs2/SKILL.md'))).toBe(skillMd('gs2', 'v2'));
+  expect(existsSync(hookRan), 'a hook ran').toBe(false);
+  expect(existsSync(fsmonRan), 'the fsmonitor program ran').toBe(false);
+  await dialog.getByRole('button', { name: '閉じる' }).click();
+  await expect(dialog).toBeHidden();
+  // 一覧は記録から最新になる(同じ作業ツリーの gs2 も)
+  await expect(gs.getByText('更新あり', { exact: true })).toHaveCount(0);
+  await expect(row(page, 'gs2').getByText('更新あり', { exact: true })).toHaveCount(0);
+  await expect(updRow(detail, '確認')).not.toHaveText('未確認');
+  await expect(detail.getByText('最新', { exact: true })).toBeVisible();
+
+  // バックアップの一覧: git の記録(作業ツリー・枝・範囲)で、ファイルは写していない
+  await page.getByRole('button', { name: 'バックアップ' }).click();
+  const list = page.getByRole('dialog', { name: 'バックアップ' });
+  const entry = list.locator('ol.list > li').filter({ hasText: '「gs」のリポジトリを git で更新する' }).first();
+  await expect(entry.locator('.kind')).toHaveText('更新');
+  await expect(entry.locator('p.git')).toHaveText(`作業ツリー ~/repos/tree ・ main ・ ${short(from)}..${short(to)}`);
+  await expect(entry.getByText('写したファイルはありません。', { exact: true })).toBeVisible();
+
+  // この変更の前に戻す: reset --keep の計画
+  await entry.getByRole('button', { name: 'この変更の前に戻す' }).click();
+  await expect(dialog.getByRole('heading', { name: '「gs」の git の更新を取り消す' })).toBeVisible();
+  await expect(dialog.locator('header .sub')).toHaveText(/の前のコミットへ、作業ツリーを戻します。$/);
+  const undo = dialog.getByRole('button', { name: 'git で戻す', exact: true });
+  await expect(undo).toBeVisible();
+  await expect(dialog.locator('.cmds code')).toContainText(`reset --keep ${from}`);
+  await expect(dialog.getByText(part('作業ツリー(~/repos/tree)を、git reset --keep で元のコミットへ戻します。'))).toBeVisible();
+  const notes = dialog.locator('dt', { hasText: '補足' }).locator('+ dd');
+  await expect(notes).toContainText(`git reset --keep で、枝「main」の HEAD を ${short(to)} から ${short(from)} に戻します。`);
+  await expect(notes).toContainText('変わるファイル: ');
+  await expect(dialog.getByText('ファイルは写しません。戻した後も、更新で入ったコミットは git の記録(reflog)に残ります。', { exact: true })).toBeVisible();
+  await undo.click();
+  await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
+  await expect(dialog.locator('.vline')).toHaveText(`${short(to)}→${short(from)}`);
+  await expect(dialog.locator('.msg.ok')).toHaveText(/^元のコミットの記録は ~\/\.acm\/backups\/.+ にあります。$/);
+  await dialog.getByRole('button', { name: '閉じる' }).click();
+  expect(tree.head()).toBe(from);
+  expect(read(skillFile)).toBe(skillMd('gs', 'v1'));
+  expect(existsSync(join(tree.work, 'skills/gs/more.md'))).toBe(false);
+  expect(existsSync(hookRan), 'a hook ran').toBe(false);
+  expect(existsSync(fsmonRan), 'the fsmonitor program ran').toBe(false);
+  await stopAcm(page, acm!.proc);
+
+  // 手で git を使えば、フックも fsmonitor も動く(置いたスクリプトが効いていることの確かめ)
+  git!.run(tree.work, ['merge', '-q', '--ff-only', to]);
+  git!.run(tree.work, ['status', '--short']);
+  expect(existsSync(hookRan), 'the hooks are not in effect').toBe(true);
+  expect(existsSync(fsmonRan), 'the fsmonitor setting is not in effect').toBe(true);
+});
+
+test('git の skill: 未コミットの変更があれば計画を作らず、ファイルを並べる。無視したファイルを上書きする早送りは git が止める', async ({ page }) => {
+  test.skip(!git, 'git が見つからない');
+  test.setTimeout(120_000);
+  const tree = GitTree.create(home, git!, ['gs']);
+  const from = tree.head();
+  tree.upstream({ 'skills/gs/SKILL.md': skillMd('gs', 'v2'), 'skills/gs/notes.log': 'theirs\n' }, 'gs: v2 with notes');
+  const skillFile = join(tree.work, 'skills/gs/SKILL.md');
+
+  await launch(page);
+  await checkAll(page).click();
+  await expect(said(page)).toHaveText('確認しました。更新あり 1 件。');
+  const detail = page.getByRole('complementary');
+  await row(page, 'gs').click();
+  const update = detail.getByRole('button', { name: 'git で更新する', exact: true });
+  await expect(update).toBeVisible();
+
+  // 確認の後に、追跡しているファイルを書き換えた: 計画は git_dirty で断り、そのファイルを別の欄に並べる
+  writeFileSync(skillFile, 'changed here\n');
+  await update.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: 'この更新はできません' })).toBeVisible();
+  await expect(dialog.locator('header .sub')).toHaveText('「gs」のリポジトリを git で更新する');
+  const alert = dialog.getByRole('alert');
+  await expect(alert.locator('p').first()).toHaveText('追跡しているファイルに未コミットの変更があるため、更新しません。');
+  await expect(alert.getByText('未コミットの変更があるファイル:', { exact: true })).toBeVisible();
+  await expect(alert.locator('ul.left li')).toHaveText(['skills/gs/SKILL.md']);
+  await expect(dialog.getByRole('button', { name: '確かめ直す' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: '閉じる' }).click();
+  await expect(dialog).toBeHidden();
+  expect(read(skillFile)).toBe('changed here\n');
+  expect(tree.head()).toBe(from);
+
+  // 綺麗に戻し、上流が足すファイルと同じ名前の、無視したファイルを手元に置く: 計画は注意を出す
+  git!.run(tree.work, ['checkout', '-q', '--', 'skills/gs/SKILL.md']);
+  write(join(tree.work, '.git/info/exclude'), 'notes.log\n');
+  const mine = join(tree.work, 'skills/gs/notes.log');
+  writeFileSync(mine, 'mine\n');
+  await update.click();
+  const apply = dialog.getByRole('button', { name: 'git で更新する', exact: true });
+  await expect(apply).toBeVisible();
+  const cautions = dialog.locator('dt', { hasText: '中身の注意' }).locator('+ dd');
+  await expect(cautions).toContainText('git は上書きせずに止まります: skills/gs/notes.log');
+  // 早送りは git が書く前に止める(merge --no-overwrite-ignore)。acm は何も戻さず、記録と git の出力を出す
+  await apply.click();
+  await expect(dialog.getByRole('heading', { name: '適用できませんでした' })).toBeVisible();
+  await expect(alert.locator('p').first()).toHaveText(
+    '追跡していないファイル(無視しているものを含む)を上書きすることになるため、git は早送りせずに止まりました。何も変わっていません。',
+  );
+  await expect(alert.getByText('acm は元に戻していません。', { exact: true })).toBeVisible();
+  // git はファイルを写さないので、写しの場所は「元のコミットの記録」と言う
+  await expect(alert.getByText(/^元のコミットの記録は ~\/\.acm\/backups\/\d{8}-\d{6}-[0-9a-f]{6} にあります。$/)).toBeVisible();
+  await expect(alert.getByText('git の出力', { exact: true })).toBeVisible();
+  await expect(alert.locator('code.out')).toContainText('would be overwritten by merge');
+  await expect(dialog.getByRole('button', { name: 'バックアップを開く' })).toBeVisible();
+  expect(read(mine)).toBe('mine\n');
+  expect(tree.head()).toBe(from);
+  expect(read(skillFile)).toBe(skillMd('gs', 'v1'));
+  await dialog.getByRole('button', { name: '閉じる' }).click();
   await stopAcm(page, acm!.proc);
 });
 

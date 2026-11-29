@@ -5,12 +5,15 @@
 // 偽 HOME の文は ASCII だけで書く。例外は、形の分からない古いバックアップの題名(保存された文のまま出る)と、
 // 言語の切り替えの「日本語」(lang="ja" の自称)と、translate="no" の識別子・パスだけ。
 // 更新(P5 の段 1)の画面も通す: 確認・札・詳細・確認の画面・適用・バックアップから戻す・回数の上限・接続の失敗。
-// GitHub は 127.0.0.1 の代役(どのテストの acm.exe も ACM_TEST_GITHUB_BASE でそこへ向ける)。
+// 段 2 の git の更新(断る理由・確認の画面・早送り・git が止めた失敗・reset --keep の取り消し)も通す。
+// GitHub は 127.0.0.1 の代役(どのテストの acm.exe も ACM_TEST_GITHUB_BASE でそこへ向ける)。git の作業ツリーは
+// 偽 HOME の中で、リモートは偽 HOME の中の bare リポジトリ(準備の git は隔離した環境で動かす)。
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   GitSetup,
+  GitTree,
   GithubStandIn,
   REAL_CLI,
   Repo,
@@ -292,6 +295,7 @@ function lockSkill(): { old: Repo; now: Repo } {
 }
 
 const said = (page: Page) => page.locator('p.vh[role="status"]');
+const short = (sha: string) => sha.slice(0, 7);
 const checkAll = (page: Page) => page.getByRole('banner').getByRole('button', { name: /^(Check for updates|Checking…)$/ });
 const updRow = (detail: Locator, name: string) => detail.locator('dl.sub.upd > dt', { hasText: name }).locator('+ dd');
 
@@ -323,9 +327,11 @@ test('英語の画面: 更新の確認・札・詳細・確認の画面・適用
   await expect(detail.getByRole('button', { name: 'Update', exact: true })).toBeVisible();
   await noJapanese(page, 'detail of a lock skill');
   if (gs) {
+    // 段 2 からは acm が git で更新する(理由は出ない)。英語の git の流れは下の git のテストで通す
     await page.getByRole('row', { name: /^gs\b/ }).click();
     await expect(updRow(detail, 'Method')).toContainText('git working tree');
-    await expect(updRow(detail, 'Reason')).toHaveText('acm does not support updates of this kind yet');
+    await expect(updRow(detail, 'Reason')).toHaveCount(0);
+    await expect(detail.getByRole('button', { name: 'Update with git', exact: true })).toBeVisible();
     await noJapanese(page, 'detail of a git skill');
     await pdf.click();
   }
@@ -374,6 +380,89 @@ test('英語の画面: 更新の確認・札・詳細・確認の画面・適用
   await expect(updRow(detail, 'Checked').locator('.why')).toHaveText('GitHub’s rate limit is used up');
   await noJapanese(page, 'rate limited check');
   expect(gh.asked(treePath(SLUG, 'HEAD'))).toBe(1);
+
+  await stopAcm(page, acm!.proc, 'en');
+});
+
+test('英語の画面: git の更新(断る理由・確認の画面・早送り・git が止めた失敗・バックアップから取り消す)で日本語が出ない', async ({ page }) => {
+  test.skip(!git, 'git が見つからない');
+  test.setTimeout(120_000);
+  const tree = GitTree.create(home, git!, ['gs', 'gs2']);
+  const from = tree.head();
+  tree.upstream({ 'skills/gs/SKILL.md': skillMd('gs', 'v2'), 'skills/gs/notes.log': 'theirs\n' }, 'gs: v2 with notes');
+  const to = tree.upstream({ 'skills/gs2/SKILL.md': skillMd('gs2', 'v2'), 'README.md': 'the tree, v2\n' }, 'gs2: v2, and the readme');
+  const skillFile = join(tree.work, 'skills/gs/SKILL.md');
+  await page.goto(acm!.url);
+  const gs = page.getByRole('row', { name: /^gs\b/ });
+  await gs.click();
+  const detail = page.getByRole('complementary');
+  await detail.getByRole('button', { name: 'Check for updates' }).click();
+  await expect(said(page)).toHaveText('“gs” has a newer version.');
+  const update = detail.getByRole('button', { name: 'Update with git', exact: true });
+  await expect(update).toBeFocused();
+  await noJapanese(page, 'detail of an outdated git skill');
+
+  // 未コミットの変更: 計画は断り、そのファイルを別の欄に並べる
+  writeFileSync(skillFile, 'changed here\n');
+  await update.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: 'This update cannot be made' })).toBeVisible();
+  const alert = dialog.getByRole('alert');
+  await expect(alert.locator('p').first()).toHaveText('acm does not update it because tracked files have uncommitted changes.');
+  await expect(alert.getByText('Files with uncommitted changes:', { exact: true })).toBeVisible();
+  await noJapanese(page, 'git plan refused');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  git!.run(tree.work, ['checkout', '-q', '--', 'skills/gs/SKILL.md']);
+
+  // 無視したファイルが、上流が足すファイルの場所にある: git は早送りせずに止まる
+  write(join(tree.work, '.git/info/exclude'), 'notes.log\n');
+  const mine = join(tree.work, 'skills/gs/notes.log');
+  writeFileSync(mine, 'mine\n');
+  await update.click();
+  await expect(dialog.getByRole('heading', { name: 'Update the repository of “gs” with git' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'List of files' }).click();
+  await noJapanese(page, 'git update plan');
+  await dialog.getByRole('button', { name: 'Update with git', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Could not apply' })).toBeVisible();
+  await expect(alert.locator('p').first()).toHaveText(
+    'git stopped without fast-forwarding because it would overwrite files that are not tracked (ignored ones included). Nothing changed.',
+  );
+  await expect(alert.getByText(/^The record of the previous commit is in ~\/\.acm\/backups\/\d{8}-\d{6}-[0-9a-f]{6}\.$/)).toBeVisible();
+  await expect(alert.getByText('git output', { exact: true })).toBeVisible();
+  await noJapanese(page, 'fast-forward that git stopped');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  rmSync(mine);
+
+  // 早送り → バックアップの一覧 → reset --keep で取り消す
+  await update.click();
+  await expect(dialog.getByRole('heading', { name: 'Update the repository of “gs” with git' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Update with git', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Applied' })).toBeVisible();
+  await expect(dialog.locator('.msg.ok')).toHaveText(/^The record of the previous commit is in ~\/\.acm\/backups\/.+\.$/);
+  await noJapanese(page, 'git update applied');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  expect(tree.head()).toBe(to);
+  await page.getByRole('button', { name: 'Backups' }).click();
+  const list = page.getByRole('dialog', { name: 'Backups' });
+  // 新しい順: 先頭が適用した記録(その次が、git が止めた失敗の記録)
+  const entries = list.locator('ol.list > li').filter({ has: page.getByText('Update the repository of “gs” with git', { exact: true }) });
+  await expect(entries).toHaveCount(2);
+  const entry = entries.first();
+  await expect(entry.locator('.status')).toHaveText('Applied');
+  await expect(entry.locator('p.git')).toContainText(`${short(from)}..${short(to)}`);
+  await expect(entry.getByText('No files were copied.', { exact: true })).toBeVisible();
+  await noJapanese(page, 'backups with a git update');
+  await entry.getByRole('button', { name: 'Restore to before this change' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Undo the git update of “gs”' })).toBeVisible();
+  const undo = dialog.getByRole('button', { name: 'Restore with git', exact: true });
+  await expect(undo).toBeVisible();
+  await noJapanese(page, 'git undo plan');
+  await undo.click();
+  await expect(dialog.getByRole('heading', { name: 'Applied' })).toBeVisible();
+  await expect(dialog.locator('.vline')).toHaveText(`${short(to)}→${short(from)}`);
+  await noJapanese(page, 'git undo applied');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  expect(tree.head()).toBe(from);
 
   await stopAcm(page, acm!.proc, 'en');
 });

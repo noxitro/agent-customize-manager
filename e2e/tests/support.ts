@@ -710,6 +710,74 @@ export function addGitSkill(home: string, git: GitSetup, name = 'gs'): GitSkill 
 }
 
 /**
+ * git の作業ツリー(偽 HOME の repos/tree)にある skill を、それぞれ Claude Code の ~/.claude/skills/<name> から
+ * ジャンクションで読ませる(段 2 の git の更新の e2e)。作業ツリーには README.md もある(skill の外のファイル)。
+ * リモートは偽 HOME の中の bare リポジトリ(file://)。上流のコミットは upstream で、別の写し(git.home の中)から
+ * 足して push する(作業ツリーにはまだ無い)。準備の git はすべて GitSetup(隔離した環境)で動かす。
+ */
+export class GitTree {
+  private constructor(
+    readonly git: GitSetup,
+    /** 作業ツリー(~/repos/tree) */
+    readonly work: string,
+    /** push する別の写し */
+    readonly other: string,
+  ) {}
+
+  static create(home: string, git: GitSetup, names: string[]): GitTree {
+    const up = join(home, 'remotes/tree.git');
+    const work = join(home, 'repos/tree');
+    const other = join(git.home, 'tree-other');
+    mkdirSync(up, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    git.run(up, ['init', '-q', '--bare', '-b', 'main']);
+    git.run(work, ['init', '-q', '-b', 'main']);
+    write(join(work, 'README.md'), 'the tree\n');
+    for (const n of names) write(join(work, 'skills', n, 'SKILL.md'), skillMd(n, 'v1'));
+    git.run(work, ['add', '-A']);
+    git.run(work, ['commit', '-q', '-m', 'first']);
+    const url = pathToFileURL(up).href;
+    git.run(work, ['remote', 'add', 'origin', url]);
+    git.run(work, ['push', '-q', '-u', 'origin', 'main']);
+    git.run(git.home, ['clone', '-q', url, 'tree-other']);
+    mkdirSync(join(home, '.claude/skills'), { recursive: true });
+    for (const n of names) symlinkSync(join(work, 'skills', n), join(home, '.claude/skills', n), 'junction');
+    return new GitTree(git, work, other);
+  }
+
+  /** 作業ツリーの HEAD */
+  head(): string {
+    return this.git.run(this.work, ['rev-parse', 'HEAD']);
+  }
+
+  /** 別の写しで files(パス → 中身)を書いて 1 件のコミットにし、リモートへ push する。新しい先端を返す */
+  upstream(files: Record<string, string>, message: string): string {
+    for (const [p, body] of Object.entries(files)) write(join(this.other, p), body);
+    this.git.run(this.other, ['add', '-A']);
+    this.git.run(this.other, ['commit', '-q', '-m', message]);
+    this.git.run(this.other, ['push', '-q', 'origin', 'main']);
+    return this.git.run(this.other, ['rev-parse', 'HEAD']);
+  }
+
+  /**
+   * 作業ツリーのフック(hooks)と、作業ツリーの設定の core.fsmonitor に、動いたら marker に 1 行を書く
+   * スクリプトを置く(acm は止めるので、acm の更新と取り消しでは書かれない。手で git を使うと書かれる)
+   */
+  plantPrograms(hookMarker: string, fsmonitorMarker: string, hooks: string[]) {
+    const script = (marker: string, then: string) => `#!/bin/sh\necho ran >> '${marker.split(sep).join('/')}'\n${then}\n`;
+    for (const h of hooks) write(join(this.work, '.git/hooks', h), script(hookMarker, 'exit 0'));
+    const fsmon = join(this.git.home, 'fsmonitor.sh');
+    write(fsmon, script(fsmonitorMarker, 'exit 1'));
+    this.git.run(this.work, ['config', 'core.fsmonitor', fsmon.split(sep).join('/')]);
+  }
+}
+
+/** .git の下のファイルの一覧のうち、objects の外のもの(計画の fetch がオブジェクトのほかに書かないことを比べる) */
+export function outsideObjects(dotGit: string): string[] {
+  return listing(dotGit).filter((l) => !l.startsWith(`objects${sep}`));
+}
+
+/**
  * acm が偽 HOME で起動する git の記録を取る。acm は偽 HOME では GIT_CONFIG_GLOBAL=<偽 HOME>/.gitconfig を
  * 渡すので、そこに trace2 の行き先を書く(trace2 は global の設定から読まれる)。返す関数は、これまでに
  * acm が起動した git のコマンド(start の行)を返す。
