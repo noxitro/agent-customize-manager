@@ -7,6 +7,7 @@
   import { fmtDateTime, fmtDateTimeLong, t, type Key } from './i18n.svelte';
   import {
     canUpdate,
+    isCliMethod,
     isDisabled,
     isPartlyOff,
     isUnknownState,
@@ -119,7 +120,7 @@
   /** 方法の 2 行目(訳さない): owner/repo・skills/x・ref / ホスト/パス・枝 / name@marketplace。折り返しは区切りの所で */
   const originParts = $derived([info?.origin, info?.pathInRepo, info?.gitRef].filter((v): v is string => !!v));
   const checkedDate = $derived(shown.checkedAt ? fmtDateTime(shown.checkedAt) : '');
-  /** 「更新する」を出す(新しい版があり、acm が適用まで受け持つ方法のとき) */
+  /** 「更新する」を出す(新しい版があり、acm が適用まで受け持つ方法のとき。公式の CLI のプラグインは確かめる前から) */
   const applyable = $derived(!via && canUpdate(asset));
   /** 確認か更新のボタンを出す(更新元不明・プラグインに含まれるものには出さない) */
   const updButton = $derived(!via && !!asset.updateInfo && (asset.updateInfo.canCheck || applyable));
@@ -134,15 +135,19 @@
   }
   /**
    * 操作の欄の注意: 更新するときは取得して見せること(git は、確認の画面を開くと git がコミットを取得して
-   * .git に書くこと)、確認するときは通信の予告
+   * .git に書くこと。公式の CLI は、確認の画面で実行するコマンド・持ち込まれうるもの・接続先を先に見せること。
+   * 新しい版を確かめていなければ、すでに最新なら CLI は何も変えないことも添える)、確認するときは通信の予告
    */
-  const updNote = $derived(
-    !updButton || checking === 'this'
-      ? ''
-      : applyable
-        ? t(asset.updateInfo?.method === 'git' ? 'detail.updateNoteGit' : 'detail.updateNote')
-        : tx(asset.updateInfo?.network),
-  );
+  const updNote = $derived.by(() => {
+    if (!updButton || checking === 'this') return '';
+    const m = asset.updateInfo?.method;
+    if (!applyable) return tx(asset.updateInfo?.network);
+    if (m === 'git') return t('detail.updateNoteGit');
+    if (isCliMethod(m)) {
+      return asset.update === 'available' ? t('detail.updateNoteCli') : `${t('detail.updateNoteCli')}${t('sep.sentence')}${t('detail.cliNoop')}`;
+    }
+    return t('detail.updateNote');
+  });
 
   const sw = $derived(switchableReaders(asset));
   const all = $derived(switchState(asset));
