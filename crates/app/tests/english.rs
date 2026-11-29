@@ -1152,6 +1152,38 @@ async fn git_updates_read_in_english() {
     assert_eq!(res.status, 422, "{}", res.text());
     e.check("undo after more commits", &json(&res), &[]);
     g.git(&r.work, &["reset", "-q", "--hard", &to]);
+    // Another branch, another git running, files git only sees as touched.
+    g.git(&r.work, &["checkout", "-q", "-b", "side"]);
+    let res = c.post_empty(&restore).await;
+    assert_eq!(res.status, 422, "{}", res.text());
+    e.check("undo on another branch", &json(&res), &[]);
+    g.git(&r.work, &["checkout", "-q", "main"]);
+    fs::write(&lock, "").unwrap();
+    let res = c.post_empty(&restore).await;
+    assert_eq!(res.status, 422, "{}", res.text());
+    e.check("undo with another git running", &json(&res), &[]);
+    fs::remove_file(&lock).unwrap();
+    let more = r.work.join("skills/a/more.md");
+    let theirs = fs::read_to_string(&more).unwrap();
+    fs::write(&more, &theirs).unwrap();
+    let res = c.post_empty(&restore).await;
+    assert_eq!(res.status, 422, "{}", res.text());
+    let v = json(&res);
+    e.check("undo of a touched file", &v, &[]);
+    assert_eq!(v["paths"], j!(["skills/a/more.md"]), "{v}");
+    g.git(&r.work, &["status", "--porcelain"]);
+    // The undo planned, then a change of the person's that git stops at.
+    let res = c.post_empty(&restore).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let early = json(&res);
+    fs::write(&more, "edited after the plan\n").unwrap();
+    let res = c.apply(&early).await;
+    assert_eq!(res.status, 502, "{}", res.text());
+    let v = json(&res);
+    e.check("undo that git stops", &v, &[]);
+    names_the_backup(&mut e, "undo that git stops", &v);
+    fs::write(&more, &theirs).unwrap();
+    g.git(&r.work, &["status", "--porcelain"]);
     let res = c.post_empty(&restore).await;
     assert_eq!(res.status, 200, "{}", res.text());
     let undo = json(&res);
@@ -1163,18 +1195,23 @@ async fn git_updates_read_in_english() {
     assert_eq!(g.head(&r.work), from);
     e.check("assets after the undo", &c.assets().await, &[]);
 
-    // Putting the update back, and nothing left to undo.
+    // Putting the update back (not on uncommitted changes), and nothing
+    // left to undo.
     e.check(
         "backups after the undo",
         &json(&c.get("/api/backups").await),
         &[],
     );
-    let res = c
-        .post_empty(&format!(
-            "/api/backups/{}/restore-plan",
-            undone["backupId"].as_str().unwrap()
-        ))
-        .await;
+    let redo = format!(
+        "/api/backups/{}/restore-plan",
+        undone["backupId"].as_str().unwrap()
+    );
+    fs::write(r.work.join("skills/b/SKILL.md"), "changed").unwrap();
+    let res = c.post_empty(&redo).await;
+    assert_eq!(res.status, 422, "{}", res.text());
+    e.check("putting back on uncommitted changes", &json(&res), &[]);
+    g.git(&r.work, &["checkout", "-q", "--", "skills/b/SKILL.md"]);
+    let res = c.post_empty(&redo).await;
     assert_eq!(res.status, 200, "{}", res.text());
     let again = json(&res);
     e.check("plan that puts the update back", &again, &[]);

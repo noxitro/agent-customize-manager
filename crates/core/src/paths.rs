@@ -419,14 +419,18 @@ impl Paths {
     /// as `HOME`, no system settings and `<fake home>/.gitconfig` as the
     /// global ones. Either way git never prompts (`GIT_TERMINAL_PROMPT=0`,
     /// no credential window, no ssh askpass), speaks English on stderr
-    /// (`LC_ALL=C`, so its messages can be told apart) and, while it only
-    /// reads, takes no optional locks.
+    /// (`LC_ALL=C`, so its messages can be told apart), never fetches an
+    /// object it lacks from a partial clone's remote on its own
+    /// (`GIT_NO_LAZY_FETCH=1`, Git 2.45 and later; acm does not update a
+    /// partial clone anyway) and, while it only reads, takes no optional
+    /// locks.
     pub fn git_env(&self, phase: GitPhase) -> crate::cli::ChildEnv {
         let mut vars: Vec<(String, OsString)> = vec![
             ("GIT_TERMINAL_PROMPT".into(), "0".into()),
             ("GCM_INTERACTIVE".into(), "never".into()),
             ("SSH_ASKPASS_REQUIRE".into(), "never".into()),
             ("LC_ALL".into(), "C".into()),
+            ("GIT_NO_LAZY_FETCH".into(), "1".into()),
         ];
         if phase == GitPhase::Read {
             vars.push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
@@ -569,6 +573,13 @@ impl Paths {
     /// update (not the home: they would take it as a project).
     pub fn run_dir(&self) -> PathBuf {
         self.state_dir().join("run")
+    }
+
+    /// `~/.acm/no-hooks`: the empty folder git looks for hooks in
+    /// (`core.hooksPath`, P5), so that no hook runs; acm makes it, and
+    /// starts no git while it is not an empty folder of its own.
+    pub fn git_no_hooks_dir(&self) -> PathBuf {
+        self.state_dir().join("no-hooks")
     }
 
     /// `~/.acm/backups`: one folder per applied write (`<id>/manifest.json`

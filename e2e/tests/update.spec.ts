@@ -513,7 +513,11 @@ test('git の skill: 1 件の確認 → 詳細 → 確認の画面(git の段)�
   await expect(dialog.getByText('ほかに 1 個のファイルが変わります。', { exact: true })).toBeVisible();
   // 実行するコマンド: 作業ツリーで merge --ff-only(フックと fsmonitor は止める)
   await expect(dialog.locator('.cmds code')).toContainText(`merge --ff-only --no-overwrite-ignore --no-edit --no-stat ${to}`);
-  await expect(dialog.locator('.cmds code')).toContainText('-c core.hooksPath=/dev/null');
+  // フックは acm の空のフォルダーだけで探させる(/dev/null は、Git for Windows では今のドライブの直下のフォルダーになる)。
+  // 枝の mergeOptions(--squash など)は効かせない
+  await expect(dialog.locator('.cmds code')).toContainText('-c core.hooksPath=~/.acm/no-hooks');
+  await expect(dialog.locator('.cmds code')).not.toContainText('/dev/null');
+  await expect(dialog.locator('.cmds code')).toContainText('-c branch.main.mergeOptions= merge');
   await expect(dialog.locator('.cmds .resolved').filter({ hasText: '~/repos/tree' })).toBeVisible();
   await expect(dialog.getByText('早送り(merge --ff-only)だけを行います。無視しているファイルは上書きしません。', { exact: true })).toBeVisible();
   await expect(dialog.getByText('git のフックと fsmonitor は動かしません。', { exact: true })).toBeVisible();
@@ -553,6 +557,8 @@ test('git の skill: 1 件の確認 → 詳細 → 確認の画面(git の段)�
   await expect(entry.locator('.kind')).toHaveText('更新');
   await expect(entry.locator('p.git')).toHaveText(`作業ツリー ~/repos/tree ・ main ・ ${short(from)}..${short(to)}`);
   await expect(entry.getByText('写したファイルはありません。', { exact: true })).toBeVisible();
+  // 戻せる条件を、押す前に言う(reset --keep は、この後にコミットや変わるファイルの書き換えがあれば戻せない)
+  await expect(entry.getByText(part('git reset --keep で元のコミットへ戻します。'))).toBeVisible();
 
   // この変更の前に戻す: reset --keep の計画
   await entry.getByRole('button', { name: 'この変更の前に戻す' }).click();
@@ -576,9 +582,29 @@ test('git の skill: 1 件の確認 → 詳細 → 確認の画面(git の段)�
   expect(existsSync(join(tree.work, 'skills/gs/more.md'))).toBe(false);
   expect(existsSync(hookRan), 'a hook ran').toBe(false);
   expect(existsSync(fsmonRan), 'the fsmonitor program ran').toBe(false);
+
+  // 取り消しの記録から戻す: 同じ早送りのやり直し(×2 の題名)。「書き換えるもの」の欄に何をするかを言う
+  await page.getByRole('button', { name: 'バックアップ' }).click();
+  const undone = list.locator('ol.list > li').filter({ hasText: '「gs」の git の更新を取り消す' }).first();
+  await expect(undone.getByText(part('同じ早送り(merge --ff-only)をやり直します。'))).toBeVisible();
+  await undone.getByRole('button', { name: 'この変更の前に戻す' }).click();
+  await expect(dialog.getByRole('heading', { name: 'バックアップから戻す(×2): 「gs」のリポジトリを git で更新する' })).toBeVisible();
+  const changes = dialog.locator('dt', { hasText: '書き換えるもの' }).locator('+ dd');
+  await expect(changes).toHaveText('作業ツリー(~/repos/tree)を、更新の後のコミットへもう一度早送りします。');
+  await expect(dialog.locator('.cmds code')).toContainText(`merge --ff-only --no-overwrite-ignore --no-edit --no-stat ${to}`);
+  await expect(dialog.getByText('早送り(merge --ff-only)だけを行います。無視しているファイルは上書きしません。', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'git で戻す', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible();
+  await expect(dialog.locator('.vline')).toHaveText(`${short(from)}→${short(to)}`);
+  await dialog.getByRole('button', { name: '閉じる' }).click();
+  expect(tree.head()).toBe(to);
+  expect(read(skillFile)).toBe(skillMd('gs', 'v2'));
+  expect(existsSync(hookRan), 'a hook ran').toBe(false);
+  expect(existsSync(fsmonRan), 'the fsmonitor program ran').toBe(false);
   await stopAcm(page, acm!.proc);
 
   // 手で git を使えば、フックも fsmonitor も動く(置いたスクリプトが効いていることの確かめ)
+  git!.run(tree.work, ['reset', '-q', '--hard', from]);
   git!.run(tree.work, ['merge', '-q', '--ff-only', to]);
   git!.run(tree.work, ['status', '--short']);
   expect(existsSync(hookRan), 'the hooks are not in effect').toBe(true);

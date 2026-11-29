@@ -1402,6 +1402,9 @@ async fn backups(State(state): State<Arc<AppState>>) -> Response {
                     "branch": g.branch,
                     "from": update::git::short(g.from),
                     "to": update::git::short(g.to),
+                    // How restoring it moves `HEAD` (the list says when
+                    // acm cannot).
+                    "restoreBy": if g.restore_forward { "merge" } else { "reset" },
                 });
             }
             v

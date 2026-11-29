@@ -58,25 +58,42 @@ struct Env<'a> {
 impl Env<'_> {
     fn roots(&mut self) -> &[PathBuf] {
         if self.roots.is_none() {
-            let p = self.paths;
-            let mut out = vec![
-                p.state_dir(),
-                p.claude_dir(),
-                p.home().join(".agents"),
-                p.shared_skills(),
-                p.copilot_dir(),
-                p.codex_dir(),
-                p.opencode_dir(),
-                p.strata_home().to_path_buf(),
-                p.dsh_home().to_path_buf(),
-            ];
-            out.extend(p.skill_lock_locations());
-            let resolved: Vec<PathBuf> = out.iter().filter_map(|r| real_path(r)).collect();
-            out.extend(resolved);
-            self.roots = Some(out);
+            self.roots = Some(held_roots(self.paths));
         }
         self.roots.as_deref().unwrap_or_default()
     }
+}
+
+/// The places of acm's and the harnesses' settings and the lock files, as
+/// written and resolved (links, junctions and 8.3 names followed): git
+/// never works in a tree that holds one.
+fn held_roots(p: &Paths) -> Vec<PathBuf> {
+    let mut out = vec![
+        p.state_dir(),
+        p.claude_dir(),
+        p.home().join(".agents"),
+        p.shared_skills(),
+        p.copilot_dir(),
+        p.codex_dir(),
+        p.opencode_dir(),
+        p.strata_home().to_path_buf(),
+        p.dsh_home().to_path_buf(),
+    ];
+    out.extend(p.skill_lock_locations());
+    let resolved: Vec<PathBuf> = out.iter().filter_map(|r| real_path(r)).collect();
+    out.extend(resolved);
+    out
+}
+
+/// The place of acm's or a harness's settings that the working tree `top`
+/// holds (`~` form), the rule [`annotate`] applies to a new update, read
+/// again for an undo, its restore and right before a git command (the
+/// person may have moved a folder since). `None`: it holds none.
+pub(crate) fn toplevel_holds(paths: &Paths, top: &Path) -> Option<String> {
+    held_roots(paths)
+        .iter()
+        .find(|r| names::contains(top, r))
+        .map(|r| Display::new(paths.home()).path(r))
 }
 
 fn is_link(p: &Path) -> bool {
@@ -217,40 +234,64 @@ fn git_boundary(g: &GitFacts, env: &mut Env) -> Option<Text> {
     held.map(|r| reason::git_toplevel_holds(&env.display.path(&r)))
 }
 
-/// Why acm does not check the working tree of `g` (`None`: it can).
-fn git_check_refusal(g: &GitFacts, env: &mut Env) -> Option<Text> {
+/// Why acm does not check the working tree of `g` (`None`: it can), and
+/// whether `git pull --ff-only` of the person's own could still work there
+/// (the command is offered only then: not on a detached `HEAD`, without
+/// git, or in a tree that holds the settings of acm or of a harness).
+fn git_check_refusal(g: &GitFacts, env: &mut Env) -> Option<(Text, bool)> {
     if let Some(t) = git_boundary(g, env) {
-        return Some(t);
+        // A `.git` file (a submodule or a worktree) pulls as any tree.
+        let pull = !g.git_dir.is_dir() || is_link(&g.git_dir);
+        return Some((t, pull));
+    }
+    if gitdir::is_partial_clone(&g.git_dir) {
+        return Some((reason::git_partial(), true));
     }
     if g.head.is_none() {
-        return Some(if gitdir::is_reftable(&g.git_dir) {
-            reason::git_reftable()
-        } else {
-            reason::git_head_unreadable()
-        });
+        return Some((
+            if gitdir::is_reftable(&g.git_dir) {
+                reason::git_reftable()
+            } else {
+                reason::git_head_unreadable()
+            },
+            true,
+        ));
     }
     if g.branch.is_none() {
-        return Some(crate::text!(
-            "HEAD が枝の上にない(分離 HEAD の)ため、acm では確かめません",
-            "acm does not check it because HEAD is not on a branch (detached HEAD)"
+        return Some((
+            crate::text!(
+                "HEAD が枝の上にない(分離 HEAD の)ため、acm では確かめません",
+                "acm does not check it because HEAD is not on a branch (detached HEAD)"
+            ),
+            false,
         ));
     }
     if env.cli.git == CliState::Missing {
-        return Some(crate::text!(
-            "git が見つからないため、acm では確かめられません",
-            "acm cannot check it because git was not found"
+        return Some((
+            crate::text!(
+                "git が見つからないため、acm では確かめられません",
+                "acm cannot check it because git was not found"
+            ),
+            false,
         ));
     }
     None
 }
 
 fn git_info(a: &Asset, g: &GitFacts, env: &mut Env) -> UpdateInfo {
-    let refusal = git_check_refusal(g, env);
+    let (refusal, mut pull) = match git_check_refusal(g, env) {
+        Some((t, pull)) => (Some(t), pull),
+        None => (None, false),
+    };
     let can_check = refusal.is_none();
     let label = a.source.label.as_str();
     let network = can_check.then(|| match gitdir::host_of_label(label) {
         Some(host) => network::git(Some(host)),
-        None => network::git_local(),
+        // A folder on a drive mapped to a share is on another computer.
+        None => match gitdir::network_drive_of_label(label) {
+            Some(drive) => network::git(Some(&drive)),
+            None => network::git_local(),
+        },
     });
     // What the check records (uncommitted changes, a lock, histories that
     // diverged) is laid over this by `state::overlay`; the plan reads the
@@ -258,8 +299,10 @@ fn git_info(a: &Asset, g: &GitFacts, env: &mut Env) -> UpdateInfo {
     let apply_refusal = if !can_check {
         None
     } else if !GIT_APPLY_READY {
+        pull = true;
         Some(super::not_yet())
     } else if g.toplevel.to_str().is_none() {
+        pull = true;
         Some(reason::git_path_not_unicode())
     } else {
         None
@@ -272,7 +315,7 @@ fn git_info(a: &Asset, g: &GitFacts, env: &mut Env) -> UpdateInfo {
         reason: refusal.or(apply_refusal),
         current: g.head.as_deref().map(short),
         network,
-        manual: (!can_apply).then(|| manual::git(env.paths.home(), &g.toplevel)),
+        manual: (!can_apply && pull).then(|| manual::git(env.paths.home(), &g.toplevel)),
         origin: label.strip_prefix("git: ").map(str::to_string),
         git_ref: g.branch.clone(),
         ..UpdateInfo::default()

@@ -197,6 +197,22 @@ pub(crate) fn drive_is_local(_letter: u8) -> bool {
     false
 }
 
+/// `true` for a drive letter mapped to a network share (`DRIVE_REMOTE`).
+#[cfg(windows)]
+pub(crate) fn drive_is_network(letter: u8) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_REMOTE: u32 = 4;
+    let root: [u16; 4] = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    kind == DRIVE_REMOTE
+}
+
+#[cfg(not(windows))]
+pub(crate) fn drive_is_network(_letter: u8) -> bool {
+    false
+}
+
 /// `true` when `authority` cannot be a host: it has a `:` that is not followed
 /// by a port (digits only) and it is not an IPv6 literal (`[...]`). Such an
 /// authority is the start of user info whose password contains `/`, `?` or `#`.

@@ -428,12 +428,17 @@ async fn idle_timeout_stops_the_server() {
 
 #[tokio::test]
 async fn authenticated_requests_postpone_idle_shutdown() {
-    let srv = start(Duration::from_millis(600)).await;
+    // Margins wide enough for a loaded machine: a request every 300 ms
+    // against an idle limit of 2 s (it failed once with 200 ms against
+    // 600 ms), for longer than the limit.
+    let idle = Duration::from_millis(2000);
+    let srv = start(idle).await;
     let port = srv.port;
     let cookie = login(port, &srv.initial_code).await;
     let stopped = srv.state.subscribe_shutdown();
-    for _ in 0..6 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = std::time::Instant::now();
+    while started.elapsed() < idle * 3 / 2 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
         let res = send(
             port,
             Request::new("GET", "/api/health", port).header("Cookie", cookie.clone()),
@@ -442,15 +447,18 @@ async fn authenticated_requests_postpone_idle_shutdown() {
         assert_eq!(res.status, 200);
     }
     assert!(!*stopped.borrow(), "activity keeps the server alive");
-    // Unauthenticated requests do not count as activity.
-    for _ in 0..6 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        if *stopped.borrow() {
-            break;
-        }
+    // Unauthenticated requests do not count as activity: the server stops
+    // while they go on.
+    let started = std::time::Instant::now();
+    while !*stopped.borrow() && started.elapsed() < idle * 4 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
         let req = Request::new("GET", "/api/health", port);
         let _ = acm_app::rawhttp::send(port, &req, TIMEOUT).await;
     }
+    assert!(
+        *stopped.borrow(),
+        "unauthenticated requests kept the server alive"
+    );
     tokio::time::timeout(TIMEOUT, srv.wait())
         .await
         .expect("idle shutdown")

@@ -430,7 +430,17 @@ export interface Backup {
    * git の作業ツリーの更新の記録(段 2。ファイルは写さないので files は空)。toplevel は ~ 形式、from・to は 7 桁。
    * 段 1 のサーバーは送らない(無ければ「写したファイルはありません」とだけ出す)
    */
-  git?: { toplevel: string; branch?: string; from: string; to: string };
+  git?: {
+    toplevel: string;
+    branch?: string;
+    from: string;
+    to: string;
+    /**
+     * 戻すときの動き: reset(git reset --keep で取り消す。更新とやり直しの記録)/ merge(同じ早送りをやり直す。
+     * 取り消しの記録)。段 2 の初めのサーバーは送らない
+     */
+    restoreBy?: 'reset' | 'merge';
+  };
   title: Text;
   /** applied / rolledBack / failed / pending */
   status: string;

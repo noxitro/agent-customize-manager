@@ -448,7 +448,8 @@ fn a_linked_skill_in_a_working_tree() {
     assert_eq!(r.updates.as_ref().unwrap().git_repos, 1);
     assert!(!serde_json::to_string(&r).unwrap().contains("SECRET"));
 
-    // Without git, acm cannot check it; the person gets the command.
+    // Without git, acm cannot check it, and a command of git would not run
+    // either: none is offered (U-4).
     let r = scan::scan(&fx.paths);
     let a = find(&r, Kind::Skill, "gskill");
     assert!(!info(a).can_check && !info(a).can_apply);
@@ -456,10 +457,7 @@ fn a_linked_skill_in_a_working_tree() {
         info(a).reason.as_ref().unwrap().en(),
         "acm cannot check it because git was not found"
     );
-    assert_eq!(
-        info(a).manual.as_deref(),
-        Some(r#"git -C "$HOME\repos\tools" pull --ff-only"#)
-    );
+    assert_eq!(info(a).manual, None);
 
     // The branch in `packed-refs`.
     fs::remove_file(top.join(".git/refs/heads/main")).unwrap();
@@ -487,31 +485,48 @@ fn working_trees_acm_does_not_check() {
     let fx = fixture::build();
     let top = linked_repo_skill(&fx, "gskill", "git@github.com:owner/tools.git");
     let paths = with_git(&fx);
-    let check = |want: &str| {
+    // `pull`: the command to run oneself is offered only where `git pull
+    // --ff-only` can work (U-4).
+    let check = |want: &str, pull: bool| {
         let r = scan::scan(&paths);
         let a = find(&r, Kind::Skill, "gskill");
         assert!(!info(a).can_check, "{want}");
         assert_eq!(info(a).method, Some(UpdateMethod::Git));
         assert!(reason(a).contains(want), "{want}: {}", reason(a));
+        assert_eq!(
+            info(a).manual.is_some(),
+            pull,
+            "{want}: {:?}",
+            info(a).manual
+        );
     };
-    // Detached HEAD.
+    // Detached HEAD: a pull stops there, after fetching.
     write(&top.join(".git/HEAD"), &format!("{HEAD_SHA}\n"));
-    check("分離 HEAD");
+    check("分離 HEAD", false);
+    write(&top.join(".git/HEAD"), "ref: refs/heads/main\n");
+    // A partial clone (I-1).
+    let config = fs::read_to_string(top.join(".git/config")).unwrap();
+    write(
+        &top.join(".git/config"),
+        &format!("{config}\n[remote \"origin\"]\n\tpromisor = true\n"),
+    );
+    check("部分クローン", true);
+    write(&top.join(".git/config"), &config);
     // A reftable repository: no fingerprint.
     write(&top.join(".git/HEAD"), "ref: refs/heads/.invalid\n");
     fs::create_dir_all(top.join(".git/reftable")).unwrap();
-    check("reftable");
+    check("reftable", true);
     fs::remove_dir_all(top.join(".git/reftable")).unwrap();
     // A branch with no commit.
     write(&top.join(".git/HEAD"), "ref: refs/heads/none\n");
-    check("HEAD を読めない");
+    check("HEAD を読めない", true);
     // `.git` is a file (a linked worktree or a submodule).
     fs::remove_dir_all(top.join(".git")).unwrap();
     write(
         &top.join(".git"),
         "gitdir: ../elsewhere/.git/worktrees/tools\n",
     );
-    check("サブモジュールか worktree");
+    check("サブモジュールか worktree", true);
 }
 
 /// A working tree that holds where a harness keeps its settings (through
@@ -541,6 +556,8 @@ fn working_tree_boundaries_and_two_sources() {
         info(a).reason.as_ref().unwrap().en(),
         "acm does not check it because its working tree holds a folder that acm or a harness uses (~/dots/strata)"
     );
+    // A pull there would rewrite a harness's settings: no command (U-4).
+    assert_eq!(info(a).manual, None);
 
     // A lock-file skill whose canonical folder is a junction into a working
     // tree.
@@ -846,7 +863,7 @@ fn stored_checks_of_working_trees() {
     assert_eq!(a.update, UpdateState::Available);
     assert_eq!(
         info(&a).reason.as_ref().unwrap().en(),
-        "The histories have diverged, so it cannot fast-forward"
+        "acm cannot fast-forward it because the histories have diverged"
     );
     let a = run(json!({"head": HEAD_SHA, "branch": "main", "error": "git_auth"}));
     assert_eq!(a.update, UpdateState::Unchecked);

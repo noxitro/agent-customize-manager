@@ -815,6 +815,19 @@ fn refusal(r: Result<Plan, WriteError>) -> (String, String) {
     }
 }
 
+/// The code, the English lines and the files named (in a list of their
+/// own, not in the lines) of a refused plan.
+fn refused_files(r: Result<Plan, WriteError>) -> (String, String, Vec<String>) {
+    match r {
+        Err(e) => {
+            let p = e.problem();
+            let lines: Vec<String> = p.lines.iter().map(|l| l.en().to_string()).collect();
+            (e.code().to_string(), lines.join(" "), p.paths)
+        }
+        Ok(p) => panic!("a plan was made: {}", p.title.en()),
+    }
+}
+
 fn notes_en(p: &Plan) -> String {
     p.notes
         .iter()
@@ -877,10 +890,8 @@ fn a_git_update_is_undone_with_reset_keep() {
         "{:?}",
         c.args
     );
-    for pair in [
-        ["-c", "core.hooksPath=/dev/null"],
-        ["-c", "core.fsmonitor=false"],
-    ] {
+    let hooks_off = format!("core.hooksPath={}", e.paths.git_no_hooks_dir().display());
+    for pair in [["-c", hooks_off.as_str()], ["-c", "core.fsmonitor=false"]] {
         assert!(c.args.windows(2).any(|w| w == pair), "{pair:?}");
     }
     assert_eq!(c.cwd_shown.as_deref(), Some("~/src/work"));
@@ -997,9 +1008,13 @@ fn the_restore_of_the_undo_puts_the_update_back() {
     // A change of a tracked file stops it first: a fast-forward is made on
     // clean tracked files only.
     fs::write(r.work.join("skills/b/SKILL.md"), "mine\n").unwrap();
-    let (code, msg) = refusal(e.restore(&undone.backup_id));
+    let (code, msg, files) = refused_files(e.restore(&undone.backup_id));
     assert_eq!(code, "git_dirty", "{msg}");
-    assert!(msg.contains("skills/b/SKILL.md"), "{msg}");
+    assert_eq!(files, ["skills/b/SKILL.md"], "{msg}");
+    assert!(
+        !msg.contains("skills/b"),
+        "the files have a list of their own: {msg}"
+    );
     e.git(&r.work, &["checkout", "-q", "--", "skills/b/SKILL.md"]);
 
     let again = e.restore(&undone.backup_id).unwrap();
@@ -1113,23 +1128,23 @@ fn what_stops_an_undo() {
     let skill = w.join("skills/a/SKILL.md");
     let theirs = fs::read_to_string(&skill).unwrap();
     fs::write(&skill, format!("{theirs}Mine.\n")).unwrap();
-    let (code, msg) = refusal(e.restore(&u.backup));
+    let (code, msg, files) = refused_files(e.restore(&u.backup));
     assert_eq!(code, "git_dirty", "{msg}");
     assert!(
-        msg.contains("files the undo changes have uncommitted changes")
-            && msg.ends_with("skills/a/SKILL.md."),
+        msg.contains("files the undo changes have uncommitted changes"),
         "{msg}"
     );
+    assert_eq!(files, ["skills/a/SKILL.md"]);
     // The same bytes again, at a new time: `status` sees no change, but
     // `--keep` would stop at it; named too, until git looks again.
     fs::write(&skill, &theirs).unwrap();
-    let (code, msg) = refusal(e.restore(&u.backup));
+    let (code, msg, files) = refused_files(e.restore(&u.backup));
     assert_eq!(code, "git_dirty", "{msg}");
     assert!(
-        msg.contains("git sees files the undo changes as touched")
-            && msg.ends_with("skills/a/SKILL.md."),
+        msg.contains("git sees files the undo changes as touched"),
         "{msg}"
     );
+    assert_eq!(files, ["skills/a/SKILL.md"]);
     e.git(w, &["status", "--porcelain"]);
 
     // A file that is not tracked (an ignored one too) where the undo puts
@@ -1139,13 +1154,13 @@ fn what_stops_an_undo() {
         let exclude = if ignored { "old.md\n" } else { "" };
         fs::write(w.join(".git/info/exclude"), exclude).unwrap();
         fs::write(&old, "mine\n").unwrap();
-        let (code, msg) = refusal(e.restore(&u.backup));
+        let (code, msg, files) = refused_files(e.restore(&u.backup));
         assert_eq!(code, "not_restorable", "{msg}");
         assert!(
-            msg.contains("files that are not tracked are where the undo puts files back")
-                && msg.contains("skills/a/old.md"),
+            msg.contains("files that are not tracked are where the undo puts files back"),
             "{msg}"
         );
+        assert_eq!(files, ["skills/a/old.md"]);
         assert_eq!(fs::read_to_string(&old).unwrap(), "mine\n");
     }
     fs::remove_file(&old).unwrap();
@@ -1238,7 +1253,7 @@ fn changes_after_the_plan_stop_the_undo() {
     let msg = err.problem().message().en().to_string();
     assert!(
         msg.contains(
-            "git stopped without undoing the update because files it would change have changes of yours"
+            "git stopped without undoing the update because files it would change have local changes"
         ) && msg.contains("acm has not undone anything"),
         "{msg}"
     );
@@ -1388,4 +1403,210 @@ fn older_versions_stop_at_a_git_update() {
     }
     // The remote was never written to.
     assert_eq!(e.head(&r.up), u.to);
+}
+
+// ---- what the review found (P5 stage 2) ---------------------------------------------------
+
+impl GitHome {
+    /// The remote's `other` clone gets what `change` does to it, as one
+    /// commit, pushed; acm plans the update of `a` and applies it.
+    fn update_with(&self, r: &Repos, change: &dyn Fn(&Path)) -> (Plan, Updated) {
+        let from = self.head(&r.work);
+        change(&r.other);
+        self.git(&r.other, &["add", "-A"]);
+        self.git(&r.other, &["commit", "-q", "-m", "change"]);
+        self.git(&r.other, &["push", "-q"]);
+        let to = self.head(&r.other);
+        let plan = self.plan_update();
+        let applied = self.apply(&plan).unwrap();
+        assert_eq!(self.head(&r.work), to);
+        (
+            plan,
+            Updated {
+                backup: applied.backup_id,
+                from,
+                to,
+            },
+        )
+    }
+}
+
+fn cautions_en(p: &Plan) -> String {
+    p.update
+        .as_ref()
+        .map(|u| {
+            u.cautions
+                .iter()
+                .map(|c| c.en().to_string())
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+        .unwrap_or_default()
+}
+
+/// The upstream stops tracking a file and ignores it; the person writes
+/// their own (ignored) file there. The undo would put the tracked file
+/// back over it (`reset --keep` overwrites ignored files): refused for
+/// every name git keeps, a `~` and a digit or an invisible joiner too
+/// (W-1: such names are not left unchecked).
+#[test]
+fn the_undo_never_overwrites_an_ignored_file_whatever_its_name() {
+    for name in ["notes~1.md", "e\u{200D}moji.md", "plain.md"] {
+        let Some(e) = git_home() else { return };
+        let r = e.repos();
+        let rel = format!("skills/a/{name}");
+        e.commit(&r.work, &rel, "upstream notes\n");
+        e.git(&r.work, &["push", "-q"]);
+        e.git(&r.other, &["pull", "-q", "--ff-only"]);
+        let (_, u) = e.update_with(&r, &|other| {
+            fs::remove_file(other.join(&rel)).unwrap();
+            fs::write(other.join("skills/a/.gitignore"), format!("{name}\n")).unwrap();
+        });
+        fs::write(r.work.join(&rel), "MY PRIVATE NOTES\n").unwrap();
+        let status = e.git(&r.work, &["status", "--porcelain", "--ignored"]);
+        assert!(status.contains("!!"), "{name}: {status}");
+        let (code, msg, files) = refused_files(e.restore(&u.backup));
+        assert_eq!(code, "not_restorable", "{name}: {msg}");
+        assert_eq!(files.len(), 1, "{name}: {files:?}");
+        assert!(files[0].starts_with("skills/a/"), "{files:?}");
+        assert_eq!(
+            fs::read_to_string(r.work.join(&rel)).unwrap(),
+            "MY PRIVATE NOTES\n",
+            "{name}"
+        );
+        assert_eq!(e.head(&r.work), u.to);
+    }
+}
+
+/// What the same `reset --keep` removes is not in the way of what it puts
+/// back (W-5): a tracked file that became a folder, a folder that became
+/// a file, a name whose case alone changed. The update's confirmation
+/// does not name them as files in the way either, and both directions go
+/// through.
+#[test]
+fn the_undo_of_a_change_of_type_or_case_goes_through() {
+    type Case = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        fn(&Path),
+    );
+    let cases: [Case; 3] = [
+        (
+            "file becomes a folder",
+            &[("skills/a/x", "file x\n")],
+            |o| {
+                fs::remove_file(o.join("skills/a/x")).unwrap();
+                fs::create_dir_all(o.join("skills/a/x")).unwrap();
+                fs::write(o.join("skills/a/x/y.md"), "y\n").unwrap();
+            },
+        ),
+        (
+            "folder becomes a file",
+            &[("skills/a/x/y.md", "y\n"), ("skills/a/x/z.md", "z\n")],
+            |o| {
+                fs::remove_dir_all(o.join("skills/a/x")).unwrap();
+                fs::write(o.join("skills/a/x"), "file x\n").unwrap();
+            },
+        ),
+        ("case only", &[("skills/a/Readme.md", "readme\n")], |o| {
+            fs::rename(o.join("skills/a/Readme.md"), o.join("skills/a/README.md")).unwrap();
+        }),
+    ];
+    for (what, files, change) in cases {
+        let Some(e) = git_home() else { return };
+        let r = e.repos();
+        for (f, t) in files {
+            e.commit(&r.work, f, t);
+        }
+        e.git(&r.work, &["push", "-q"]);
+        e.git(&r.other, &["pull", "-q", "--ff-only"]);
+        let (plan, u) = e.update_with(&r, &|o| {
+            change(o);
+            // A rename of case only is one git sees as such.
+            if what == "case only" {
+                e.git(o, &["rm", "-q", "--cached", "skills/a/Readme.md"]);
+            }
+        });
+        let cautions = cautions_en(&plan);
+        assert!(
+            !cautions.contains("git stops without overwriting them"),
+            "{what}: {cautions}"
+        );
+        assert_eq!(e.git(&r.work, &["status", "--porcelain"]), "", "{what}");
+        let undo = e
+            .restore(&u.backup)
+            .unwrap_or_else(|err| panic!("{what}: {err:?}"));
+        e.apply(&undo).unwrap();
+        assert_eq!(e.head(&r.work), u.from, "{what}");
+        assert_eq!(e.git(&r.work, &["status", "--porcelain"]), "", "{what}");
+        for (f, t) in files {
+            assert_eq!(fs::read_to_string(r.work.join(f)).unwrap(), *t, "{what}");
+        }
+    }
+}
+
+/// A folder of the person's own in the folder that becomes a file is in
+/// the way: the undo is refused and nothing of theirs is touched.
+#[test]
+fn a_file_of_the_persons_in_a_folder_the_undo_removes_is_in_the_way() {
+    let Some(e) = git_home() else { return };
+    let r = e.repos();
+    e.commit(&r.work, "skills/a/x", "file x\n");
+    e.git(&r.work, &["push", "-q"]);
+    e.git(&r.other, &["pull", "-q", "--ff-only"]);
+    let (_, u) = e.update_with(&r, &|o| {
+        fs::remove_file(o.join("skills/a/x")).unwrap();
+        fs::create_dir_all(o.join("skills/a/x")).unwrap();
+        fs::write(o.join("skills/a/x/y.md"), "y\n").unwrap();
+    });
+    fs::write(r.work.join(".git/info/exclude"), "mine.log\n").unwrap();
+    fs::write(r.work.join("skills/a/x/mine.log"), "mine\n").unwrap();
+    let (code, msg, files) = refused_files(e.restore(&u.backup));
+    assert_eq!(code, "not_restorable", "{msg}");
+    assert_eq!(files, ["skills/a/x"]);
+    assert_eq!(
+        fs::read_to_string(r.work.join("skills/a/x/mine.log")).unwrap(),
+        "mine\n"
+    );
+}
+
+/// The undo and its restore follow the rules of a new update (W-3, W-6):
+/// no tree that holds a folder of a harness (here `$CODEX_HOME`, moved
+/// into it after the update), and nothing written through a junction.
+#[test]
+fn the_undo_and_its_restore_keep_the_rules_of_an_update() {
+    let Some(e) = git_home() else { return };
+    let r = e.repos();
+    e.commit(&r.work, "codex/config.toml", "model = \"x\"\n");
+    e.git(&r.work, &["push", "-q"]);
+    e.git(&r.other, &["pull", "-q", "--ff-only"]);
+    let u = e.updated(&r);
+    let moved = Paths::from_home(&e.home).with_codex_home(r.work.join("codex"));
+    let err = engine::plan_restore(&moved, &u.backup).unwrap_err();
+    assert_eq!(err.code(), "not_restorable", "{err:?}");
+    let msg = err.problem().message().en().to_string();
+    assert!(msg.contains("~/src/work/codex"), "{msg}");
+    // A plan made before, applied after the move: refused right before.
+    let undo = e.restore(&u.backup).unwrap();
+    let err = engine::apply(&moved, &undo, &Hooks::default()).unwrap_err();
+    assert_eq!(err.code(), "not_restorable", "{err:?}");
+    assert_eq!(e.head(&r.work), u.to);
+    let undone = e.apply(&undo).unwrap();
+    assert_eq!(e.head(&r.work), u.from);
+    // The update again (a fast-forward) is refused the same way.
+    let err = engine::plan_restore(&moved, &undone.backup_id).unwrap_err();
+    assert_eq!(err.code(), "not_restorable", "{err:?}");
+
+    // A junction on the way to a file the update again would add.
+    let outside = e.root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let a = r.work.join("skills/a");
+    let real = e.root.join("real-a");
+    fs::rename(&a, &real).unwrap();
+    junction::create(&real, &a).unwrap();
+    let (code, msg, files) = refused_files(e.restore(&undone.backup_id));
+    assert_eq!(code, "not_restorable", "{msg}");
+    assert!(msg.contains("links or junctions"), "{msg}");
+    assert_eq!(files, ["skills/a"]);
+    assert!(!real.join("new.md").exists());
 }

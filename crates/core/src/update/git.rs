@@ -28,12 +28,16 @@
 //! 6. `cat-file -e` and `rev-list --left-right --count`: behind (with the
 //!    count when the commits are here already), ahead or diverged.
 //!
-//! Every command gets [`crate::cli::GIT_SAFE_CONFIG`] (no hooks, no
-//! fsmonitor, no prompt) and [`crate::paths::Paths::git_env`] for reading
-//! (no optional locks), and runs only in a tree whose `.git` folder is
-//! right in its toplevel, with that toplevel's parent as
+//! Every command gets [`crate::cli::git_config_args`] (no hooks: git looks
+//! for them in acm's empty folder `~/.acm/no-hooks` only, checked before
+//! each run ([`no_hooks`]); no fsmonitor, no prompt) and
+//! [`crate::paths::Paths::git_env`] for reading (no optional locks, no
+//! object fetched on its own), and runs only in a tree whose `.git` folder
+//! is right in its toplevel, with that toplevel's parent as
 //! `GIT_CEILING_DIRECTORIES` ([`tree_env`]): git never looks for a
 //! repository above it (a home kept in git, the real profile of a test).
+//! A partial clone (`--filter`) is neither checked nor updated: git would
+//! fetch the objects it lacks from the remote on its own.
 //! Each command has its own time limit ([`GitLimits`]). Output cut at the
 //! limit gives no result (`git_failed`; `too_large` for a plan), since
 //! what was cut could change the answer. git's messages go to the log only
@@ -48,32 +52,42 @@
 //!
 //! A plan ([`plan`], P5c) reads the tree as a check does and refuses what
 //! stops an update (uncommitted changes in tracked files with their paths,
-//! a lock, a detached `HEAD`, no upstream, a shallow clone). It asks the
-//! remote for its commit `X` (`ls-remote`), then fetches the objects only
-//! (`fetch --refmap= --no-tags --no-recurse-submodules
-//! --no-write-fetch-head --no-auto-maintenance`: no ref, no `FETCH_HEAD`;
-//! this writes to `.git/objects` before the person confirms, and a fetch
-//! stopped halfway may leave a `tmp_pack` there). `X` must be here then
-//! (`remote_moved` otherwise, a new plan gets through) and descend from
-//! `HEAD` (`git_diverged`). What the fast-forward brings is read before
-//! the person confirms: the commits (at most [`MAX_COMMITS`], their
-//! subjects on one line, not translated), the files (`diff --raw`: a new
-//! symbolic link is `git_symlink`, a submodule `git_gitlink`; files that
-//! become or stop being executable are named), their `filter` attribute
-//! at `X` (`check-attr --source`, in as many runs as the length of a
-//! Windows command line needs: `lfs` is `git_lfs`, any other filter
-//! `git_filter`), the skills whose `SKILL.md` gets another name or goes
-//! away, the settings that start programs ([`disclosed_config`]), the
-//! hooks the repository has, and files here that are not tracked but in
-//! the way of files the update adds.
+//! a lock, a detached `HEAD`, no upstream, a shallow clone, a tree that
+//! holds the settings of acm or of a harness). It asks the remote for its
+//! commit `X` (`ls-remote`), then fetches the objects only (`-c
+//! fetch.bundleURI= fetch --refmap= --no-tags --no-recurse-submodules
+//! --no-write-fetch-head --no-auto-maintenance`: no ref, no `FETCH_HEAD`,
+//! no bundle list; this writes to `.git/objects` before the person
+//! confirms, and a fetch stopped halfway may leave a `tmp_pack` there).
+//! `X` must be here then (`remote_moved` otherwise, a new plan gets
+//! through) and descend from `HEAD` (`git_ahead` when `HEAD` descends from
+//! it instead, `git_diverged` otherwise). What the fast-forward brings is
+//! read before the person confirms: the commits (at most [`MAX_COMMITS`],
+//! their subjects on one line, not translated), the files (`diff --raw`: a
+//! new symbolic link is `git_symlink`, a submodule `git_gitlink`; files
+//! that become or stop being executable are named), their `filter`
+//! attribute at `X` (`check-attr --source`, in as many runs as the length
+//! of a Windows command line needs: `lfs` is `git_lfs`, any other filter
+//! `git_filter`), names at `X` that differ only in case in the folders it
+//! adds files to (one file on Windows: refused, [`case_collision`]),
+//! folders on the way to its files that are links or junctions (git would
+//! write through them, outside the tree: refused, [`way`]), the skills
+//! whose `SKILL.md` gets another name or goes away, the settings that
+//! start programs ([`disclosed_config`]), the hooks the repository has,
+//! and files here that are not tracked but in the way of files the update
+//! adds. A remote on a share (a UNC path, `file://server/…`, a mapped
+//! network drive) is reached over the network like any other.
 //!
-//! Its one command is `git -c merge.autoStash=false merge --ff-only
-//! --no-overwrite-ignore --no-edit --no-stat X` in the toplevel
-//! ([`command`], [`Expect::GitFastForward`]): git never overwrites an
-//! ignored or untracked file, nor anything when the histories diverged.
-//! Right before it ([`precheck`]) `HEAD`, the branch, the clean tracked
-//! files and `X` are read again (`stale` otherwise, and nothing runs), and
-//! no other git may hold `.git/index.lock` (`git_locked`). After it
+//! Its one command is `git -c merge.autoStash=false -c
+//! branch.<branch>.mergeOptions= merge --ff-only --no-overwrite-ignore
+//! --no-edit --no-stat X` in the toplevel ([`command`],
+//! [`Expect::GitFastForward`]): git never overwrites an ignored or
+//! untracked file, nor anything when the histories diverged, and the
+//! branch's own merge options (`--squash`, ...) do not apply. Right before
+//! it ([`precheck`]) `HEAD`, the branch, the clean tracked files, `X`, the
+//! folders of acm and the harnesses and the links on the way are read
+//! again (`stale` otherwise, and nothing runs), and no other git may hold
+//! `.git/index.lock` (`git_locked`). After it
 //! ([`verify`]) `HEAD` must be `X` on the same branch; changes git shows
 //! in tracked files then are a caution only (a new `.gitattributes` can
 //! make them appear). A failure is not undone: acm says where `HEAD` is,
@@ -227,9 +241,11 @@ pub fn valid_sha(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// `true` for a remote on this PC: `file://`, a drive (`C:\`, `C:/`), an
+/// `true` for a remote git reads as a path (its `file` transport, which
+/// starts `git-upload-pack` here): `file://`, a drive (`C:\`, `C:/`), an
 /// absolute or UNC path, or a relative one (git's own rule: no scheme and
-/// no `host:` before the first `/`).
+/// no `host:` before the first `/`). Such a remote may still be on another
+/// computer (a share): [`remote_host`] says.
 pub fn is_local_url(url: &str) -> bool {
     let u = url.trim();
     let lower = u.to_ascii_lowercase();
@@ -253,12 +269,49 @@ pub fn is_local_url(url: &str) -> bool {
     }
 }
 
-/// The host of a remote's address, without user, password, port or path
-/// (`None` for a remote on this PC or an address acm cannot read).
+/// The server of a remote git reads as a path when it is on another
+/// computer: a UNC path (`\\server\share\…`, `//server/share/…`), a
+/// `file://server/…` URL, or a drive letter mapped to a network share
+/// (shown as `Z:`). `None` for a folder on this PC.
+fn share_host(u: &str) -> Option<String> {
+    let lower = u.to_ascii_lowercase();
+    let path = match lower.strip_prefix("file://") {
+        // `file:///C:/x` (local), `file:////server/x` (UNC), `file://server/x`.
+        Some(rest) if rest.starts_with("//") => &u[7..],
+        Some(rest) if rest.starts_with('/') => &u[8..],
+        Some(_) => {
+            let host = u[7..].split(['/', '\\']).next().unwrap_or_default();
+            return (!host.is_empty() && !host.eq_ignore_ascii_case("localhost"))
+                .then(|| host.to_ascii_lowercase());
+        }
+        None => u,
+    };
+    let b = path.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        let letter = b[0].to_ascii_uppercase();
+        return crate::scan::mcp::drive_is_network(letter).then(|| format!("{}:", letter as char));
+    }
+    let unc = path
+        .strip_prefix(r"\\")
+        .or_else(|| path.strip_prefix("//"))?;
+    // `\\?\C:\…` and `\\.\…` are paths on this PC.
+    if unc.starts_with(['?', '.']) {
+        return None;
+    }
+    let host = unc.split(['/', '\\']).next().unwrap_or_default();
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// The host of a remote's address, without user, password, port or path:
+/// the server of a remote on a share too ([`share_host`]). `None` for a
+/// remote in a folder on this PC or an address acm cannot read.
 pub fn remote_host(url: &str) -> Option<String> {
     let u = url.trim();
-    if u.is_empty() || is_local_url(u) {
+    if u.is_empty() {
         return None;
+    }
+    if is_local_url(u) {
+        return share_host(u);
     }
     if u.contains("://") {
         let parsed = url::Url::parse(u).ok()?;
@@ -407,20 +460,55 @@ pub(crate) struct Git<'a> {
     search: &'a cli::SearchEnv,
     env: &'a ChildEnv,
     top: &'a Path,
+    /// acm's empty folder git looks for hooks in ([`no_hooks`]).
+    hooks: &'a Path,
     /// Output kept of each stream ([`GitLimits::output`]).
     max: usize,
 }
 
+/// The step of a [`Failed`] for acm's folder without hooks that is not an
+/// empty folder of its own (any more).
+const NO_HOOKS_STEP: &str = "no-hooks-folder";
+
+/// `dir` is an empty folder, not a link.
+fn empty_dir(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+        && std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none())
+}
+
+/// acm's empty folder that git looks for hooks in
+/// ([`Paths::git_no_hooks_dir`], made when it is missing), absolute with
+/// its drive and without `\\?\`. git is not started while it is anything
+/// but an empty folder (a hook put there would run).
+pub(crate) fn no_hooks(paths: &Paths) -> Result<PathBuf, Failed> {
+    let dir = PathBuf::from(strip_verbatim(&paths.git_no_hooks_dir().to_string_lossy()));
+    if std::fs::symlink_metadata(&dir).is_err() {
+        let _ = std::fs::create_dir_all(&dir);
+    }
+    if dir.is_absolute() && empty_dir(&dir) {
+        Ok(dir)
+    } else {
+        log::warn!(
+            "フックを探させる空のフォルダー {} が、acm の空のフォルダーではありません。git を起動しません",
+            mask_user_dirs(&dir.to_string_lossy())
+        );
+        Err(Failed::new(UpdateCode::GitFailed, NO_HOOKS_STEP))
+    }
+}
+
 impl Git<'_> {
-    /// Runs `git -C <top> <safe settings> <rest>`. Output cut at the limit
-    /// is no answer.
+    /// Runs `git -C <top> <safe settings> <rest>`, while the folder of
+    /// hooks is still empty. Output cut at the limit is no answer.
     fn run(
         &self,
         step: &'static str,
         rest: &[&str],
         timeout: Duration,
     ) -> Result<RunOutput, Failed> {
-        let args = cli::git_args(self.top, rest)
+        if !empty_dir(self.hooks) {
+            return Err(Failed::new(UpdateCode::GitFailed, NO_HOOKS_STEP));
+        }
+        let args = cli::git_args(self.top, self.hooks, rest)
             .ok_or_else(|| Failed::new(UpdateCode::GitFailed, "path-not-unicode"))?;
         let limits = RunLimits {
             timeout,
@@ -459,7 +547,7 @@ impl Git<'_> {
     /// The characters of a command line of `rest` (as Windows quotes each
     /// argument, at worst).
     fn line_len(&self, rest: &[&str]) -> usize {
-        let fixed = cli::git_args(self.top, &[]).unwrap_or_default();
+        let fixed = cli::git_args(self.top, self.hooks, &[]).unwrap_or_default();
         arg_len(&self.spec.program.to_string_lossy())
             + self
                 .spec
@@ -615,9 +703,11 @@ struct Upstream {
     remote: String,
     /// `refs/heads/<branch>` on the remote.
     remote_ref: String,
-    /// A remote on this PC (read with `--upload-pack=git-upload-pack`).
+    /// A remote git reads as a path (read with
+    /// `--upload-pack=git-upload-pack`), on this PC or on a share.
     local: bool,
-    /// The remote's host only.
+    /// The remote's host only (the server of a share too; `None` for a
+    /// folder on this PC: no network).
     host: Option<String>,
 }
 
@@ -861,6 +951,13 @@ pub fn check_with(
             return;
         }
     };
+    let hooks = match no_hooks(ctx.paths) {
+        Ok(h) => h,
+        Err(f) => {
+            fail_all(store, f.code);
+            return;
+        }
+    };
     let env = ctx.paths.git_env(GitPhase::Read);
     // The version, once (in the first tree, so that git looks nowhere else).
     let first_env = tree_env(&env, &trees[0].1.toplevel);
@@ -869,6 +966,7 @@ pub fn check_with(
         search: &search,
         env: &first_env,
         top: &trees[0].1.toplevel,
+        hooks: &hooks,
         max: limits.output,
     };
     if let Err(f) = version_ok(&first, limits) {
@@ -895,6 +993,7 @@ pub fn check_with(
                         search: &search,
                         env: &env,
                         top: &f.toplevel,
+                        hooks: &hooks,
                         max: limits.output,
                     };
                     let rec = check_tree(&git, f, limits, &checked_at);
@@ -921,6 +1020,9 @@ enum Skip {
     /// Its `.git` is not a folder right in the toplevel (a submodule,
     /// another worktree, or a `.git` elsewhere).
     NotDir,
+    /// A partial clone: git would fetch what it lacks from the remote on
+    /// its own ([`crate::scan::gitdir::is_partial_clone`]).
+    Partial,
     /// The toplevel is a home folder or above one.
     Home,
 }
@@ -932,6 +1034,7 @@ impl Skip {
             Skip::NoHead => "HEAD をファイルから読めません", // i18n-allow: ログの文
             Skip::Reftable => "参照が reftable の形で、HEAD の指紋を取れません", // i18n-allow: ログの文
             Skip::NotDir => ".git がフォルダーではありません", // i18n-allow: ログの文
+            Skip::Partial => "部分クローンです",               // i18n-allow: ログの文
             Skip::Home => "ホームフォルダーか、その上のフォルダーです", // i18n-allow: ログの文
         }
     }
@@ -951,6 +1054,10 @@ impl Skip {
                 ".git がフォルダーではない(サブモジュールか worktree の)ため、acm では更新できません",
                 "acm cannot update it because its .git is not a folder (a submodule or a worktree)"
             ),
+            Skip::Partial => crate::text!(
+                "部分クローン(--filter で作ったクローン)のため、acm では更新できません(足りないオブジェクトを git がリモートから勝手に取得するため)",
+                "acm cannot update it because it is a partial clone (made with --filter): git would fetch missing objects from the remote on its own"
+            ),
             Skip::Home => crate::text!(
                 "作業ツリーがホームフォルダーか、その上にあるため、acm では更新できません",
                 "acm cannot update it because its working tree is the home folder or above it"
@@ -965,6 +1072,9 @@ fn unchecked_tree(f: &GitFacts, ceilings: &[PathBuf]) -> Option<Skip> {
     let dot_git = f.toplevel.join(".git");
     if !dot_git.is_dir() || is_link(&dot_git) || !names::same(&f.git_dir, &dot_git) {
         return Some(Skip::NotDir);
+    }
+    if crate::scan::gitdir::is_partial_clone(&dot_git) {
+        return Some(Skip::Partial);
     }
     // A reftable is why the scan read no `HEAD` (the more telling reason).
     if dot_git.join("reftable").is_dir() {
@@ -1115,7 +1225,7 @@ pub fn code_text(code: UpdateCode) -> Text {
         ),
         UpdateCode::GitDiverged => crate::text!(
             "履歴が分かれているため、早送りできません",
-            "The histories have diverged, so it cannot fast-forward"
+            "acm cannot fast-forward it because the histories have diverged"
         ),
         UpdateCode::GitAhead => crate::text!(
             "手元に、リモートに無いコミットがあります",
@@ -1139,15 +1249,17 @@ pub struct ConfigName {
 
 /// The keys [`disclosed_config`] looks for (git's canonical form: section
 /// and key in lower case).
-pub const DISCLOSED_CONFIG: &str = r"^(core\.sshcommand|core\.gitproxy|core\.askpass|credential\..*|filter\..*|remote\..*\.uploadpack|url\..*\.insteadof|include\.path|includeif\..*\.path)$";
+pub const DISCLOSED_CONFIG: &str = r"^(core\.sshcommand|core\.gitproxy|core\.askpass|credential\..*|filter\..*|remote\..*\.uploadpack|url\..*\.insteadof|include\.path|includeif\..*\.path|fetch\.bundleuri|merge\.verifysignatures|gpg\..*program)$";
 
 /// The settings of the working tree at `top` that start programs (ssh,
-/// credential helpers, filters, a proxy, an askpass, an upload program) or
-/// change where git goes or what it reads (`url.*.insteadOf`, includes):
-/// names and scopes only, for the confirmation of a plan. acm's own `-c`
-/// settings are left out.
+/// credential helpers, filters, a proxy, an askpass, an upload program, the
+/// signature check of `merge.verifySignatures` with its `gpg.*program`) or
+/// change where git goes or what it reads (`url.*.insteadOf`, includes, a
+/// bundle list): names and scopes only, for the confirmation of a plan.
+/// acm's own `-c` settings are left out.
 pub fn disclosed_config(paths: &Paths, top: &Path) -> Result<Vec<ConfigName>, UpdateCode> {
     let (search, spec) = resolve(paths)?;
+    let hooks = no_hooks(paths).map_err(|f| f.code)?;
     let env = tree_env(&paths.git_env(GitPhase::Read), top);
     let limits = GitLimits::default();
     let git = Git {
@@ -1155,6 +1267,7 @@ pub fn disclosed_config(paths: &Paths, top: &Path) -> Result<Vec<ConfigName>, Up
         search: &search,
         env: &env,
         top,
+        hooks: &hooks,
         max: limits.output,
     };
     disclosed_with(&git, limits).map_err(|f| f.code)
@@ -1329,31 +1442,223 @@ pub(crate) fn touched(git: &Git<'_>, limits: GitLimits) -> Result<Vec<String>, F
         .collect())
 }
 
-/// The files of `diff` that git creates (`A`) where something is in the
-/// working tree `top` already, or would be on the way to them (a file or a
-/// link where a folder goes): files that are not tracked, ignored ones
-/// included. Names that are not plain relative paths are left to git.
-pub(crate) fn in_the_way(top: &Path, diff: &[DiffEntry]) -> Vec<String> {
-    diff.iter()
-        .filter(|d| d.status == 'A')
-        .filter(|d| {
-            let Ok(p) = names::join_checked(top, &d.path) else {
+/// What stands where a git command writes in the working tree `top`: the
+/// files of `diff`, from the commit `HEAD` is at now ([`way`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Way {
+    /// Files git creates (`A`) where something of the person's is already,
+    /// or would be on the way to them (a file or a link where a folder
+    /// goes): files that are not tracked, ignored ones included. What the
+    /// same command removes is not in the way (a tracked file that becomes
+    /// a folder, a folder that becomes a file, a name whose case alone
+    /// changes). A name acm cannot join as a plain relative path is in the
+    /// way too (nothing is left unchecked).
+    pub(crate) in_the_way: Vec<String>,
+    /// Folders on the way to a file git writes, creates or deletes that are
+    /// links or junctions (relative, with `/`): git would follow them and
+    /// write outside the working tree.
+    pub(crate) links: Vec<String>,
+}
+
+/// `top` joined with the repository path `rel`, part by part: `None` for a
+/// name that is not a plain relative path here (an empty part, `.` or
+/// `..`, `\`, `:`, NUL) or would leave `top`. Unlike
+/// [`names::join_checked`], it takes any other name git keeps (a `~` and a
+/// digit, a character the screen does not show): such files exist.
+fn plain_join(top: &Path, rel: &str) -> Option<PathBuf> {
+    let mut out = top.to_path_buf();
+    for part in rel.split('/') {
+        if part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':', '\0']) {
+            return None;
+        }
+        out.push(part);
+    }
+    names::inside(top, &out).then_some(out)
+}
+
+/// What a path is on the disk, without following a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnDisk {
+    Missing,
+    Dir,
+    File,
+    /// A symbolic link or a junction.
+    Link,
+}
+
+fn on_disk(p: &Path) -> OnDisk {
+    match std::fs::symlink_metadata(p) {
+        Err(_) => OnDisk::Missing,
+        Ok(m) if m.file_type().is_symlink() => OnDisk::Link,
+        Ok(m) if m.is_dir() => OnDisk::Dir,
+        Ok(_) => OnDisk::File,
+    }
+}
+
+/// Entries of a folder [`only_deleted`] looks at, at most (beyond, the
+/// folder counts as in the way).
+const MAX_WALK: usize = 10_000;
+
+/// `true` when every file under the folder `dir` (`rel` in the
+/// repository) is one the command deletes (`deleted`, lower case) and none
+/// is a link: the folder git replaces with a file holds nothing of the
+/// person's.
+fn only_deleted(dir: &Path, rel: &str, deleted: &BTreeSet<String>) -> bool {
+    let mut todo = vec![(dir.to_path_buf(), rel.to_string())];
+    let mut seen = 0usize;
+    while let Some((d, r)) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            return false;
+        };
+        for e in entries {
+            let Ok(e) = e else {
                 return false;
             };
-            if std::fs::symlink_metadata(&p).is_ok() {
-                return true;
+            seen += 1;
+            let Some(name) = e.file_name().to_str().map(str::to_string) else {
+                return false;
+            };
+            if seen > MAX_WALK {
+                return false;
             }
-            // A folder on the way that is not one (inside the toplevel).
-            p.ancestors()
-                .skip(1)
-                .take_while(|a| names::inside(top, a))
-                .any(|a| {
-                    std::fs::symlink_metadata(a)
-                        .is_ok_and(|m| !m.is_dir() || m.file_type().is_symlink())
-                })
-        })
-        .map(|d| line(&d.path, MAX_LINE))
-        .collect()
+            let child = format!("{r}/{name}");
+            match on_disk(&e.path()) {
+                OnDisk::Dir => todo.push((e.path(), child)),
+                OnDisk::File if deleted.contains(&child.to_lowercase()) => {}
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+/// What stands in the working tree `top` where the command of `diff`
+/// writes (see [`Way`]). Read from the disk as it is now, without git.
+/// Names are compared without case, as Windows does.
+pub(crate) fn way(top: &Path, diff: &[DiffEntry]) -> Way {
+    let deleted: BTreeSet<String> = diff
+        .iter()
+        .filter(|d| d.status == 'D')
+        .map(|d| d.path.to_lowercase())
+        .collect();
+    let mut seen: std::collections::HashMap<String, OnDisk> = std::collections::HashMap::new();
+    let mut kind_of =
+        |rel: &str, p: &Path| *seen.entry(rel.to_lowercase()).or_insert_with(|| on_disk(p));
+    let mut in_the_way: Vec<String> = Vec::new();
+    let mut links: BTreeSet<String> = BTreeSet::new();
+    for d in diff {
+        let adds = d.status == 'A';
+        let Some(p) = plain_join(top, &d.path) else {
+            if adds {
+                in_the_way.push(line(&d.path, MAX_LINE));
+            }
+            continue;
+        };
+        // The folders on the way, from the toplevel down.
+        let parts: Vec<&str> = d.path.split('/').collect();
+        let mut blocked = false;
+        for i in 1..parts.len() {
+            let rel = parts[..i].join("/");
+            let Some(dir) = plain_join(top, &rel) else {
+                break;
+            };
+            match kind_of(&rel, &dir) {
+                OnDisk::Missing => break,
+                OnDisk::Dir => {}
+                OnDisk::Link => {
+                    links.insert(line(&rel, MAX_LINE));
+                    break;
+                }
+                // A file where a folder goes: in the way, unless the same
+                // command deletes it (a tracked file becomes a folder).
+                OnDisk::File => {
+                    blocked |= adds && !deleted.contains(&rel.to_lowercase());
+                    break;
+                }
+            }
+        }
+        if adds && !blocked {
+            blocked = match kind_of(&d.path, &p) {
+                OnDisk::Missing => false,
+                OnDisk::Link => true,
+                // A tracked folder that becomes a file: only the files the
+                // command deletes may be in it.
+                OnDisk::Dir => !only_deleted(&p, &d.path, &deleted),
+                // The tracked file the command deletes, found under
+                // another case (a name whose case alone changes).
+                OnDisk::File => !deleted.contains(&d.path.to_lowercase()),
+            };
+        }
+        if blocked {
+            in_the_way.push(line(&d.path, MAX_LINE));
+        }
+    }
+    Way {
+        in_the_way,
+        links: links.into_iter().collect(),
+    }
+}
+
+/// Names at the commit `to` that differ only in case, in the folders that
+/// get the files the update adds (each folder on the way listed with
+/// `ls-tree`, in as many runs as a command line needs): on Windows they
+/// are one file, and git would write one over the other while it reports
+/// the update done. `None` when there are none.
+pub(crate) fn case_collision(
+    git: &Git<'_>,
+    to: &str,
+    diff: &[DiffEntry],
+    limits: GitLimits,
+) -> Result<Option<(String, String)>, UpdateError> {
+    let mut dirs: BTreeSet<String> = BTreeSet::new();
+    for d in diff.iter().filter(|d| d.status == 'A') {
+        let parts: Vec<&str> = d.path.split('/').collect();
+        for i in 1..parts.len() {
+            dirs.insert(format!("{}/", parts[..i].join("/")));
+        }
+    }
+    if !diff.iter().any(|d| d.status == 'A') {
+        return Ok(None);
+    }
+    let head = ["ls-tree", "-z", "--name-only", to];
+    // The toplevel itself, then the folders on the way.
+    let mut listed: Vec<String> = Vec::new();
+    let out = git.ok("ls-tree", &head, limits.local).map_err(refused)?;
+    listed.extend(
+        out.split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string),
+    );
+    let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+    let mut with_sep: Vec<&str> = head.to_vec();
+    with_sep.push("--");
+    let Some(groups) = chunks(&dirs, git.line_len(&with_sep), limits.command_line) else {
+        return Err(UpdateError::refused(
+            UpdateCode::TooLarge,
+            git_plan::path_too_long(),
+        ));
+    };
+    for group in groups {
+        let mut args = with_sep.clone();
+        args.extend(group.iter().copied());
+        let out = git.ok("ls-tree", &args, limits.local).map_err(refused)?;
+        listed.extend(
+            out.split('\0')
+                .filter(|p| !p.is_empty())
+                .map(str::to_string),
+        );
+    }
+    let mut by_fold: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for p in listed {
+        match by_fold.get(&p.to_lowercase()) {
+            Some(other) if *other != p => return Ok(Some((other.clone(), p))),
+            Some(_) => {}
+            None => {
+                by_fold.insert(p.to_lowercase(), p);
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// `<sha> NUL <subject> NUL`, repeated (`log -z --format=%H%x00%s`).
@@ -1495,11 +1800,39 @@ fn listed<'a>(scan: &'a AssetsResponse, asset: &'a Asset, top: &Path) -> Vec<Lis
 /// The plan's refusal for a failed git command (logged).
 fn refused(f: Failed) -> UpdateError {
     log::info!("git の更新を計画しませんでした({})", f.logged());
+    if f.step == NO_HOOKS_STEP {
+        return UpdateError::refused(f.code, git_plan::no_hooks_folder());
+    }
     let code = if f.cut { UpdateCode::TooLarge } else { f.code };
     UpdateError::refused(
         code,
         git_plan::refused(code).unwrap_or_else(|| code_text(code)),
     )
+}
+
+/// The refusal of an update that brings two names that differ only in
+/// case (`a` and `b`).
+fn case_refusal(a: &str, b: &str) -> UpdateError {
+    log::info!("git の更新を計画しませんでした(大文字と小文字だけが違う名前)");
+    UpdateError::Refused {
+        code: UpdateCode::NotUpdatable,
+        lines: vec![git_plan::case_only(&line(a, MAX_LINE), &line(b, MAX_LINE))],
+        paths: vec![line(a, MAX_LINE), line(b, MAX_LINE)],
+    }
+}
+
+/// The refusal of a command whose files lie behind links or junctions in
+/// the working tree (`links`, the folders).
+fn links_refusal(links: &[String]) -> UpdateError {
+    log::info!(
+        "git の更新を計画しませんでした(リンクのフォルダーが {} 件)",
+        links.len()
+    );
+    UpdateError::Refused {
+        code: UpdateCode::NotUpdatable,
+        lines: vec![git_plan::through_links()],
+        paths: links.iter().take(MAX_FOLDER_PATHS).cloned().collect(),
+    }
 }
 
 /// A refusal for `code` naming `paths` (cut to one line each).
@@ -1558,17 +1891,22 @@ pub fn plan_with(
             crate::text::update::reason::git_path_not_unicode(),
         ));
     }
+    if let Some(held) = super::method::toplevel_holds(paths, top) {
+        return Err(UpdateError::not_updatable(git_plan::toplevel_holds(&held)));
+    }
     let listed = listed(scan, asset, top);
     if !listed.first().is_some_and(|l| l.asset.id == asset.id) {
         return Err(UpdateError::not_updatable(git_plan::not_in_tree()));
     }
     let (search, spec) = resolve(paths).map_err(|c| UpdateError::refused(c, code_text(c)))?;
+    let hooks = no_hooks(paths).map_err(refused)?;
     let env = tree_env(&paths.git_env(GitPhase::Read), top);
     let git = Git {
         spec: &spec,
         search: &search,
         env: &env,
         top,
+        hooks: &hooks,
         max: limits.output,
     };
     version_ok(&git, limits).map_err(refused)?;
@@ -1598,7 +1936,12 @@ pub fn plan_with(
         ));
     }
     after_ls_remote();
+    // No bundle list either (`fetch.bundleURI` would download from
+    // another host first and write `refs/bundles/*`, measured with Git
+    // 2.53).
     let mut fetch = vec![
+        "-c",
+        "fetch.bundleURI=",
         "fetch",
         "--refmap=",
         "--no-tags",
@@ -1618,7 +1961,13 @@ pub fn plan_with(
         return Err(refused(Failed::new(UpdateCode::RemoteMoved, "cat-file")));
     }
     if !is_ancestor(&git, &from, &to, limits).map_err(refused)? {
-        return Err(refused(Failed::new(UpdateCode::GitDiverged, "merge-base")));
+        // The remote's commit is behind `HEAD`: nothing to fast-forward.
+        let code = if is_ancestor(&git, &to, &from, limits).map_err(refused)? {
+            UpdateCode::GitAhead
+        } else {
+            UpdateCode::GitDiverged
+        };
+        return Err(refused(Failed::new(code, "merge-base")));
     }
 
     // 4. What the fast-forward brings.
@@ -1676,6 +2025,13 @@ pub fn plan_with(
     if !filtered.is_empty() {
         return Err(refused_paths(UpdateCode::GitFilter, &filtered));
     }
+    if let Some((a, b)) = case_collision(&git, &to, &diff, limits)? {
+        return Err(case_refusal(&a, &b));
+    }
+    let way = way(top, &diff);
+    if !way.links.is_empty() {
+        return Err(links_refusal(&way.links));
+    }
     let config = disclosed_with(&git, limits).map_err(refused)?;
     let hooks = hooks_present(&git, paths.home(), top, &facts.git_dir, limits).map_err(refused)?;
     let mut cautions = vec![
@@ -1688,7 +2044,7 @@ pub fn plan_with(
 
     // 5. Files and settings the person should know of.
     let mut executables: Vec<String> = Vec::new();
-    let (mut gains, mut loses, mut in_the_way) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut gains, mut loses) = (Vec::new(), Vec::new());
     for d in &diff {
         let name = line(&d.path, MAX_LINE);
         if d.status != 'D' && runnable(&d.path, &d.dst_mode) {
@@ -1696,19 +2052,13 @@ pub fn plan_with(
         }
         match (d.src_mode.as_str(), d.dst_mode.as_str()) {
             ("100644", "100755") => gains.push(name.clone()),
-            ("100755", "100644") => loses.push(name.clone()),
+            ("100755", "100644") => loses.push(name),
             _ => {}
         }
-        if d.status == 'A'
-            && let Ok(p) = names::join_checked(top, &d.path)
-            && std::fs::symlink_metadata(&p).is_ok()
-        {
-            in_the_way.push(name);
-        }
     }
-    if !in_the_way.is_empty() {
+    if !way.in_the_way.is_empty() {
         cautions.push(git_plan::untracked_in_the_way(&git_plan::names(
-            &in_the_way,
+            &way.in_the_way,
         )));
     }
     if !gains.is_empty() {
@@ -1765,7 +2115,8 @@ pub fn plan_with(
         .and_then(|i| i.origin.clone())
         .or_else(|| up.host.clone())
         .unwrap_or_else(|| up.remote.clone());
-    let network = if up.local {
+    // A remote on a share is reached over the network too.
+    let network = if up.local && up.host.is_none() {
         Vec::new()
     } else {
         vec![NetworkUse {
@@ -2081,34 +2432,43 @@ fn checked(e: &Expect) -> Result<GitExpect<'_>, WriteError> {
     if ok { Ok(g) } else { Err(broken()) }
 }
 
+/// The refusal of a git command that cannot be started because acm's
+/// folder without hooks is not an empty folder of its own.
+fn no_hooks_refused(paths: &Paths) -> Result<PathBuf, WriteError> {
+    no_hooks(paths).map_err(|f| WriteError::Refused {
+        code: f.code.as_str(),
+        reason: git_plan::no_hooks_folder(),
+        paths: Vec::new(),
+    })
+}
+
 /// The command of a git update (`expect`: [`Expect::GitFastForward`]) or
 /// of its undo ([`Expect::GitResetKeep`]), resolved now, run in the
-/// toplevel: `git <safe settings> -c merge.autoStash=false merge
-/// --ff-only --no-overwrite-ignore --no-edit --no-stat <to>` or `git <safe
-/// settings> reset --keep <to>`. The toplevel is its folder (shown in the
-/// `~` form), not an argument, so the command reads the same on screen as
-/// it runs.
+/// toplevel: `git <safe settings> -c merge.autoStash=false -c
+/// branch.<branch>.mergeOptions= merge --ff-only --no-overwrite-ignore
+/// --no-edit --no-stat <to>` (the branch's own merge options, such as
+/// `--squash`, would change what the merge does) or `git <safe settings>
+/// reset --keep <to>`. The toplevel is its folder (shown in the `~` form),
+/// not an argument, so the command reads the same on screen as it runs.
 pub fn command(paths: &Paths, expect: Expect, asset_id: &str) -> Result<CliCommand, WriteError> {
     let g = checked(&expect)?;
-    let mut args: Vec<String> = Vec::new();
-    for c in cli::GIT_SAFE_CONFIG {
-        args.push("-c".into());
-        args.push((*c).to_string());
-    }
-    let rest: &[&str] = if g.forward {
-        &[
-            "-c",
-            "merge.autoStash=false",
-            "merge",
-            "--ff-only",
-            "--no-overwrite-ignore",
-            "--no-edit",
-            "--no-stat",
-        ]
+    let hooks = no_hooks_refused(paths)?;
+    let mut args: Vec<String> = cli::git_config_args(&hooks);
+    if g.forward {
+        args.extend([
+            "-c".to_string(),
+            "merge.autoStash=false".to_string(),
+            "-c".to_string(),
+            format!("branch.{}.mergeOptions=", g.branch),
+            "merge".to_string(),
+            "--ff-only".to_string(),
+            "--no-overwrite-ignore".to_string(),
+            "--no-edit".to_string(),
+            "--no-stat".to_string(),
+        ]);
     } else {
-        &["reset", "--keep"]
-    };
-    args.extend(rest.iter().map(|s| s.to_string()));
+        args.extend(["reset".to_string(), "--keep".to_string()]);
+    }
     args.push(g.to.to_string());
     let search = paths.cli_search();
     let spec = cli::resolve_in("git", &search).map_err(|e| WriteError::CliStart {
@@ -2144,6 +2504,8 @@ pub(crate) struct Reading {
     search: cli::SearchEnv,
     spec: LaunchSpec,
     env: ChildEnv,
+    /// acm's empty folder git looks for hooks in.
+    hooks: PathBuf,
     /// The tree in the `~` form.
     shown: String,
 }
@@ -2159,6 +2521,7 @@ impl Reading {
             search,
             spec,
             env: tree_env(&paths.git_env(GitPhase::Read), top),
+            hooks: no_hooks_refused(paths)?,
             shown: shown(paths, top),
         })
     }
@@ -2169,6 +2532,7 @@ impl Reading {
             search: &self.search,
             env: &self.env,
             top,
+            hooks: &self.hooks,
             max: GitLimits::default().output,
         }
     }
@@ -2176,6 +2540,13 @@ impl Reading {
     /// A read that failed: nothing was run (logged).
     pub(crate) fn failed(&self, f: Failed) -> WriteError {
         log::warn!("git の作業ツリーを読めませんでした({})", f.logged());
+        if f.step == NO_HOOKS_STEP {
+            return WriteError::Refused {
+                code: f.code.as_str(),
+                reason: git_plan::no_hooks_folder(),
+                paths: Vec::new(),
+            };
+        }
         WriteError::CliStart {
             code: f.code.as_str(),
             reason: git_plan::unreadable(&self.shown),
@@ -2193,15 +2564,41 @@ impl Reading {
     }
 }
 
-/// Right before the merge (or the reset): `HEAD` is the plan's starting
-/// commit on the same branch, nothing else holds `.git/index.lock`, the
-/// commit it moves to is here, for a fast-forward the tracked files are
-/// clean, and for a reset nothing is where it puts a file (`--keep` would
-/// overwrite an ignored one). Otherwise `stale` (or `git_locked`) and
-/// nothing is run.
+/// Right before the merge (or the reset): the command looks for hooks in
+/// acm's empty folder only, the working tree holds no folder of acm or of
+/// a harness, `HEAD` is the plan's starting commit on the same branch,
+/// nothing else holds `.git/index.lock`, the commit it moves to is here,
+/// for a fast-forward the tracked files are clean, no folder on the way to
+/// a file it writes is a link or a junction, and for a reset nothing is
+/// where it puts a file (`--keep` would overwrite an ignored one).
+/// Otherwise `stale` (or the refusal's code) and nothing is run.
 pub fn precheck(paths: &Paths, cmd: &CliCommand) -> Result<GitBefore, WriteError> {
     let g = checked(&cmd.expect)?;
     let r = Reading::new(paths, g.toplevel)?;
+    // The command's own hooks folder is the one acm checked.
+    let hooks_off = cli::git_hooks_off(&r.hooks);
+    if !cmd
+        .args
+        .windows(2)
+        .any(|w| w[0] == "-c" && w[1] == hooks_off)
+    {
+        return Err(broken());
+    }
+    if let Some(held) = super::method::toplevel_holds(paths, g.toplevel) {
+        return Err(WriteError::Refused {
+            code: if g.forward {
+                UpdateCode::NotUpdatable.as_str()
+            } else {
+                UpdateCode::NotRestorable.as_str()
+            },
+            reason: if g.forward {
+                git_plan::toplevel_holds(&held)
+            } else {
+                git_restore::toplevel_holds(&held)
+            },
+            paths: Vec::new(),
+        });
+    }
     let h = r.head(g.toplevel)?;
     if h.head != g.from || h.branch.as_deref() != Some(g.branch) {
         log::info!("git の作業ツリーが計画の後に変わりました(HEAD か枝)");
@@ -2216,6 +2613,7 @@ pub fn precheck(paths: &Paths, cmd: &CliCommand) -> Result<GitBefore, WriteError
             } else {
                 git_restore::locked()
             },
+            paths: Vec::new(),
         });
     }
     if g.forward && !h.changed.is_empty() {
@@ -2231,16 +2629,21 @@ pub fn precheck(paths: &Paths, cmd: &CliCommand) -> Result<GitBefore, WriteError
         log::info!("計画の後に、移る先のコミットが見つからなくなりました");
         return Err(WriteError::Stale(r.shown));
     }
-    if !g.forward {
-        let files = diff(&git, g.from, g.to, limits).map_err(|f| r.failed(f))?;
-        let way = in_the_way(g.toplevel, &files);
-        if !way.is_empty() {
-            log::info!(
-                "計画の後に、取り消しで戻すファイルの場所に {} 件のファイルが置かれました",
-                way.len()
-            );
-            return Err(WriteError::Stale(r.shown));
-        }
+    let files = diff(&git, g.from, g.to, limits).map_err(|f| r.failed(f))?;
+    let way = way(g.toplevel, &files);
+    if !way.links.is_empty() {
+        log::info!(
+            "書き換えるファイルへの途中に、リンクのフォルダーが {} 件あります",
+            way.links.len()
+        );
+        return Err(WriteError::Stale(r.shown));
+    }
+    if !g.forward && !way.in_the_way.is_empty() {
+        log::info!(
+            "計画の後に、取り消しで戻すファイルの場所に {} 件のファイルが置かれました",
+            way.in_the_way.len()
+        );
+        return Err(WriteError::Stale(r.shown));
     }
     Ok(GitBefore {
         head: h.head,
@@ -2370,16 +2773,27 @@ mod tests {
     fn local_and_remote_addresses() {
         for local in [
             "file:///C:/x/up.git",
-            "FILE://srv/x",
             r"C:\x\up.git",
             "C:/x/up.git",
             "/srv/up.git",
-            r"\\server\share\up.git",
+            "file:///srv/up.git",
+            "file://localhost/C:/x",
+            r"\\?\C:\x\up.git",
             "../up.git",
             "up.git",
         ] {
             assert!(is_local_url(local), "{local}");
             assert_eq!(remote_host(local), None, "{local}");
+        }
+        // Read as a path, but on another computer: its server is the host.
+        for (share, host) in [
+            ("FILE://srv/x", "srv"),
+            (r"\\Server\share\up.git", "server"),
+            ("//nas/git/up.git", "nas"),
+            ("file:////nas/git/up.git", "nas"),
+        ] {
+            assert!(is_local_url(share), "{share}");
+            assert_eq!(remote_host(share).as_deref(), Some(host), "{share}");
         }
         for (remote, host) in [
             ("https://github.com/o/r.git", "github.com"),

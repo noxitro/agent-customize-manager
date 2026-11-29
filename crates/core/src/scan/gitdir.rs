@@ -224,6 +224,72 @@ pub fn is_reftable(git_dir: &Path) -> bool {
     git_dir.join("reftable").is_dir()
 }
 
+/// `true` for a partial clone (`git clone --filter=…`): its `.git/config`
+/// names a promisor remote (`remote.<name>.promisor`, a
+/// `partialclonefilter`) or `extensions.partialClone`, or it holds a
+/// promisor pack (`objects/pack/*.promisor`). git fetches the objects such
+/// a repository lacks from its remote on its own, so a check or a plan
+/// would use the network and write to `.git` where acm says it does not;
+/// acm neither checks nor updates one. Read from the files (git is not
+/// started); `include` is not followed.
+pub fn is_partial_clone(git_dir: &Path) -> bool {
+    let promisor_pack = std::fs::read_dir(git_dir.join("objects").join("pack")).is_ok_and(|d| {
+        d.flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(".promisor")
+        })
+    });
+    if promisor_pack {
+        return true;
+    }
+    let config = git_dir.join("config");
+    let small =
+        std::fs::metadata(&config).is_ok_and(|m| m.is_file() && m.len() <= MAX_CONFIG_BYTES);
+    let Some(text) = small
+        .then(|| std::fs::read(&config).ok())
+        .flatten()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+    else {
+        return false;
+    };
+    let truthy = |v: &str| {
+        matches!(
+            v.to_ascii_lowercase().as_str(),
+            "" | "true" | "yes" | "on" | "1"
+        )
+    };
+    let mut section: Option<(String, Option<String>)> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        if line.starts_with('[') {
+            section = section_of(line);
+            continue;
+        }
+        let (key, value) = match line.split_once('=') {
+            Some((k, v)) => (k.trim().to_ascii_lowercase(), config_value(v)),
+            // A key without `=` is true.
+            None => (line.to_ascii_lowercase(), String::new()),
+        };
+        let partial = match section.as_ref().map(|(s, sub)| (s.as_str(), sub.is_some())) {
+            Some(("extensions", false)) => key == "partialclone" && !value.is_empty(),
+            Some(("remote", true)) => {
+                (key == "promisor" && truthy(&value))
+                    || (key == "partialclonefilter" && !value.is_empty())
+            }
+            _ => false,
+        };
+        if partial {
+            return true;
+        }
+    }
+    false
+}
+
 /// `(HEAD, branch)` of the repository whose `.git` folder is `git_dir`:
 /// the commit is `None` when it cannot be read from the files (a reftable,
 /// a branch with no commit yet), the branch is `None` when `HEAD` is
@@ -297,8 +363,26 @@ pub fn place_of(url: &str) -> Place {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     {
         if scheme.eq_ignore_ascii_case("file") {
-            // `file:///C:/x` → `C:/x`; `file://server/share` stays as it is.
+            // `file:///C:/x` → `C:/x`; `file://server/share/x` and
+            // `file:////server/share/x` are on a server (reached over the
+            // network).
+            if let Some(unc) = rest.strip_prefix("//") {
+                return unc_place(unc).unwrap_or_else(|| Place::Local(format!("//{unc}")));
+            }
+            if !rest.starts_with('/') {
+                let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+                if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+                    return Place::Host {
+                        host: host.to_ascii_lowercase(),
+                        path: clean_path(path),
+                    };
+                }
+            }
             let p = rest.strip_prefix('/').unwrap_or(rest);
+            let p = p
+                .strip_prefix("localhost/")
+                .or_else(|| p.strip_prefix("LOCALHOST/"))
+                .unwrap_or(p);
             let p = match p.as_bytes() {
                 [_, b':', ..] => p.to_string(),
                 _ => format!("/{p}"),
@@ -318,6 +402,12 @@ pub fn place_of(url: &str) -> Place {
             path: clean_path(&rest[end..]),
         };
     }
+    // A UNC path (`\\server\share\…`, `//server/share/…`): on a server.
+    if let Some(unc) = url.strip_prefix(r"\\").or_else(|| url.strip_prefix("//"))
+        && let Some(place) = unc_place(unc)
+    {
+        return place;
+    }
     // scp-like `[user@]host:path` (not a drive letter, nothing before `:`
     // that looks like a path).
     if let Some((before, after)) = url.split_once(':')
@@ -333,6 +423,30 @@ pub fn place_of(url: &str) -> Place {
         }
     }
     Place::Local(url.to_string())
+}
+
+/// The server and path of a UNC path without its leading `\\` (`None` for
+/// `\\?\…` and `\\.\…`, paths on this PC).
+fn unc_place(unc: &str) -> Option<Place> {
+    if unc.starts_with(['?', '.']) {
+        return None;
+    }
+    let mut parts = unc.split(['/', '\\']).filter(|p| !p.is_empty());
+    let host = parts.next()?.to_ascii_lowercase();
+    let path: Vec<&str> = parts.collect();
+    let path = path.join("/");
+    let path = path.strip_suffix(".git").unwrap_or(&path).to_string();
+    Some(Place::Host { host, path })
+}
+
+/// The drive letter (`Z:`) of a source column made by [`label`] when it
+/// is a folder on a drive mapped to a network share.
+pub fn network_drive_of_label(label: &str) -> Option<String> {
+    let b = label.strip_prefix("git: ")?.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+        .then(|| b[0].to_ascii_uppercase())
+        .filter(|l| crate::scan::mcp::drive_is_network(*l))
+        .map(|l| format!("{}:", l as char))
 }
 
 /// The source column of a git skill: `git: <host>/<path>`, or `git:` and
@@ -657,9 +771,31 @@ mod tests {
                 Place::Local(r"C:\repos\bare.git".into()),
             ),
             ("../bare", Place::Local("../bare".into())),
+            (
+                "file://localhost/C:/repos/bare.git",
+                Place::Local("C:/repos/bare.git".into()),
+            ),
+            // On a share: its server is reached over the network (C-3).
+            (r"\\NAS\git\tools.git", host("nas", "git/tools")),
+            ("//nas/git/tools.git", host("nas", "git/tools")),
+            ("file://nas/git/tools.git", host("nas", "git/tools")),
+            ("file:////nas/git/tools.git", host("nas", "git/tools")),
         ] {
             assert_eq!(place_of(url), want, "{url}");
         }
+        let d = Display::new(Path::new(r"C:\Users\someone"));
+        let l = label(
+            Some(&place_of(r"\\nas\git\tools.git")),
+            Path::new("C:/r"),
+            &d,
+        );
+        assert_eq!(
+            (l.as_str(), host_of_label(&l)),
+            ("git: nas/git/tools", Some("nas"))
+        );
+        // A fixed disk is not a network drive.
+        assert_eq!(network_drive_of_label("git: C:/repos/x"), None);
+        assert_eq!(network_drive_of_label("git: ~/x"), None);
         let d = Display::new(Path::new(r"C:\Users\someone"));
         let top = Path::new(r"C:\Users\someone\dev\r");
         let l = label(Some(&place_of("https://u:p@github.com/o/r.git")), top, &d);
@@ -677,6 +813,36 @@ mod tests {
         assert_eq!(host_of_label(&l), None);
         assert_eq!(host_of_label("git: D:/x"), None);
         assert_eq!(host_of_label("owner/repo"), None);
+    }
+
+    /// A partial clone, from its config or a promisor pack (I-1, C-1).
+    #[test]
+    fn partial_clones_are_told_from_their_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git_dir = tmp.path().join(".git");
+        std::fs::create_dir_all(git_dir.join("objects/pack")).unwrap();
+        let config = git_dir.join("config");
+        assert!(!is_partial_clone(&git_dir), "no config");
+        for (text, partial) in [
+            (
+                "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = x\n",
+                false,
+            ),
+            ("[remote \"origin\"]\n\turl = x\n\tpromisor = true\n", true),
+            ("[remote \"origin\"]\n\tpromisor = false\n", false),
+            (
+                "[remote \"origin\"]\n\tpartialclonefilter = blob:none\n",
+                true,
+            ),
+            ("[extensions]\n\tpartialClone = origin\n", true),
+            ("[core]\n\tpromisor = true\n", false),
+        ] {
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(is_partial_clone(&git_dir), partial, "{text}");
+        }
+        std::fs::write(&config, "[core]\n").unwrap();
+        std::fs::write(git_dir.join("objects/pack/pack-1.promisor"), "").unwrap();
+        assert!(is_partial_clone(&git_dir));
     }
 
     #[test]

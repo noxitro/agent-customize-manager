@@ -164,6 +164,15 @@ pub mod reason {
         )
     }
 
+    /// A partial clone (`git clone --filter=…`): git would fetch the
+    /// objects it lacks from the remote on its own.
+    pub fn git_partial() -> Text {
+        text!(
+            "部分クローン(--filter で作ったクローン)のため、acm では確かめません(足りないオブジェクトを git がリモートから勝手に取得し、.git に書くため)",
+            "acm does not check it because it is a partial clone (made with --filter): git would fetch missing objects from the remote on its own and write them to .git"
+        )
+    }
+
     /// The working tree's path holds characters acm cannot pass to git as
     /// they are (not valid Unicode).
     pub fn git_path_not_unicode() -> Text {
@@ -561,6 +570,10 @@ pub mod git_plan {
                 "更新するファイルに LFS のほかの git の filter が設定されていて、取り出すときにプログラムが動くため、acm では更新しません",
                 "acm does not update it because files the update changes use a git filter other than LFS, which would run a program when they are checked out"
             ),
+            UpdateCode::GitAhead => text!(
+                "手元の枝がリモートより先に進んでいて、早送りするものがないため、acm では更新しません",
+                "acm does not update it because the local branch is ahead of the remote, so there is nothing to fast-forward"
+            ),
             UpdateCode::RemoteMoved => text!(
                 "取得している間にリモートが動きました",
                 "The remote moved while git was fetching from it"
@@ -599,13 +612,52 @@ pub mod git_plan {
         )
     }
 
+    /// The working tree holds a folder that acm or a harness uses (`p`, `~`
+    /// form), found again right before the plan or the command.
+    pub fn toplevel_holds(p: &str) -> Text {
+        text!(
+            "作業ツリーの中に acm かハーネスの置き場所({p})があるため、acm では更新しません",
+            "acm does not update it because its working tree holds a folder that acm or a harness uses ({p})",
+            p = p,
+        )
+    }
+
+    /// The update brings two names (`a`, `b`) that differ only in case.
+    pub fn case_only(a: &str, b: &str) -> Text {
+        let (a, b) = (name(a), name(b));
+        text!(
+            "更新に、大文字と小文字だけが違う名前(「{a}」と「{b}」)があり、Windows では 1 つのファイルになるため、acm では更新しません",
+            "acm does not update it because the update has names that differ only in case (“{a}” and “{b}”), which are one file on Windows",
+            a = a,
+            b = b,
+        )
+    }
+
+    /// Folders on the way to files the update writes are links or
+    /// junctions (named in the paths).
+    pub fn through_links() -> Text {
+        text!(
+            "更新で書き換えるファイルへの途中のフォルダーがリンクかジャンクションで、git がそれをたどって作業ツリーの外に書くため、acm では更新しません",
+            "acm does not update it because folders on the way to files the update writes are links or junctions, and git would follow them and write outside the working tree"
+        )
+    }
+
+    /// acm's empty folder for hooks (`~/.acm/no-hooks`) is not an empty
+    /// folder of its own: a hook there could run.
+    pub fn no_hooks_folder() -> Text {
+        text!(
+            "フックを探させる acm の空のフォルダー(~/.acm/no-hooks)が空のフォルダーではないため、git を起動しません(中のものがフックとして動くおそれがあります)",
+            "acm does not start git because its empty folder for hooks (~/.acm/no-hooks) is not an empty folder (what is in it could run as a hook)"
+        )
+    }
+
     // ---- what the confirmation says ---------------------------------------------------
 
     /// git rewrites the working tree at `p` that the links point into.
     pub fn rewrites_link_target(p: &str) -> Text {
         text!(
             "リンク先の実体がある作業ツリー({p})を git が書き換えます。同じ実体を読むハーネスすべてに及びます",
-            "git rewrites the working tree that the links point into ({p}). This reaches every harness that reads it",
+            "git rewrites the working tree that the links point into ({p}). It affects every harness that reads it",
             p = p,
         )
     }
@@ -640,8 +692,8 @@ pub mod git_plan {
     /// (`list`: names with their scope).
     pub fn config(list: &Text) -> Text {
         text!(
-            "git は次の設定に従って、プログラムを起動したり、ほかの場所につないだりします: {list}(値は出しません)",
-            "git follows these settings, which can start programs or send it elsewhere: {list} (their values are not shown)",
+            "git は次の設定に従って、プログラムを起動したり、ほかの場所につないだりします(値は出しません): {list}",
+            "git follows these settings, which can start programs or send it elsewhere (their values are not shown): {list}",
             list = list,
         )
     }
@@ -707,7 +759,7 @@ pub mod git_plan {
     pub fn untracked_in_the_way(list: &Text) -> Text {
         text!(
             "次のファイルは追跡されないまま手元にあり、更新で同じ名前のファイルが入ります。git は上書きせずに止まります: {list}",
-            "These files are here without being tracked, and the update adds files with the same names. git stops without overwriting them: {list}",
+            "Untracked files are where the update adds files with the same names; git stops without overwriting them: {list}",
             list = list,
         )
     }
@@ -739,7 +791,7 @@ pub mod git_plan {
     pub fn reset_blocked() -> Text {
         text!(
             "変わるファイルに手元の変更(未コミットの変更・ステージした変更・追跡していないファイル)があるか、git がそのファイルを触られたものと見ているため、git は取り消さずに止まりました。何も変わっていません",
-            "git stopped without undoing the update because files it would change have changes of yours (uncommitted or staged changes, or files that are not tracked), or git sees them as touched. Nothing changed"
+            "git stopped without undoing the update because files it would change have local changes (uncommitted, staged or untracked), or git sees them as touched. Nothing changed"
         )
     }
 
@@ -913,62 +965,77 @@ pub mod git_restore {
         )
     }
 
-    /// Files the undo changes have uncommitted changes (`list`).
-    pub fn dirty_undo(list: &Text) -> Text {
+    /// Files the undo changes have uncommitted changes (named in the
+    /// paths).
+    pub fn dirty_undo() -> Text {
         text!(
-            "取り消しで変わるファイルに未コミットの変更があるため、戻しません(git reset --keep はそこで止まります): {list}",
-            "acm does not restore it because files the undo changes have uncommitted changes (git reset --keep would stop there): {list}",
-            list = list,
+            "取り消しで変わるファイルに未コミットの変更があるため、戻しません(git reset --keep はそこで止まります)",
+            "acm does not restore it because files the undo changes have uncommitted changes (git reset --keep would stop there)"
         )
     }
 
     /// git sees files the undo changes as touched since it last looked at
-    /// them (`list`; their bytes may be the same): `--keep` would stop
-    /// there. A `git status` of the person's own makes git look again.
-    pub fn touched(list: &Text) -> Text {
+    /// them (named in the paths; their bytes may be the same): `--keep`
+    /// would stop there. A `git status` of the person's own makes git look
+    /// again.
+    pub fn touched() -> Text {
         text!(
-            "取り消しで変わるファイルを、git が最後に調べた後に触られたものと見ているため、戻しません(中身は同じかもしれませんが、git reset --keep はそこで止まります。作業ツリーで git status を実行すると、git が調べ直します): {list}",
-            "acm does not restore it because git sees files the undo changes as touched since it last looked at them (their contents may be the same, but git reset --keep would stop there; a git status in the working tree makes git look again): {list}",
-            list = list,
+            "取り消しで変わるファイルを、git が最後に調べた後に触られたものと見ているため、戻しません(中身は同じかもしれませんが、git reset --keep はそこで止まります。作業ツリーで git status を実行すると、git が調べ直します)",
+            "acm does not restore it because git sees files the undo changes as touched since it last looked at them (their contents may be the same, but git reset --keep would stop there; a git status in the working tree makes git look again)"
         )
     }
 
-    /// Tracked files have uncommitted changes (`list`): the update is put
-    /// back as it was made, on clean tracked files only.
-    pub fn dirty_redo(list: &Text) -> Text {
+    /// Tracked files have uncommitted changes (named in the paths): the
+    /// update is put back as it was made, on clean tracked files only.
+    pub fn dirty_redo() -> Text {
         text!(
-            "追跡しているファイルに未コミットの変更があるため、戻しません(早送りは、追跡しているファイルが綺麗なときだけ行います): {list}",
-            "acm does not restore it because tracked files have uncommitted changes (acm fast-forwards only while tracked files are clean): {list}",
-            list = list,
+            "追跡しているファイルに未コミットの変更があるため、戻しません(早送りは、追跡しているファイルが綺麗なときだけ行います)",
+            "acm does not restore it because tracked files have uncommitted changes (acm fast-forwards only while tracked files are clean)"
+        )
+    }
+
+    /// The working tree holds a folder that acm or a harness uses (`p`, `~`
+    /// form): git does not work in it.
+    pub fn toplevel_holds(p: &str) -> Text {
+        text!(
+            "作業ツリーの中に acm かハーネスの置き場所({p})があるため、戻しません",
+            "acm does not restore it because its working tree holds a folder that acm or a harness uses ({p})",
+            p = p,
+        )
+    }
+
+    /// Folders on the way to files the restore writes are links or
+    /// junctions (named in the paths).
+    pub fn through_links() -> Text {
+        text!(
+            "書き換えるファイルへの途中のフォルダーがリンクかジャンクションで、git がそれをたどって作業ツリーの外に書くため、戻しません",
+            "acm does not restore it because folders on the way to files it writes are links or junctions, and git would follow them and write outside the working tree"
         )
     }
 
     /// Files that are not tracked are where the undo puts files back
-    /// (`list`): `--keep` would overwrite an ignored one.
-    pub fn in_the_way(list: &Text) -> Text {
+    /// (named in the paths): `--keep` would overwrite an ignored one.
+    pub fn in_the_way() -> Text {
         text!(
-            "取り消しで戻るファイルの場所に、追跡していないファイルがあるため、戻しません(git は無視しているファイルを上書きします): {list}",
-            "acm does not restore it because files that are not tracked are where the undo puts files back (git would overwrite ignored ones): {list}",
-            list = list,
+            "取り消しで戻るファイルの場所に、追跡していないファイルがあるため、戻しません(git は無視しているファイルを上書きします)",
+            "acm does not restore it because files that are not tracked are where the undo puts files back (git would overwrite ignored ones)"
         )
     }
 
-    /// Files the restore writes are Git LFS files (`list`).
-    pub fn lfs(list: &Text) -> Text {
+    /// Files the restore writes are Git LFS files (named in the paths).
+    pub fn lfs() -> Text {
         text!(
-            "書き戻すファイルに Git LFS のファイルが含まれるため、戻しません: {list}",
-            "acm does not restore it because files it writes back are Git LFS files: {list}",
-            list = list,
+            "書き戻すファイルに Git LFS のファイルが含まれるため、戻しません",
+            "acm does not restore it because files it writes back are Git LFS files"
         )
     }
 
-    /// Files the restore writes have a git filter other than LFS (`list`),
-    /// which would run a program.
-    pub fn filter(list: &Text) -> Text {
+    /// Files the restore writes have a git filter other than LFS (named in
+    /// the paths), which would run a program.
+    pub fn filter() -> Text {
         text!(
-            "書き戻すファイルに LFS のほかの git の filter が設定されていて、取り出すときにプログラムが動くため、戻しません: {list}",
-            "acm does not restore it because files it writes back use a git filter other than LFS, which would run a program when they are checked out: {list}",
-            list = list,
+            "書き戻すファイルに LFS のほかの git の filter が設定されていて、取り出すときにプログラムが動くため、戻しません",
+            "acm does not restore it because files it writes back use a git filter other than LFS, which would run a program when they are checked out"
         )
     }
 

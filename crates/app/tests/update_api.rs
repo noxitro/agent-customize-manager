@@ -1158,9 +1158,10 @@ async fn a_git_skill_is_checked_updated_and_undone() {
     assert_eq!(b["title"]["en"], "Update the repository of “a” with git");
     assert_eq!(b["files"], j!([]), "{b}");
     // Where the update moved `HEAD` instead (the screen's row of the record).
+    // Restoring it is the undo (`reset --keep`).
     assert_eq!(
         b["git"],
-        j!({"toplevel": "~/src/work", "branch": "main", "from": short(&from), "to": short(&to)}),
+        j!({"toplevel": "~/src/work", "branch": "main", "from": short(&from), "to": short(&to), "restoreBy": "reset"}),
         "{b}"
     );
     let names: Vec<String> = std::fs::read_dir(
@@ -1211,6 +1212,9 @@ async fn a_git_skill_is_checked_updated_and_undone() {
     // The undo moved it back.
     assert_eq!(b2["git"]["from"], short(&to), "{b2}");
     assert_eq!(b2["git"]["to"], short(&from), "{b2}");
+    // Restoring it is the fast-forward again; the update's own, the undo.
+    assert_eq!(b2["git"]["restoreBy"], "merge", "{b2}");
+    assert_eq!(backups[1]["git"]["restoreBy"], "reset", "{backups:?}");
     let res = c.restore_plan(&b2["id"]).await;
     assert_eq!(res.status, 200, "{}", res.text());
     let redo = json(&res);

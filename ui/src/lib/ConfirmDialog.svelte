@@ -137,6 +137,10 @@
   const gitUndo = $derived(git && plan?.kind !== 'update');
   /** そのうち reset --keep で取り消すもの(やり直しは merge --ff-only) */
   const gitReset = $derived(gitUndo && !!plan?.commands?.some((c) => c.args.includes('reset')));
+  /** 取り消しの記録から戻す、同じ早送りのやり直し(サーバーは更新の中身を付けないので、ここで言う) */
+  const gitRedo = $derived(gitUndo && !gitReset);
+  /** コマンドが早送り(merge --ff-only)。git の更新とやり直しの両方 */
+  const gitFastForward = $derived(git && !!plan?.commands?.some((c) => c.args.includes('--ff-only')));
   /** git の作業ツリーの更新の計画(計画を作るときに、git がコミットを取得してある) */
   const gitUpdate = $derived(u?.method === 'git' && plan?.kind === 'update');
   /** git の作業ツリーと枝(フックと設定は、サーバーが中身の注意の文にして送る) */
@@ -199,6 +203,19 @@
 
   /** 伏せ字があるか(サーバーが差分から決める) */
   const masked = $derived(plan?.masked === true);
+
+  /** 「書き換えるもの」の欄に出すものがある(中身の無い見出しは出さない) */
+  const changesShown = $derived(
+    !!plan &&
+      (plan.files.length > 0 ||
+        !!u?.folder ||
+        (gitUpdate && !!g?.toplevel) ||
+        affected.names.length > 0 ||
+        affected.more > 0 ||
+        !!u?.otherFiles ||
+        gitUndo ||
+        masked),
+  );
 
   onMount(() => {
     load();
@@ -384,7 +401,7 @@
           </ol>
           <!-- 設定ファイルを書かないこと・結果を確かめることは、サーバーの補足が言う。ここでは重ならない事実だけ -->
           <p class="note">{t('cf.commandsNote')}</p>
-          {#if gitUpdate}<p class="note">{t('cf.upd.ffOnly')}</p>{/if}
+          {#if gitFastForward}<p class="note">{t('cf.upd.ffOnly')}</p>{/if}
           {#if git}
             <!-- フックと fsmonitor は止める(作業ツリーにあるフックの名前は、サーバーの中身の注意が言う) -->
             <p class="note">{t('cf.upd.hooksOff')}</p>
@@ -392,6 +409,7 @@
         </dd>
       {/if}
 
+      {#if changesShown}
       <dt>{u || gitUndo ? t('cf.upd.changes') : t('cf.files')}</dt>
       <dd>
         {#if gitUpdate && g?.toplevel && !u?.folder}
@@ -486,9 +504,13 @@
           <!-- git の取り消し: 書き換えるファイルは git が決める(reset --keep は手元の変更があれば止まる)。
                git の更新の実行できる印の増減は、サーバーの中身の注意が言う -->
           <p class="note">{gitTree ? t('cf.gitReset', { path: gitTree }) : t('cf.gitResetNoPath')}</p>
+        {:else if gitRedo && !plan.files.length}
+          <!-- やり直し: 同じ早送りで、作業ツリーを更新の後のコミットへ進める(変わるファイルはサーバーの補足が言う) -->
+          <p class="note">{gitTree ? t('cf.gitRedo', { path: gitTree }) : t('cf.gitRedoNoPath')}</p>
         {/if}
         {#if masked}<p class="note">{t('cf.masked')}</p>{/if}
       </dd>
+      {/if}
 
       {#if u?.network.length}
         <!-- 通信: どこへ・何を・何回(git と CLI は acm の許可リストの外へ接続する)。git が計画を作るときに取得済みで、

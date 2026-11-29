@@ -981,6 +981,7 @@ fn plan_failure(ctx: &CheckCtx<'_>, e: FetchError, asked: Asked<'_>) -> UpdateEr
                 "取得元のリポジトリが GitHub に見つかりません(非公開か、削除された可能性があります)",
                 "The source repository was not found on GitHub (it may be private or deleted)"
             ),
+            paths: Vec::new(),
         }),
         (FetchError::TooLarge, _) => UpdateError::refused(
             UpdateCode::TooLarge,

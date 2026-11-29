@@ -679,7 +679,8 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
 
 ### 確かめた事実(Git 2.53.0.windows.2。空にした環境・一時 HOME・`GIT_CONFIG_NOSYSTEM=1`・一時の `GIT_CONFIG_GLOBAL` の、使い捨てのリポジトリで実測)
 
-- `config -z --show-scope --get-all` の出力は `範囲\0値\0` の並び。`-c core.hooksPath=/dev/null` の下の `rev-parse --git-path hooks` は `/dev/null` を返す(フックの有無は、利用者の設定の `core.hooksPath`(acm の `-c` を除く)か `.git/hooks` を、acm がファイルの一覧で読んで決める)。
+- `config -z --show-scope --get-all` の出力は `範囲\0値\0` の並び。フックの有無は、利用者の設定の `core.hooksPath`(acm の `-c` を除く)か `.git/hooks` を、acm がファイルの一覧で読んで決める。
+- `-c core.hooksPath=/dev/null` の下の `rev-parse --git-path hooks/post-merge` は `/dev/null/post-merge` を返し、Git for Windows はドライブの無いこのパスを今のドライブの直下(`C:\dev\null\post-merge`)として読む。同じ形のパスを一時フォルダーに向けて置いた `post-merge.exe` は、acm と同じ引数の `merge` で起動した(段 2 の審査 W-2。`C:\dev\null` そのものには書いていない。`C:\` には Authenticated Users がフォルダーを作れる)。いまは acm の空のフォルダー(`~/.acm/no-hooks`、ドライブ付きの絶対パス)を渡す。
 - `merge --ff-only --no-overwrite-ignore` は、無視したファイルか追跡していないファイルが更新の入れる場所にあると、終了コード 1 と `would be overwritten by merge` で止まり、何も変えない。
 - `reset --keep`:
   - 戻す所に追跡していないファイルがあると、終了コード 128 と `Untracked working tree file ... would be overwritten by merge` で止まり、ファイルは残る。
@@ -688,15 +689,37 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
   - 変えないファイルの手元の編集は残る(終了コード 0)。ステージした変更は、ステージから外れる。
   - 同じバイト列で書き直しただけのファイル(更新日時だけが変わったもの)は、`status --no-optional-locks --porcelain=v2` には出ないが、`diff-files --name-only` には出て、`reset --keep` は `not uptodate` で止まる。普通の `git status`(index を読み直す)の後なら通る。`diff-files` は `.git/index` の更新日時を変えなかった。acm はこのファイルを名前で示して断る(作業ツリーで `git status` をすると解ける)。
 - テストの遅い smudge filter(シェルの組み込みだけ)は、1 ファイルの checkout に 1,421 ms かかり、中身を変えないことを、別の使い捨てのリポジトリで確かめた。
-- 推測のまま残したもの: `merge --ff-only` も「触られた」だけのファイルで止まるか(測っていない。止まるなら、更新の計画にも同じ `diff-files` の確かめを足す)。
+- `merge --ff-only` は、「触られた」だけのファイル(同じバイト列で更新日時だけが変わったもの。`diff-files` に出て `status` に出ない)では止まらず、終了コード 0 で早送りする(index を読み直してから比べるため。段 2 の審査で実測)。だから更新の計画には `diff-files` の確かめを足さない(取り消しの `reset --keep` だけが止まる)。
+- 部分クローン(`clone --filter=blob:none`)では、確認の `cat-file -e <リモートのコミット>^{commit}` が、手元に無いコミットを promisor のリモートから勝手に取りに行き、`.git/objects/pack` に `pack-*.{idx,pack,promisor,rev}` を書いた。計画の後の `merge` も足りない blob を取りに行き、リモートに届かないと終了コード 128 で失敗した(段 2 の審査 I-1・C-1・C-2)。`GIT_NO_LAZY_FETCH=1` の下では、同じ `cat-file -e` は取りに行かずに 128 で答える。
+- `fetch.bundleURI` があると、計画の `fetch` が先にバンドルを読み、`refs/bundles/*` を書いた(段 2 の審査 I-2)。`-c fetch.bundleURI=` を付けると書かない。
+- `branch.<枝>.mergeOptions=--squash` の下の `merge --ff-only` は、作業ツリーと index を書き換えて HEAD を動かさなかった(`Squash commit -- not updating HEAD`。段 2 の審査 W-7)。`-c branch.<枝>.mergeOptions=` を付けると普通に早送りする。
+- 作業ツリーの中のジャンクションの先(追跡していないジャンクションと、追跡しているフォルダーを置き換えたジャンクションの両方)に、`merge` はそのままファイルを書いた(段 2 の審査 W-3)。
 
 ### 親が決めたこと(段 2 の取り込み)
 
 - **段 1 の審査の残り W-1**: 案 (a) を採った。ファイルのバイト列を持ち始めた後に失敗した更新の計画も、いちばん古い保持中の計画を捨てたままにする(まれで、利用者はその計画を作り直せる)。失敗するまで一時的に 3 件目を持つ案は、30MB の目標を破るので採らなかった(作っている間のピークのワーキングセット 37.6MB を実測。段 1 の「測った数字」)。
 - **画面とサーバーの形のつなぎ**(取り込みのときに決めた): `UpdatePlanView.git` はサーバーの形(toplevel・branch・remote・host・config・hooks の名前の列)にし、types.ts の `UpdatePlanView` の中に書いた(`i18n_update.rs` が両向きで同じ鍵を確かめる)。`affectedAssets` は、更新する資産を除いたほかの資産の id にした(画面が一覧から名前を引く。以前のサーバーは自分を含む名前を送っていた)。取り消しの適用の結果にも `outcome` を返す(画面の「変わったこと」)。git の失敗の写しの場所は、画面が「元のコミットの記録は {dir} にあります。」に言い換える(サーバーの外部のコマンドの文は「書き換える前の設定は…」のまま)。
 
+### 段 2 の審査で直したこと(2026-11)
+
+- **フック**(W-2): `core.hooksPath` は `/dev/null` をやめ、acm が作る空のフォルダー `~/.acm/no-hooks`(`Paths::git_no_hooks_dir`。ドライブ付きの絶対パス)にした。git を起動する前に毎回、それが空のフォルダーでリンクでないことを確かめ、違えば git を起動しない(`git_failed` と「フックを探させる acm の空のフォルダー(~/.acm/no-hooks)が空のフォルダーではないため…」)。画面のコマンドでは `~` の形で見せる(`display::view`)。
+- **部分クローン**(I-1・C-1・C-2): `.git/config` の `remote.*.promisor`・`partialclonefilter`・`extensions.partialClone`、または `objects/pack/*.promisor` で見分け(`scan::gitdir::is_partial_clone`。git は起動しない)、確認も更新もしない(理由を出し、手で実行するコマンドは出す)。git には読むときも書くときも `GIT_NO_LAZY_FETCH=1` を渡す(Git 2.45 以上。`include` の先の設定で見分けられないときの備え)。
+- **取り消しで上書きしないこと**(W-1・W-5): 戻す所の追跡していないファイルは、どんな名前でも確かめる(以前は `~` と数字の名前などを確かめずに通していた)。同じ取り消しで消える追跡しているファイル(ファイルがフォルダーになった・フォルダーがファイルになった・大文字と小文字だけの名前の変更)は、邪魔とは数えない。フォルダーがファイルに戻るときは、そのフォルダーの中に消えるファイルのほかが無いことを確かめる。
+- **リンクの先に書かないこと**(W-3): 更新・取り消し・やり直しの計画と適用の直前に、書き換える・足す・消すファイルへの途中のフォルダーがリンクかジャンクションなら断る(名前を並べる)。
+- **大文字と小文字だけが違う名前**(W-4): 更新の先のコミットで、ファイルを足すフォルダー(とその上)の名前を `ls-tree` で読み、大文字と小文字だけが違う 2 つがあれば断る(`not_updatable`、2 つの名前を並べる)。
+- **作業ツリーの境**(W-6): 取り消し・やり直しの計画と、適用の直前(両方の向き)にも、作業ツリーが acm やハーネスの置き場所を含まないことを確かめる(`method::toplevel_holds`)。
+- **枝の mergeOptions**(W-7)・**バンドルの一覧**(I-2)・**署名の確かめ**(C-4): 早送りに `-c branch.<枝>.mergeOptions=`、計画の取得に `-c fetch.bundleURI=` を付けた。開示する設定に `fetch.bundleuri`・`merge.verifysignatures`・`gpg.*program` を足した。
+- **共有フォルダーの上のリモート**(C-3): UNC のパス・`file://server/…`・ネットワークドライブは、そのサーバー(ドライブは `Z:`)への通信として、確認の画面の「通信」の段と詳細の通信の予告に出す。`--upload-pack=git-upload-pack` はこれまでどおり付ける(git はパスとして読むため)。
+- **手元がリモートより先**(A2 の報告): 計画は `git_diverged` ではなく `git_ahead` で断る。
+- **取り消しを断るときのファイル**(EW2 の報告): `WriteError::Refused` に `paths` を足し、取り消しの未コミットの変更・触られたファイル・戻す所のファイル・LFS・filter・リンクは、文の中ではなく別の欄に並べる。
+- **git の出力**(U-3): 画面に出すコマンドの出力の最後の 8 行は、`' / '` でつながず改行のまま送る。
+- **手で実行するコマンド**(U-4): git の作業ツリーでは、それが通るときだけ出す(分離 HEAD・git が無い・作業ツリーが acm やハーネスの置き場所を含むときは出さない)。
+- **画面**: やり直し(取り消しの記録から戻す早送り)の確認の画面の「書き換えるもの」に「作業ツリー(…)を、更新の後のコミットへもう一度早送りします。」を出し、早送りの注意(`merge --ff-only` だけ)も出す。中身の無い「書き換えるもの」の見出しは出さない(U-1)。バックアップの一覧の git の記録の下に、戻せる条件を出す(`git.restoreBy` が `reset` か `merge`。C-5)。開発用の合成データを本物の答えに合わせた(U-8)。英語の言い回しを揃えた(U-7)。
+- **測った確かめ**: `merge --ff-only` は「触られた」だけのファイルで止まらない(上の「確かめた事実」)ので、更新の計画には `diff-files` の確かめを足さない。
+
 ### 互換(変わった文)
 
+- 段 2 の審査で変えた文(英語。日本語は括弧の位置だけ変えたもの以外は同じ): `rewrites_link_target` “… It affects every harness that reads it”(“This reaches …” から)、`untracked_in_the_way` “Untracked files are where the update adds files with the same names; git stops without overwriting them: {list}”、`config` “git follows these settings, which can start programs or send it elsewhere (their values are not shown): {list}”(日本語も「(値は出しません)」を前に移した)、`reset_blocked` “… because files it would change have local changes (uncommitted, staged or untracked), or git sees them as touched. Nothing changed”、`git::code_text(GitDiverged)` と画面の `cf.err.gitDiverged` “acm cannot fast-forward it because the histories have diverged”。`git_restore` の `dirty_undo`・`touched`・`dirty_redo`・`in_the_way`・`lfs`・`filter` は末尾の `: {list}` を外した(ファイルは `paths` で別に送る)。新しい文: `reason::git_partial`、計画の `Skip::Partial`、`git_plan::refused(GitAhead)`・`toplevel_holds`・`case_only`・`through_links`・`no_hooks_folder`、`git_restore::toplevel_holds`・`through_links`、画面の `cf.gitRedo`・`cf.gitRedoNoPath`・`bk.gitUndo`・`bk.gitRedo`。
 - 詳細(git の作業ツリーの skill): `canApply` が真になり、理由(「この方法の更新には、acm はまだ対応していません」/ “acm does not support updates of this kind yet”)と手で実行するコマンドが出なくなった(acm が更新できる間)。
 - 確認が未コミットの変更・`index.lock`・履歴の分かれを記録した後の `POST /api/update-plans` は、以前の `not_updatable`(一覧の理由の文)ではなく、git の計画のコード(`git_dirty` とファイルの一覧・`git_locked`・`git_diverged`)とその文で答える。作業ツリーが綺麗に戻っていれば計画を作る。新しい文は無い。
 - 新しいサーバーの文(日本語と英語。`crates/core/src/text/update.rs`):

@@ -120,6 +120,7 @@ fn samples() -> Vec<UpdateError> {
         UpdateError::Write(WriteError::Refused {
             code: UpdateCode::NotRestorable.as_str(),
             reason: reason::codex_plugin(),
+            paths: Vec::new(),
         }),
         UpdateError::Write(WriteError::Stale("~/.agents/.skill-lock.json".into())),
         UpdateError::Refused {
@@ -176,6 +177,7 @@ fn the_english_of_each_variant() {
             "公式の CLI で更新したものは、acm では戻せません(CLI の記録と食い違うため)",
             "acm cannot restore an update made by the official CLI (it would disagree with the CLI’s own records)"
         ),
+        paths: Vec::new(),
     });
     assert_eq!(Describe::code(&restore), "not_restorable");
     assert_eq!(
@@ -237,6 +239,7 @@ fn reasons() -> Vec<(&'static str, Text)> {
         ("git_also_in_lock", reason::git_also_in_lock()),
         ("git_head_unreadable", reason::git_head_unreadable()),
         ("git_reftable", reason::git_reftable()),
+        ("git_partial", reason::git_partial()),
         ("git_path_not_unicode", reason::git_path_not_unicode()),
         ("codex_plugin", reason::codex_plugin()),
         ("opencode_plugin", reason::opencode_plugin()),
@@ -306,6 +309,16 @@ fn git_plan_sentences() -> Vec<(String, Text)> {
         ("path_too_long".into(), git_plan::path_too_long()),
         ("not_in_tree".into(), git_plan::not_in_tree()),
         ("name_not_unicode".into(), git_plan::name_not_unicode()),
+        (
+            "toplevel_holds".into(),
+            git_plan::toplevel_holds("~/src/tools/.agents"),
+        ),
+        (
+            "case_only".into(),
+            git_plan::case_only("a/README.md", "a/readme.md"),
+        ),
+        ("through_links".into(), git_plan::through_links()),
+        ("no_hooks_folder".into(), git_plan::no_hooks_folder()),
         (
             "rewrites_link_target".into(),
             git_plan::rewrites_link_target("~/src/tools"),
@@ -380,12 +393,17 @@ fn git_plan_sentences() -> Vec<(String, Text)> {
             "restore not_in_history".into(),
             git_restore::not_in_history(),
         ),
-        ("restore dirty_undo".into(), git_restore::dirty_undo(&list)),
-        ("restore touched".into(), git_restore::touched(&list)),
-        ("restore dirty_redo".into(), git_restore::dirty_redo(&list)),
-        ("restore in_the_way".into(), git_restore::in_the_way(&list)),
-        ("restore lfs".into(), git_restore::lfs(&list)),
-        ("restore filter".into(), git_restore::filter(&list)),
+        ("restore dirty_undo".into(), git_restore::dirty_undo()),
+        ("restore touched".into(), git_restore::touched()),
+        ("restore dirty_redo".into(), git_restore::dirty_redo()),
+        ("restore in_the_way".into(), git_restore::in_the_way()),
+        ("restore lfs".into(), git_restore::lfs()),
+        ("restore filter".into(), git_restore::filter()),
+        (
+            "restore toplevel_holds".into(),
+            git_restore::toplevel_holds("~/src/tools/.agents"),
+        ),
+        ("restore through_links".into(), git_restore::through_links()),
         (
             "restore undo_moves".into(),
             git_restore::undo_moves("main", "def5678", "abc1234"),

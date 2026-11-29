@@ -145,6 +145,7 @@ fn samples() -> Vec<WriteError> {
                 "公式の CLI で更新したものは、acm では戻せません(CLI の記録と食い違うため)",
                 "acm cannot restore an update made by the official CLI (it would disagree with the CLI’s own records)"
             ),
+            paths: Vec::new(),
         },
     ]
 }

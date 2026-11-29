@@ -6,9 +6,8 @@
 //   WriteError::problem と crates/app/src/server.rs の problem_response の通りに書いた本文
 // - rate_limited・git_dirty・remote_moved(更新。P5): 仕様の線の上の形(retryAt と paths は Problem に足す欄)の
 //   とおりに書いた本文
-// - git_symlink・git_filter・git_lfs・git_gitlink・git_shallow・git の verify_failed と stale(P5 段 2): git の
-//   計画と適用(update/git.rs)が段 1 のサーバーには無いので、Problem の形(lines・paths・state・backup)と
-//   text/update.rs の check_problem の言い方で書いた本文。サーバーができたら、acm.exe から取り直す
+// - git_symlink・git_filter・git_lfs・git_gitlink・git_shallow・git の stale と cli_failed(P5 段 2): 偽 HOME の
+//   acm.exe から取った本文。git の verify_failed は acm.exe から起こせないので、cli_failed の code と行だけを替えた
 // - 形の崩れた本文(オブジェクトでない・欄の型が違う・プロトタイプの名前のコード)
 // node が .ts の型を取り除いて読むので、ビルドせずにそのまま動く(npm run check から呼ぶ)。
 import assert from 'node:assert/strict';
@@ -120,57 +119,148 @@ const BODIES = {
     lines: [{ ja: '確かめた後に、リモートが動きました。', en: 'The remote moved after the check.' }],
     state: { ja: '計画を作り直してください。', en: 'Check again.' },
   },
-  // git の更新を断る理由(段 2)。文は crates/core/src/text/update.rs の check_problem の言い方に合わせて書いた
+  // git の更新を断る理由と git の失敗(段 2)。偽 HOME の acm.exe(ACM_HOME を一時フォルダーにし、git は隔離した環境)
+  // から取った本文(バックアップの id だけ固定の値にした)。verify_failed_git だけは acm.exe からは起こせないので
+  // (枝の mergeOptions で起きていたものは、早送りの -c で止めた)、同じ形の cli_failed_git の code と行だけを替えた
   git_symlink: {
-    error: 'git_symlink',
-    message: { ja: '更新でリンクが入ります。該当するファイル: bin/run。', en: 'The update brings in a symbolic link. The files concerned: bin/run.' },
-    lines: [{ ja: '更新でリンクが入ります。', en: 'The update brings in a symbolic link.' }],
-    paths: ['bin/run'],
+    "error": "git_symlink",
+    "message": {
+      "ja": "更新でシンボリックリンクが入るため、acm では更新しません。該当するファイル: skills/gs/bin/run。",
+      "en": "acm does not update it because the update brings in a symbolic link. The files concerned: skills/gs/bin/run."
+    },
+    "lines": [
+      {
+        "ja": "更新でシンボリックリンクが入るため、acm では更新しません。",
+        "en": "acm does not update it because the update brings in a symbolic link."
+      }
+    ],
+    "paths": [
+      "skills/gs/bin/run"
+    ]
   },
   git_filter: {
-    error: 'git_filter',
-    message: {
-      ja: '更新するファイルに、LFS のほかの git の filter が設定されています。該当するファイル: secrets/token.age。',
-      en: 'Files the update changes use a git filter other than LFS. The files concerned: secrets/token.age.',
+    "error": "git_filter",
+    "message": {
+      "ja": "更新するファイルに LFS のほかの git の filter が設定されていて、取り出すときにプログラムが動くため、acm では更新しません。該当するファイル: secrets/token.age。",
+      "en": "acm does not update it because files the update changes use a git filter other than LFS, which would run a program when they are checked out. The files concerned: secrets/token.age."
     },
-    lines: [{ ja: '更新するファイルに、LFS のほかの git の filter が設定されています。', en: 'Files the update changes use a git filter other than LFS.' }],
-    paths: ['secrets/token.age'],
+    "lines": [
+      {
+        "ja": "更新するファイルに LFS のほかの git の filter が設定されていて、取り出すときにプログラムが動くため、acm では更新しません。",
+        "en": "acm does not update it because files the update changes use a git filter other than LFS, which would run a program when they are checked out."
+      }
+    ],
+    "paths": [
+      "secrets/token.age"
+    ]
   },
   git_lfs: {
-    error: 'git_lfs',
-    message: { ja: '更新に Git LFS のファイルが含まれます。該当するファイル: assets/logo.png。', en: 'The update includes Git LFS files. The files concerned: assets/logo.png.' },
-    lines: [{ ja: '更新に Git LFS のファイルが含まれます。', en: 'The update includes Git LFS files.' }],
-    paths: ['assets/logo.png'],
+    "error": "git_lfs",
+    "message": {
+      "ja": "更新に Git LFS のファイルが含まれるため、acm では更新しません。該当するファイル: assets/logo.png。",
+      "en": "acm does not update it because the update includes Git LFS files. The files concerned: assets/logo.png."
+    },
+    "lines": [
+      {
+        "ja": "更新に Git LFS のファイルが含まれるため、acm では更新しません。",
+        "en": "acm does not update it because the update includes Git LFS files."
+      }
+    ],
+    "paths": [
+      "assets/logo.png"
+    ]
   },
   git_gitlink: {
-    error: 'git_gitlink',
-    message: { ja: '更新で submodule が変わります。該当するファイル: vendor/lib。', en: 'The update changes a submodule. The files concerned: vendor/lib.' },
-    lines: [{ ja: '更新で submodule が変わります。', en: 'The update changes a submodule.' }],
-    paths: ['vendor/lib'],
+    "error": "git_gitlink",
+    "message": {
+      "ja": "更新で submodule が変わるため、acm では更新しません。該当するファイル: vendor/lib。",
+      "en": "acm does not update it because the update changes a submodule. The files concerned: vendor/lib."
+    },
+    "lines": [
+      {
+        "ja": "更新で submodule が変わるため、acm では更新しません。",
+        "en": "acm does not update it because the update changes a submodule."
+      }
+    ],
+    "paths": [
+      "vendor/lib"
+    ]
   },
   git_shallow: {
-    error: 'git_shallow',
-    message: { ja: '浅いクローン(shallow clone)です。', en: 'It is a shallow clone.' },
-    lines: [{ ja: '浅いクローン(shallow clone)です。', en: 'It is a shallow clone.' }],
-  },
-  // 外部のコマンドの確かめの失敗(engine.rs の apply_cli が WriteError::Cli に写しの場所を添えて返す形)
-  verify_failed_git: {
-    error: 'verify_failed',
-    message: {
-      ja: `git merge を実行しましたが、HEAD が計画のコミットになっていません。acm は元に戻していません。書き換える前の設定は ${DIR} にあります。CLI の出力: fatal: Not possible to fast-forward, aborting.`,
-      en: `Ran git merge, but HEAD is not the planned commit. acm has not undone anything. The settings from before the change are in ${DIR}. CLI output: fatal: Not possible to fast-forward, aborting.`,
+    "error": "git_shallow",
+    "message": {
+      "ja": "浅いクローン(shallow clone)です。",
+      "en": "It is a shallow clone."
     },
-    lines: [{ ja: 'git merge を実行しましたが、HEAD が計画のコミットになっていません。', en: 'Ran git merge, but HEAD is not the planned commit.' }],
-    state: { ja: 'acm は元に戻していません。', en: 'acm has not undone anything.' },
-    backup: { ja: `書き換える前の設定は ${DIR} にあります。`, en: `The settings from before the change are in ${DIR}.` },
-    backupDir: DIR,
-    cliOutput: 'fatal: Not possible to fast-forward, aborting.',
+    "lines": [
+      {
+        "ja": "浅いクローン(shallow clone)です。",
+        "en": "It is a shallow clone."
+      }
+    ]
   },
   stale_git: {
-    error: 'stale',
-    message: { ja: '~/dotfiles の HEAD が計画の後に変わりました。計画を作り直してください。', en: 'HEAD of ~/dotfiles changed after the plan was made. Check again.' },
-    lines: [{ ja: '~/dotfiles の HEAD が計画の後に変わりました。', en: 'HEAD of ~/dotfiles changed after the plan was made.' }],
-    state: { ja: '計画を作り直してください。', en: 'Check again.' },
+    "error": "stale",
+    "message": {
+      "ja": "~/repos/tree が計画の後に変わりました。計画を作り直してください。",
+      "en": "~/repos/tree changed after the plan was made. Check again."
+    },
+    "lines": [
+      {
+        "ja": "~/repos/tree が計画の後に変わりました。",
+        "en": "~/repos/tree changed after the plan was made."
+      }
+    ],
+    "state": {
+      "ja": "計画を作り直してください。",
+      "en": "Check again."
+    }
+  },
+  cli_failed_git: {
+    "error": "cli_failed",
+    "message": {
+      "ja": "追跡していないファイル(無視しているものを含む)を上書きすることになるため、git は早送りせずに止まりました。何も変わっていません。acm は元に戻していません。書き換える前の設定は ~/.acm/backups/20261128-023019-e7033e にあります。CLI の出力: Updating 48bb2e6..96766cf\nerror: The following untracked working tree files would be overwritten by merge:\n\tskills/gs/notes.log\nPlease move or remove them before you merge.\nAborting",
+      "en": "git stopped without fast-forwarding because it would overwrite files that are not tracked (ignored ones included). Nothing changed. acm has not undone anything. The settings from before the change are in ~/.acm/backups/20261128-023019-e7033e. CLI output: Updating 48bb2e6..96766cf\nerror: The following untracked working tree files would be overwritten by merge:\n\tskills/gs/notes.log\nPlease move or remove them before you merge.\nAborting"
+    },
+    "lines": [
+      {
+        "ja": "追跡していないファイル(無視しているものを含む)を上書きすることになるため、git は早送りせずに止まりました。何も変わっていません。",
+        "en": "git stopped without fast-forwarding because it would overwrite files that are not tracked (ignored ones included). Nothing changed."
+      }
+    ],
+    "state": {
+      "ja": "acm は元に戻していません。",
+      "en": "acm has not undone anything."
+    },
+    "backup": {
+      "ja": "書き換える前の設定は ~/.acm/backups/20261128-023019-e7033e にあります。",
+      "en": "The settings from before the change are in ~/.acm/backups/20261128-023019-e7033e."
+    },
+    "backupDir": "~/.acm/backups/20261128-023019-e7033e",
+    "cliOutput": "Updating 48bb2e6..96766cf\nerror: The following untracked working tree files would be overwritten by merge:\n\tskills/gs/notes.log\nPlease move or remove them before you merge.\nAborting"
+  },
+  verify_failed_git: {
+    "error": "verify_failed",
+    "message": {
+      "ja": "git の実行の後、~/repos/tree の HEAD が 96766cf ではなく 48bb2e6 にあります。acm は元に戻していません。書き換える前の設定は ~/.acm/backups/20261128-023019-e7033e にあります。CLI の出力: Updating 48bb2e6..96766cf\nerror: The following untracked working tree files would be overwritten by merge:\n\tskills/gs/notes.log\nPlease move or remove them before you merge.\nAborting",
+      "en": "After git ran, HEAD of ~/repos/tree is at 48bb2e6, not at 96766cf. acm has not undone anything. The settings from before the change are in ~/.acm/backups/20261128-023019-e7033e. CLI output: Updating 48bb2e6..96766cf\nerror: The following untracked working tree files would be overwritten by merge:\n\tskills/gs/notes.log\nPlease move or remove them before you merge.\nAborting"
+    },
+    "lines": [
+      {
+        "ja": "git の実行の後、~/repos/tree の HEAD が 96766cf ではなく 48bb2e6 にあります。",
+        "en": "After git ran, HEAD of ~/repos/tree is at 48bb2e6, not at 96766cf."
+      }
+    ],
+    "state": {
+      "ja": "acm は元に戻していません。",
+      "en": "acm has not undone anything."
+    },
+    "backup": {
+      "ja": "書き換える前の設定は ~/.acm/backups/20261128-023019-e7033e にあります。",
+      "en": "The settings from before the change are in ~/.acm/backups/20261128-023019-e7033e."
+    },
+    "backupDir": "~/.acm/backups/20261128-023019-e7033e",
+    "cliOutput": "Updating 48bb2e6..96766cf\nerror: The following untracked working tree files would be overwritten by merge:\n\tskills/gs/notes.log\nPlease move or remove them before you merge.\nAborting"
   },
 };
 
@@ -393,6 +483,15 @@ const cases = [
     assert.equal(v.head, BODIES.stale_git.lines[0].en);
     assert.deepEqual(v.detail, ['<cf.err.staleNothing>']);
     assert.equal(isRetryable('stale'), true);
+  }],
+  ['git が止まった(cli_failed): サーバーの行と state、写しの場所、git の出力は改行を保ったまま', () => {
+    const b = BODIES.cli_failed_git;
+    const v = view(b);
+    assert.equal(v.head, b.lines[0].en);
+    assert.equal(v.state, 'acm has not undone anything.');
+    assert.equal(v.backupDir, DIR);
+    // git は止まったファイルを 1 行ずつ挙げる(サーバーは ' / ' でつながない)
+    assert.ok(v.out.includes('\n\tskills/gs/notes.log\n'), v.out);
   }],
   // ---- isRetryable: 「確かめ直す」を出すか ----
   ['作り直せば通るのは stale・digest_mismatch・plan_not_found・remote_moved・upstream_changed だけ(サーバーの retryable と同じ)', () => {

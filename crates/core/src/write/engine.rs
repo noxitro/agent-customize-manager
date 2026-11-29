@@ -89,9 +89,12 @@ pub enum WriteError {
     },
     /// acm does not do it, for a reason with a code of its own (P5:
     /// `not_restorable`, `git_dirty`, ...); nothing was written or run.
+    /// `paths`: the files the reason is about (P5: the files of an undo
+    /// with uncommitted changes, ...), for a list of their own.
     Refused {
         code: &'static str,
         reason: Text,
+        paths: Vec<String>,
     },
     /// A write failed and some paths could not be put back.
     RollbackFailed {
@@ -143,8 +146,11 @@ impl Describe for WriteError {
             WriteError::Link(t)
             | WriteError::Unsupported(t)
             | WriteError::Io(t)
-            | WriteError::Backup(t)
-            | WriteError::Refused { reason: t, .. } => Problem::line(t.clone()),
+            | WriteError::Backup(t) => Problem::line(t.clone()),
+            WriteError::Refused { reason, paths, .. } => Problem {
+                paths: paths.clone(),
+                ..Problem::line(reason.clone())
+            },
             WriteError::Stale(p) => Problem {
                 lines: vec![crate::text!(
                     "{p} が計画の後に変わりました。",
@@ -466,6 +472,9 @@ pub struct CliCommand {
     pub harness: Option<HarnessId>,
     /// An allow-listed command name (`claude`, `copilot`, `git`).
     pub program: String,
+    /// Passed as they are; the screen gets them with the home as `~` and
+    /// user folder names hidden ([`crate::write::display::view`]: git's
+    /// `core.hooksPath` names a folder under the home).
     pub args: Vec<String>,
     /// The file `program` resolved to when the plan was made, for the
     /// person to see (`~` form, user folder names hidden): the JS entry of
@@ -1937,30 +1946,21 @@ pub fn apply(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
 
 // ---- external CLIs (P4b) ---------------------------------------------------------
 
-/// The CLI's output for the error message: the end of it, every address
-/// masked (no user, password, query or fragment: a credentialed remote in
-/// git's or a CLI's message), the home shown as `~`, at most a few hundred
-/// characters. Every command's output reaches the screen through here.
+/// The CLI's output for the error message: the end of it (its last lines,
+/// each on a line of its own, as git lists the files it stopped at), every
+/// address masked (no user, password, query or fragment: a credentialed
+/// remote in git's or a CLI's message), the home shown as `~`, at most a
+/// few hundred characters. Every command's output reaches the screen
+/// through here.
 pub(crate) fn output_summary(paths: &Paths, out: &str) -> String {
-    let home = paths.home().to_string_lossy().into_owned();
     let out = crate::scan::mcp::mask_urls_in(out);
-    let mut text = out
-        .replace(&home, "~")
-        .replace(&home.replace('\\', "/"), "~");
-    if let Ok(c) = std::fs::canonicalize(paths.home()) {
-        let c = crate::scan::util::strip_verbatim(&c.to_string_lossy());
-        text = text.replace(&c, "~");
-    }
-    // JSON output escapes the backslashes of the home too.
-    text = text.replace(&home.replace('\\', "\\\\"), "~");
-    // A user name in any other path (another profile, a temporary folder).
-    let text = crate::scan::util::mask_user_dirs(&text);
+    let text = home_shown(paths, &out);
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim_end)
         .filter(|l| !l.is_empty())
         .collect();
-    let tail = lines[lines.len().saturating_sub(8)..].join(" / ");
+    let tail = lines[lines.len().saturating_sub(8)..].join("\n");
     let mut short: String = tail
         .chars()
         .rev()
@@ -1973,6 +1973,23 @@ pub(crate) fn output_summary(paths: &Paths, out: &str) -> String {
         short.insert(0, '…');
     }
     short
+}
+
+/// `text` with the home (as written, with `/`, resolved, and with its
+/// backslashes escaped as JSON writes them) as `~`, and a user name in any
+/// other path (another profile, a temporary folder) hidden: what a
+/// command's output or argument shows on the screen.
+pub(crate) fn home_shown(paths: &Paths, text: &str) -> String {
+    let home = paths.home().to_string_lossy().into_owned();
+    let mut text = text
+        .replace(&home, "~")
+        .replace(&home.replace('\\', "/"), "~");
+    if let Ok(c) = std::fs::canonicalize(paths.home()) {
+        let c = crate::scan::util::strip_verbatim(&c.to_string_lossy());
+        text = text.replace(&c, "~");
+    }
+    text = text.replace(&home.replace('\\', "\\\\"), "~");
+    crate::scan::util::mask_user_dirs(&text)
 }
 
 /// A plan that runs commands writes nothing itself ([`apply_cli`]): each

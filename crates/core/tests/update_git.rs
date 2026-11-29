@@ -1120,13 +1120,24 @@ fn a_fast_forward_and_its_undo() {
             to.as_str()
         ]
     );
+    // Hooks only in acm's empty folder, named with its drive (W-2); the
+    // branch's own merge options do not apply (W-7).
+    let hooks = e.paths.git_no_hooks_dir();
+    let hooks_off = format!("core.hooksPath={}", hooks.display());
+    assert!(hooks.is_absolute() && hooks.is_dir());
     for pair in [
-        ["-c", "core.hooksPath=/dev/null"],
+        ["-c", hooks_off.as_str()],
         ["-c", "core.fsmonitor=false"],
         ["-c", "merge.autoStash=false"],
+        ["-c", "branch.main.mergeOptions="],
     ] {
         assert!(c.args.windows(2).any(|w| w == pair), "{pair:?}");
     }
+    assert!(
+        !c.args.iter().any(|a| a.contains("/dev/null")),
+        "{:?}",
+        c.args
+    );
     assert!(!c.args.iter().any(|a| a == "-C"), "{:?}", c.args);
     assert_eq!(c.cwd_shown.as_deref(), Some("~/src/work"));
     let top = fs::canonicalize(&r.work).unwrap();
@@ -1199,6 +1210,16 @@ fn a_fast_forward_and_its_undo() {
         ]
     );
     assert_eq!(v["commands"][0]["cwd"], "~/src/work");
+    let shown_args: Vec<&str> = v["commands"][0]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert!(
+        shown_args.contains(&"core.hooksPath=~/.acm/no-hooks"),
+        "{shown_args:?}"
+    );
     assert!(v["files"].as_array().unwrap().is_empty());
     let json = v.to_string();
     assert!(!json.contains("update_git-"), "a full path: {json}");
@@ -1809,4 +1830,330 @@ fn a_plan_through_the_update_entry() {
         .unwrap();
     assert_eq!(plan.update.as_ref().unwrap().method, UpdateMethod::Git);
     assert_eq!((plan.changes.len(), plan.held_bytes()), (0, 0));
+}
+
+// ---- what the review found (P5 stage 2) ---------------------------------------------------
+
+/// git looks for hooks in acm's own empty folder only (W-2): named with
+/// its drive (not `/dev/null`, which Git for Windows reads on the current
+/// drive). With anything in it, or a link in its place, acm starts no git
+/// at all; plain git given the same setting would run what is there.
+#[test]
+fn hooks_are_looked_for_in_acms_empty_folder_only() {
+    let _g = shared();
+    let Some(e) = env() else { return };
+    let r = e.repos();
+    let a = e.skill("a", &r.work.join("skills/a"), &r.work);
+    let from = e.head(&r.work);
+    let to = e.upstream(&r, "skills/a/more.md", "new\n");
+    let plan = e.plan("a").unwrap();
+    let hooks = e.paths.git_no_hooks_dir();
+    assert!(hooks.is_absolute() && hooks.is_dir());
+    assert!(fs::read_dir(&hooks).unwrap().next().is_none());
+    // A hook put there after the plan.
+    let ran = e.root.join("hook-ran");
+    marker_script(&hooks, "post-merge", &ran, "exit 0");
+    let err = e.apply(&plan).unwrap_err();
+    assert_eq!(err.code(), "git_failed", "{err:?}");
+    let msg = err.problem().message().en().to_string();
+    assert!(msg.contains("~/.acm/no-hooks"), "{msg}");
+    assert_eq!(e.head(&r.work), from);
+    assert!(!ran.exists(), "a hook ran");
+    // Neither a check nor a plan starts git then.
+    assert_eq!(code(&e.record(&a)), Some(UpdateCode::GitFailed));
+    let (code_, _, line) = refusal(e.plan("a"));
+    assert_eq!(code_, UpdateCode::GitFailed);
+    assert!(line.contains("~/.acm/no-hooks"), "{line}");
+    // It is where git looks: plain git with the same setting runs it.
+    let hooks_off = format!("core.hooksPath={}", hooks.display());
+    e.git(
+        &r.work,
+        &["-c", &hooks_off, "merge", "-q", "--ff-only", &to],
+    );
+    assert!(ran.exists(), "git does not look there");
+    e.git(&r.work, &["reset", "-q", "--hard", &from]);
+    // A junction in its place (to an empty folder elsewhere) is not acm's.
+    fs::remove_dir_all(&hooks).unwrap();
+    let elsewhere = e.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    junction::create(&elsewhere, &hooks).unwrap();
+    assert_eq!(refusal(e.plan("a")).0, UpdateCode::GitFailed);
+    fs::remove_dir(&hooks).unwrap();
+    // Made again when it is missing; then the update goes through.
+    let plan = e.plan("a").unwrap();
+    e.apply(&plan).unwrap();
+    assert_eq!(e.head(&r.work), to);
+}
+
+/// A partial clone (`--filter=blob:none`) is neither checked nor updated
+/// (I-1, C-1, C-2): git would fetch what it lacks from the remote on its
+/// own, writing to `.git` and using the network where acm says it does
+/// not. Nothing is written and the remote's upload program never runs.
+#[test]
+fn a_partial_clone_is_neither_checked_nor_updated() {
+    let _g = shared();
+    let Some(e) = env() else { return };
+    let r = e.repos();
+    e.git(&r.up, &["config", "uploadpack.allowFilter", "true"]);
+    let url = format!("file:///{}", r.up.to_str().unwrap().replace('\\', "/"));
+    e.git(
+        &e.home.join("src"),
+        &["clone", "-q", "--filter=blob:none", &url, "partial"],
+    );
+    let partial = e.home.join("src/partial");
+    let upload = e.root.join("uploadpack-ran");
+    let s = marker_script(&e.root, "upload.sh", &upload, "exec git-upload-pack \"$@\"");
+    e.git(&partial, &["config", "remote.origin.uploadpack", &s]);
+    let a = e.skill("a", &partial.join("skills/a"), &partial);
+    e.upstream(&r, "skills/a/more.md", "new\n");
+    let before = listing(&partial.join(".git"));
+    // The list says why, and offers the command to run oneself.
+    let resp = scan::scan(&e.paths);
+    let info = resp
+        .assets
+        .iter()
+        .find(|x| x.id == a.id)
+        .and_then(|x| x.update_info.clone())
+        .unwrap();
+    assert!(!info.can_check && !info.can_apply, "{info:?}");
+    assert!(
+        info.reason.as_ref().unwrap().en().contains("partial clone"),
+        "{info:?}"
+    );
+    assert!(info.manual.is_some(), "{info:?}");
+    // Even when asked, the check records nothing, and the plan refuses.
+    let store = e.check(std::slice::from_ref(&a));
+    assert!(store.git.is_empty(), "{store:?}");
+    let (code_, _, line) = refusal(e.plan("a"));
+    assert_eq!(code_, UpdateCode::NotUpdatable);
+    assert!(line.contains("partial clone"), "{line}");
+    assert_eq!(before, listing(&partial.join(".git")));
+    assert!(!upload.exists(), "the upload program ran");
+
+    // A promisor remote acm cannot see in `.git/config` (an include), and
+    // no promisor pack: git still fetches nothing on its own
+    // (`GIT_NO_LAZY_FETCH`), and the check finds the remote newer.
+    let cfg = fs::read_to_string(partial.join(".git/config")).unwrap();
+    let (kept, moved): (Vec<&str>, Vec<&str>) = cfg.lines().partition(|l| {
+        let l = l.trim().to_ascii_lowercase();
+        !(l.starts_with("promisor") || l.starts_with("partialclonefilter"))
+    });
+    let inc = e.root.join("promisor.inc");
+    let moved: Vec<&str> = moved.iter().map(|l| l.trim()).collect();
+    fs::write(&inc, format!("[remote \"origin\"]\n{}\n", moved.join("\n"))).unwrap();
+    fs::write(
+        partial.join(".git/config"),
+        format!(
+            "{}\n[include]\n\tpath = {}\n",
+            kept.join("\n"),
+            inc.to_str().unwrap().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    for f in fs::read_dir(partial.join(".git/objects/pack")).unwrap() {
+        let p = f.unwrap().path();
+        if p.extension().is_some_and(|x| x == "promisor") {
+            fs::remove_file(p).unwrap();
+        }
+    }
+    assert!(!acm_core::scan::gitdir::is_partial_clone(
+        &partial.join(".git")
+    ));
+    let before = listing(&partial.join(".git"));
+    let rec = e.record(&a);
+    assert_eq!(rec.relation, Relation::Behind, "{rec:?}");
+    assert_eq!(rec.behind, None, "the commits are not here: {rec:?}");
+    assert_eq!(before, listing(&partial.join(".git")), "git fetched");
+    assert!(!upload.exists(), "the upload program ran");
+}
+
+/// Folders on the way to the files of an update that are links or
+/// junctions (W-3): git would follow them and write outside the working
+/// tree, so acm refuses (named), also when one appears after the plan.
+#[test]
+fn nothing_is_written_through_a_junction() {
+    let _g = shared();
+    let Some(e) = env() else { return };
+    let r = e.repos();
+    e.skill("a", &r.work.join("skills/a"), &r.work);
+    let from = e.head(&r.work);
+    // An untracked junction to a folder outside, where the update adds a file.
+    let outside = e.root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let data = r.work.join("skills/a/data");
+    junction::create(&outside, &data).unwrap();
+    e.upstream(&r, "skills/a/data/new.md", "from upstream\n");
+    let (code_, paths, line) = refusal(e.plan("a"));
+    assert_eq!(code_, UpdateCode::NotUpdatable);
+    assert_eq!(paths, ["skills/a/data"]);
+    assert!(line.contains("links or junctions"), "{line}");
+    fs::remove_dir(&data).unwrap();
+    // Planned without it; a junction made after the plan stops the merge.
+    let plan = e.plan("a").unwrap();
+    junction::create(&outside, &data).unwrap();
+    assert_eq!(e.apply(&plan).unwrap_err().code(), "stale");
+    assert!(!outside.join("new.md").exists());
+    assert_eq!(e.head(&r.work), from);
+    fs::remove_dir(&data).unwrap();
+    e.apply(&plan).unwrap();
+    assert!(r.work.join("skills/a/data/new.md").is_file());
+
+    // A tracked folder moved out and linked back: `status` is clean, and
+    // the update changes a file in it.
+    let shared_data = e.root.join("shared-data");
+    fs::create_dir_all(&shared_data).unwrap();
+    fs::write(shared_data.join("new.md"), "from upstream\n").unwrap();
+    fs::remove_dir_all(&data).unwrap();
+    junction::create(&shared_data, &data).unwrap();
+    assert_eq!(e.git(&r.work, &["status", "--porcelain"]), "");
+    e.upstream(&r, "skills/a/data/new.md", "v2 from upstream\n");
+    let (code_, paths, _) = refusal(e.plan("a"));
+    assert_eq!(
+        (code_, paths),
+        (UpdateCode::NotUpdatable, vec!["skills/a/data".to_string()])
+    );
+    assert_eq!(
+        fs::read_to_string(shared_data.join("new.md")).unwrap(),
+        "from upstream\n"
+    );
+}
+
+/// An update that adds a name that differs only in case from another one
+/// (W-4, made on a case-sensitive system): on Windows they are one file,
+/// and git would write one over the other while it says it is done.
+#[test]
+fn names_that_differ_only_in_case_are_refused() {
+    let _g = shared();
+    let Some(e) = env() else { return };
+    let r = e.repos();
+    e.skill("a", &r.work.join("skills/a"), &r.work);
+    e.commit(&r.work, "skills/a/README.md", "README upper\n");
+    e.git(&r.work, &["push", "-q"]);
+    e.git(&r.other, &["pull", "-q", "--ff-only"]);
+    let from = e.head(&r.work);
+    // The commit made with plumbing (this clone is on NTFS too).
+    let lower = e.root.join("lower.txt");
+    fs::write(&lower, "readme lower\n").unwrap();
+    let blob = e.git(&r.other, &["hash-object", "-w", lower.to_str().unwrap()]);
+    let info = format!("100644,{blob},skills/a/readme.md");
+    e.git(&r.other, &["update-index", "--add", "--cacheinfo", &info]);
+    let tree = e.git(&r.other, &["write-tree"]);
+    let commit = e.git(
+        &r.other,
+        &["commit-tree", &tree, "-p", "HEAD", "-m", "lower readme"],
+    );
+    e.git(
+        &r.other,
+        &["push", "-q", "origin", &format!("{commit}:refs/heads/main")],
+    );
+    let (code_, paths, line) = refusal(e.plan("a"));
+    assert_eq!(code_, UpdateCode::NotUpdatable);
+    assert_eq!(paths, ["skills/a/README.md", "skills/a/readme.md"]);
+    assert!(line.contains("differ only in case"), "{line}");
+    assert_eq!(e.head(&r.work), from);
+    assert_eq!(
+        fs::read_to_string(r.work.join("skills/a/README.md")).unwrap(),
+        "README upper\n"
+    );
+}
+
+/// The branch's own merge options (`branch.<b>.mergeOptions`, which `git
+/// merge` reads as if typed) do not apply (W-7): with `--squash` there,
+/// the fast-forward still moves `HEAD`.
+#[test]
+fn the_branchs_own_merge_options_do_not_apply() {
+    let _g = shared();
+    let Some(e) = env() else { return };
+    let r = e.repos();
+    e.skill("a", &r.work.join("skills/a"), &r.work);
+    e.git(&r.work, &["config", "branch.main.mergeOptions", "--squash"]);
+    let to = e.upstream(&r, "skills/a/new.md", "new\n");
+    let plan = e.plan("a").unwrap();
+    let applied = e.apply(&plan).unwrap();
+    assert_eq!(e.head(&r.work), to);
+    assert_eq!(e.git(&r.work, &["status", "--porcelain"]), "");
+    assert!(applied.notes.is_empty(), "{:?}", applied.notes);
+}
+
+/// The plan's fetch follows no bundle list (`fetch.bundleURI`, I-2): no
+/// `refs/bundles/*` is written before the person confirms; the setting is
+/// named, and so are those that start the signature check (C-4).
+#[test]
+fn the_plans_fetch_writes_no_bundle_refs() {
+    let _g = shared();
+    let Some(e) = env() else { return };
+    let r = e.repos();
+    e.skill("a", &r.work.join("skills/a"), &r.work);
+    e.upstream(&r, "skills/a/new.md", "new\n");
+    let bundle = e.root.join("up.bundle");
+    e.git(
+        &r.other,
+        &["bundle", "create", "-q", bundle.to_str().unwrap(), "main"],
+    );
+    let uri = bundle.to_str().unwrap().replace('\\', "/");
+    e.git(&r.work, &["config", "fetch.bundleURI", &uri]);
+    e.git(&r.work, &["config", "merge.verifySignatures", "false"]);
+    e.git(&r.work, &["config", "gpg.program", "VALUE-SECRET"]);
+    let config_before = fs::read_to_string(r.work.join(".git/config")).unwrap();
+    let plan = e.plan("a").unwrap();
+    let refs = e.git(&r.work, &["for-each-ref", "--format=%(refname)"]);
+    assert!(!refs.contains("refs/bundles"), "{refs}");
+    assert_eq!(
+        fs::read_to_string(r.work.join(".git/config")).unwrap(),
+        config_before
+    );
+    let cautions = texts_en(&plan.update.as_ref().unwrap().cautions);
+    for want in [
+        "fetch.bundleuri (local)",
+        "merge.verifysignatures (local)",
+        "gpg.program (local)",
+    ] {
+        assert!(cautions.contains(want), "{want}: {cautions}");
+    }
+    assert!(!cautions.contains("SECRET"), "{cautions}");
+    // Plain git does follow the bundle list.
+    e.git(&r.work, &["fetch", "-q", "origin"]);
+    let refs = e.git(&r.work, &["for-each-ref", "--format=%(refname)"]);
+    assert!(
+        refs.contains("refs/bundles"),
+        "the setting is not in effect: {refs}"
+    );
+}
+
+/// A working tree with commits the remote does not have, and nothing new
+/// on the remote: nothing to fast-forward (`git_ahead`, not "diverged").
+#[test]
+fn a_tree_ahead_of_its_remote_is_refused_as_ahead() {
+    let _g = shared();
+    let Some(e) = env() else { return };
+    let r = e.repos();
+    e.skill("a", &r.work.join("skills/a"), &r.work);
+    e.commit(&r.work, "skills/a/local.md", "mine\n");
+    let (code_, _, line) = refusal(e.plan("a"));
+    assert_eq!(code_, UpdateCode::GitAhead);
+    assert!(line.contains("ahead of the remote"), "{line}");
+}
+
+/// The working tree comes to hold a folder that a harness uses (here
+/// `$CODEX_HOME`, moved into it): the plan and the command refuse it, as
+/// the list does (W-6).
+#[test]
+fn a_tree_that_holds_a_harness_folder_is_not_updated() {
+    let _g = shared();
+    let Some(e) = env() else { return };
+    let r = e.repos();
+    e.skill("a", &r.work.join("skills/a"), &r.work);
+    e.commit(&r.work, "codex/config.toml", "model = \"x\"\n");
+    e.git(&r.work, &["push", "-q"]);
+    e.git(&r.other, &["pull", "-q", "--ff-only"]);
+    let from = e.head(&r.work);
+    e.upstream(&r, "skills/a/new.md", "new\n");
+    let plan = e.plan("a").unwrap();
+    let moved = Paths::from_home(&e.home).with_codex_home(r.work.join("codex"));
+    let (code_, _, line) = refusal(e.plan_in(&moved, "a", LIMITS, &|| {}));
+    assert_eq!(code_, UpdateCode::NotUpdatable);
+    assert!(line.contains("~/src/work/codex"), "{line}");
+    let err = engine::apply(&moved, &plan, &Hooks::default()).unwrap_err();
+    assert_eq!(err.code(), "not_updatable", "{err:?}");
+    assert_eq!(e.head(&r.work), from);
 }

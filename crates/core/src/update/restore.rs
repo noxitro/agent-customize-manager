@@ -36,15 +36,21 @@
 //!   while `HEAD` is the commit before it and the tracked files are clean.
 //!
 //! The plan reads the working tree first (as [`super::git`] does, nothing
-//! written) and refuses with the reason: the tree is gone, another git is
-//! running, `HEAD` is on another branch, has commits after it or was moved
-//! elsewhere, the commit it goes to is gone, files it writes have a
-//! filter; when `HEAD` is where the restore goes already, there is nothing
-//! to restore. An undo also stops
+//! written) and refuses with the reason: the tree is gone, it holds a
+//! folder of acm or of a harness (the rule of a new update), another git
+//! is running, `HEAD` is on another branch, has commits after it or was
+//! moved elsewhere, the commit it goes to is gone, files it writes have a
+//! filter, folders on the way to them are links or junctions (git would
+//! write outside the tree); when `HEAD` is where the restore goes already,
+//! there is nothing to restore. An undo also stops
 //! for uncommitted changes in the files it changes, and for those git only
 //! sees as touched (`--keep` would stop at both, measured with Git 2.53;
 //! they are named), and for files that are not tracked where it puts files
-//! back (`--keep` overwrites an ignored one). The confirmation says
+//! back (`--keep` overwrites an ignored one; what the same reset removes,
+//! a file that had become a folder or the other way round, or a name
+//! whose case alone changed, is not in the way). The update again stops
+//! for names at its commit that differ only in case. The files a refusal
+//! is about are named in a list of their own. The confirmation says
 //! that git rewrites the working tree the links point into, where `HEAD`
 //! goes and which files change. Right before the command and after it,
 //! [`super::git::precheck`] and [`super::git::verify`] check `HEAD` and the
@@ -68,6 +74,7 @@ use crate::safefs::SafeFs;
 use crate::scan::util::Display;
 use crate::text::Text;
 use crate::text::update::{git_plan, git_restore};
+use crate::write::display::MAX_FOLDER_PATHS;
 use crate::write::engine::{
     self, BackupEntry, Change, Expect, Format, Manifest, Plan, PlanKind, Role, Snap, WriteError,
 };
@@ -151,6 +158,7 @@ pub fn plan_holding(
     restorable(m).map_err(|reason| WriteError::Refused {
         code: UpdateCode::NotRestorable.as_str(),
         reason,
+        paths: Vec::new(),
     })?;
     let Some(u) = update_subject(m) else {
         return engine::restore_entries_holding(paths, id, m, before_holding);
@@ -191,6 +199,9 @@ pub struct GitMoved<'a> {
     pub branch: &'a str,
     pub from: &'a str,
     pub to: &'a str,
+    /// Restoring it is the update again (a fast-forward), not its undo
+    /// (`reset --keep`).
+    pub restore_forward: bool,
 }
 
 /// [`GitMoved`] of the backup `m`. The update's own backup (or one an even
@@ -210,6 +221,7 @@ pub fn git_moved(m: &Manifest) -> Option<GitMoved<'_>> {
         branch: &g.branch,
         from,
         to,
+        restore_forward: puts_back(m),
     })
 }
 
@@ -222,26 +234,37 @@ fn puts_back(m: &Manifest) -> bool {
 
 /// acm does not restore it, for a reason with its code.
 fn refused(code: UpdateCode, reason: Text) -> WriteError {
+    refused_paths(code, reason, &[])
+}
+
+/// acm does not restore it, for a reason about the files `paths` (named
+/// in a list of their own, at most [`MAX_FOLDER_PATHS`]).
+fn refused_paths(code: UpdateCode, reason: Text, paths: &[String]) -> WriteError {
     WriteError::Refused {
         code: code.as_str(),
         reason,
+        paths: paths.iter().take(MAX_FOLDER_PATHS).cloned().collect(),
     }
 }
 
-/// A refusal of the git side (`filters`) as the restore's.
+/// A refusal of the git side (`filters`, `case_collision`) as the
+/// restore's.
 fn from_update(e: UpdateError) -> WriteError {
     use crate::text::Describe;
     match e {
         UpdateError::Write(w) => w,
-        e => WriteError::Refused {
-            code: e.code(),
-            reason: e
-                .problem()
-                .lines
-                .into_iter()
-                .next()
-                .unwrap_or_else(git_plan::not_a_plan_of_acm),
-        },
+        e => {
+            let p = e.problem();
+            WriteError::Refused {
+                code: e.code(),
+                reason: p
+                    .lines
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(git_plan::not_a_plan_of_acm),
+                paths: p.paths,
+            }
+        }
     }
 }
 
@@ -262,6 +285,14 @@ fn git_tree(paths: &Paths, id: &str, m: &Manifest, u: &UpdateSubject) -> Result<
     let dot_git = top.join(".git");
     if !top.is_dir() || !dot_git.is_dir() || git::is_link(&dot_git) {
         return Err(WriteError::Unsupported(git_restore::tree_gone(&shown)));
+    }
+    // The rule of a new update: no tree that holds the settings of acm or
+    // of a harness (a folder may have moved into it since).
+    if let Some(held) = super::method::toplevel_holds(paths, top) {
+        return Err(refused(
+            UpdateCode::NotRestorable,
+            git_restore::toplevel_holds(&held),
+        ));
     }
     let forward = puts_back(m);
     // Where `HEAD` must be, and where the command takes it.
@@ -327,23 +358,31 @@ fn git_tree(paths: &Paths, id: &str, m: &Manifest, u: &UpdateSubject) -> Result<
     }
     let (lfs, filtered) = git::filters(&git, target, &diff, limits).map_err(from_update)?;
     if !lfs.is_empty() {
-        return Err(refused(
-            UpdateCode::GitLfs,
-            git_restore::lfs(&git_plan::names(&lfs)),
-        ));
+        return Err(refused_paths(UpdateCode::GitLfs, git_restore::lfs(), &lfs));
     }
     if !filtered.is_empty() {
-        return Err(refused(
+        return Err(refused_paths(
             UpdateCode::GitFilter,
-            git_restore::filter(&git_plan::names(&filtered)),
+            git_restore::filter(),
+            &filtered,
         ));
     }
     if forward {
         // The update again, as it was made: on clean tracked files only.
         if !h.changed.is_empty() {
-            return Err(refused(
+            return Err(refused_paths(
                 UpdateCode::GitDirty,
-                git_restore::dirty_redo(&git_plan::names(&h.changed)),
+                git_restore::dirty_redo(),
+                &h.changed,
+            ));
+        }
+        if let Some((a, b)) =
+            git::case_collision(&git, target, &diff, limits).map_err(from_update)?
+        {
+            return Err(refused_paths(
+                UpdateCode::NotRestorable,
+                git_plan::case_only(&a, &b),
+                &[a, b],
             ));
         }
     } else {
@@ -355,9 +394,10 @@ fn git_tree(paths: &Paths, id: &str, m: &Manifest, u: &UpdateSubject) -> Result<
             .cloned()
             .collect();
         if !touched.is_empty() {
-            return Err(refused(
+            return Err(refused_paths(
                 UpdateCode::GitDirty,
-                git_restore::dirty_undo(&git_plan::names(&touched)),
+                git_restore::dirty_undo(),
+                &touched,
             ));
         }
         // ... and at one only touched since git last looked (same bytes,
@@ -368,17 +408,26 @@ fn git_tree(paths: &Paths, id: &str, m: &Manifest, u: &UpdateSubject) -> Result<
             .filter(|p| diff.iter().any(|d| d.path == *p))
             .collect();
         if !seen.is_empty() {
-            return Err(refused(
+            return Err(refused_paths(
                 UpdateCode::GitDirty,
-                git_restore::touched(&git_plan::names(&seen)),
+                git_restore::touched(),
+                &seen,
             ));
         }
     }
-    let way = git::in_the_way(top, &diff);
-    if !forward && !way.is_empty() {
-        return Err(refused(
+    let way = git::way(top, &diff);
+    if !way.links.is_empty() {
+        return Err(refused_paths(
             UpdateCode::NotRestorable,
-            git_restore::in_the_way(&git_plan::names(&way)),
+            git_restore::through_links(),
+            &way.links,
+        ));
+    }
+    if !forward && !way.in_the_way.is_empty() {
+        return Err(refused_paths(
+            UpdateCode::NotRestorable,
+            git_restore::in_the_way(),
+            &way.in_the_way,
         ));
     }
 
@@ -396,9 +445,11 @@ fn git_tree(paths: &Paths, id: &str, m: &Manifest, u: &UpdateSubject) -> Result<
         let files: Vec<String> = diff.iter().map(|d| d.path.clone()).collect();
         notes.push(git_restore::files(&git_plan::names(&files)));
     }
-    if forward && !way.is_empty() {
+    if forward && !way.in_the_way.is_empty() {
         // git stops without overwriting them (`--no-overwrite-ignore`).
-        notes.push(git_plan::untracked_in_the_way(&git_plan::names(&way)));
+        notes.push(git_plan::untracked_in_the_way(&git_plan::names(
+            &way.in_the_way,
+        )));
     }
     if !forward && !h.changed.is_empty() {
         notes.push(git_restore::others_stay());

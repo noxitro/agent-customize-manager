@@ -784,6 +784,19 @@ fn update_view(u: &UpdatePlanInfo, changes: &[Change], home: &Display) -> Update
     }
 }
 
+/// An argument of a command for the screen: git's folder of hooks in the
+/// `~` form (as the folder the command starts in), the home as `~` and
+/// user folder names hidden in any other.
+fn shown_arg(paths: &Paths, home: &Display, a: &str) -> String {
+    match a.strip_prefix("core.hooksPath=") {
+        Some(dir) => format!(
+            "core.hooksPath={}",
+            crate::scan::util::mask_user_dirs(&home.path(Path::new(dir)))
+        ),
+        None => crate::write::engine::home_shown(paths, a),
+    }
+}
+
 /// The screen's view of `plan`.
 pub fn view(paths: &Paths, plan: &Plan) -> PlanView {
     let home = Display::new(paths.home());
@@ -825,7 +838,14 @@ pub fn view(paths: &Paths, plan: &Plan) -> PlanView {
         files,
         backup_dir: home.path(&paths.backups_dir().join(&plan.backup_id)),
         notes: plan.notes.clone(),
-        commands: plan.commands.clone(),
+        commands: plan
+            .commands
+            .iter()
+            .map(|c| CliCommand {
+                args: c.args.iter().map(|a| shown_arg(paths, &home, a)).collect(),
+                ..c.clone()
+            })
+            .collect(),
         masked,
         update: plan
             .update

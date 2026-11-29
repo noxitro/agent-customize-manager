@@ -33,8 +33,12 @@ export const netGit = (host: string) => text(`git が ${host} に問い合わせ
 const NOT_YET_CLI = text('公式の CLI での更新は、acm ではまだ行いません', 'acm does not run the official CLI for updates yet');
 export const FOLDER_MISSING = text('取得元の一覧に skills/docx が見つかりません', 'skills/docx was not found in the source’s file list');
 /** git の確認・更新を断る理由(サーバーの git::code_text と text/update.rs の check_problem と同じ言い方) */
-export const GIT_DIVERGED = text('履歴が分かれているため、早送りできません', 'The histories have diverged, so it cannot fast-forward');
-export const GIT_DETACHED = text('HEAD が枝の上にありません(分離 HEAD)', 'HEAD is not on a branch (detached HEAD)');
+export const GIT_DIVERGED = text('履歴が分かれているため、早送りできません', 'acm cannot fast-forward it because the histories have diverged');
+/** 分離 HEAD の作業ツリーは確かめない(サーバーの method.rs の git_check_refusal と同じ文。手で実行するコマンドも出さない) */
+export const GIT_DETACHED = text(
+  'HEAD が枝の上にない(分離 HEAD の)ため、acm では確かめません',
+  'acm does not check it because HEAD is not on a branch (detached HEAD)',
+);
 
 /**
  * リンク先の実体が git の作業ツリーにある skill(段 2: 早送りで更新できる)。
@@ -174,6 +178,8 @@ ${Array.from({ length: 60 }, (_, i) => `- 行 ${i + 1}`).join('\n')}
 `;
 
 const gh = (label: string): Source => ({ kind: 'github', label });
+/** git の作業ツリーにある skill の出所(サーバーの scan と同じく、種類は github で「git: ホスト/パス」) */
+const gitSource = (origin: string): Source => ({ kind: 'github', label: `git: ${origin}` });
 const plugin = (label: string): Source => ({ kind: 'plugin', label });
 const manual: Source = { kind: 'manual', label: '' };
 
@@ -271,7 +277,7 @@ export const fixture: AssetsResponse = {
     a('skill', 'db-migrate', 'マイグレーションの計画と検証', ['claude'], 'project', manual, 'off', '2026-05-18'),
     // リンク先が git の作業ツリー(段 2: 早送りで更新できる。出所は「git: ホスト/パス」)。
     // commit-style と review-style は同じ作業ツリー(~/dotfiles)にあり、1 回の更新で両方が変わる
-    upd(a('skill', 'commit-style', 'コミットメッセージの書式を揃える', ['claude', 'copilot', 'opencode', 'codex', 'strata'], 'user', manual, 'on', '2026-04-09'), {
+    upd(a('skill', 'commit-style', 'コミットメッセージの書式を揃える', ['claude', 'copilot', 'opencode', 'codex', 'strata'], 'user', gitSource('github.com/example/dotfiles'), 'on', '2026-04-09'), {
       update: 'available',
       checkedAt: ago(1),
       info: gitInfo('github.com/example/dotfiles', 'main', 'bead123', {
@@ -279,7 +285,7 @@ export const fixture: AssetsResponse = {
         note: text('リモートに新しいコミットが 3 件あります', 'The remote has 3 new commits'),
       }),
     }),
-    upd(a('skill', 'review-style', 'レビューの観点と書き方を揃える', ['claude', 'copilot'], 'user', manual, 'on', '2026-04-09'), {
+    upd(a('skill', 'review-style', 'レビューの観点と書き方を揃える', ['claude', 'copilot'], 'user', gitSource('github.com/example/dotfiles'), 'on', '2026-04-09'), {
       update: 'available',
       checkedAt: ago(1),
       info: gitInfo('github.com/example/dotfiles', 'main', 'bead123', {
@@ -287,21 +293,26 @@ export const fixture: AssetsResponse = {
         note: text('リモートに新しいコミットが 3 件あります', 'The remote has 3 new commits'),
       }),
     }),
-    // 履歴が分かれている(更新ありだが早送りできない。理由と手で実行するコマンド)
-    upd(a('skill', 'shell-helpers', 'PowerShell と bash の小さな関数集', ['claude'], 'user', manual, 'on', '2026-06-02'), {
+    // 履歴が分かれている(更新ありだが早送りできない。確認が記録した理由だけで、手で実行するコマンドは出さない:
+    // サーバーの state.rs の lay_git と同じ)
+    upd(a('skill', 'shell-helpers', 'PowerShell と bash の小さな関数集', ['claude'], 'user', gitSource('git.example.org/tools/shell-helpers'), 'on', '2026-06-02'), {
       update: 'available',
       checkedAt: ago(1),
       info: gitInfo('git.example.org/tools/shell-helpers', 'main', '5a6b7c8', {
         latest: 'd1e2f3a',
         canApply: false,
         reason: GIT_DIVERGED,
-        manual: 'git -C "$HOME\\src\\shell-helpers" pull --ff-only',
       }),
     }),
-    // 確認できなかった(分離 HEAD)
-    upd(a('skill', 'notes-sync', 'メモを決まった書式でまとめる', ['copilot'], 'user', manual, 'on', '2026-05-11'), {
-      checkedAt: ago(1),
-      info: gitInfo('github.com/example/notes', undefined, '0a1b2c3', { problem: GIT_DETACHED }),
+    // 分離 HEAD: acm は確かめない(理由だけ。git pull は枝の上でないと止まるので、手で実行するコマンドも出さない)
+    upd(a('skill', 'notes-sync', 'メモを決まった書式でまとめる', ['copilot'], 'user', gitSource('github.com/example/notes'), 'on', '2026-05-11'), {
+      update: 'unchecked',
+      info: gitInfo('github.com/example/notes', undefined, '0a1b2c3', {
+        canCheck: false,
+        canApply: false,
+        reason: GIT_DETACHED,
+        network: undefined,
+      }),
     }),
 
     mcp(a('mcp', 'playwright', '', ['claude'], 'project', manual, 'on', '2026-10-20'), {

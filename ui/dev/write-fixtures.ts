@@ -40,7 +40,7 @@ import {
   type UpdatePlanView,
   type UpdateState,
 } from '../src/lib/types';
-import { FOLDER_MISSING, GIT_DETACHED, fixture, forgetChecks, summarize, text } from './fixtures';
+import { FOLDER_MISSING, fixture, forgetChecks, summarize, text } from './fixtures';
 
 /** 更新の記録(どの資産をどの版からどの版にしたか。戻すときに使う。git は作業ツリーも) */
 interface UpdateDone {
@@ -50,7 +50,8 @@ interface UpdateDone {
   /** git の作業ツリー(~ 形式) */
   toplevel?: string;
 }
-type DevBackup = Backup & { title: Text; update?: UpdateDone };
+/** depth: 戻す操作の深さ(更新の記録は 0、その取り消しは 1、やり直しは 2…。×N の題名に使う) */
+type DevBackup = Backup & { title: Text; update?: UpdateDone; depth?: number; base?: Text };
 
 /** git の作業ツリー(合成データ) */
 interface GitTree {
@@ -80,6 +81,11 @@ interface GitReset {
   tree: GitTree;
   from: string;
   to: string;
+  /** 取り消しの記録から戻す、同じ早送りのやり直し(merge --ff-only) */
+  redo: boolean;
+  /** 戻す操作の深さと、更新の題名(新しい記録に引き継ぐ) */
+  depth: number;
+  base: Text;
 }
 
 const plans = new Map<
@@ -97,7 +103,7 @@ const backups: DevBackup[] = [
     status: 'applied',
     dir: '~/.acm/backups/20261128-203000-d9e8f7',
     files: [],
-    git: { toplevel: '~/dotfiles', branch: 'main', from: '7e6d5c4', to: 'bead123' },
+    git: { toplevel: '~/dotfiles', branch: 'main', from: '7e6d5c4', to: 'bead123', restoreBy: 'reset' },
     update: { assetId: 'skill:commit-style', from: '7e6d5c4', to: 'bead123', toplevel: '~/dotfiles' },
   },
   {
@@ -548,7 +554,7 @@ const FOUND: Record<string, { update: UpdateState; latest?: string; problem?: Te
   'skill:commit-style': { update: 'available', latest: 'c0ffee1' },
   'skill:review-style': { update: 'available', latest: 'c0ffee1' },
   'skill:shell-helpers': { update: 'available', latest: 'd1e2f3a' },
-  'skill:notes-sync': { update: 'unchecked', problem: GIT_DETACHED },
+  'skill:notes-sync': { update: 'unchecked' },
   'plugin:frontend-design': { update: 'unchecked' },
   'plugin:independent-review': { update: 'available', latest: '1.3.0' },
   'plugin:docs-helper': { update: 'unchecked' },
@@ -771,7 +777,20 @@ export function makeUpdatePlan(data: AssetsResponse, assetId: string, mode: stri
 // ---- git の作業ツリーの更新と取り消し(P5 段 2) ----
 
 /** git の守りの -c(サーバーの cli::git_args の代わり。表示を確かめるための合成) */
-const GIT_SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'credential.interactive=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0'];
+const GIT_SAFE = ['-c', 'core.hooksPath=~/.acm/no-hooks', '-c', 'core.fsmonitor=false', '-c', 'credential.interactive=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0'];
+/** 早送りの引数(サーバーの git::command と同じ。枝の mergeOptions は効かせない) */
+const ffArgs = (branch: string, to: string) => [
+  '-c',
+  'merge.autoStash=false',
+  '-c',
+  `branch.${branch}.mergeOptions=`,
+  'merge',
+  '--ff-only',
+  '--no-overwrite-ignore',
+  '--no-edit',
+  '--no-stat',
+  fullSha(to),
+];
 const gitCommand = (top: string, rest: string[]): CliCommand => ({
   program: 'git',
   args: [...GIT_SAFE, ...rest],
@@ -799,7 +818,7 @@ function gitRefusal(mode: string | null): { status: number; body: unknown } | nu
         ['README.md', 'skills/commit-style/SKILL.md', 'install.ps1'],
       );
     case 'gitdiverged':
-      return refuse('git_diverged', text('履歴が分かれているため、早送りできません。', 'The histories have diverged, so it cannot fast-forward.'));
+      return refuse('git_diverged', text('履歴が分かれているため、早送りできません。', 'acm cannot fast-forward it because the histories have diverged.'));
     case 'gitlocked':
       return refuse(
         'git_locked',
@@ -853,7 +872,7 @@ function gitPlan(a: Asset, from: string, to: string, mode: string | null): { sta
   const cautions: Text[] = [
     text(
       `リンク先の実体がある作業ツリー(${tree.toplevel})を git が書き換えます。同じ実体を読むハーネスすべてに及びます`,
-      `git rewrites the working tree that the links point into (${tree.toplevel}). This reaches every harness that reads it`,
+      `git rewrites the working tree that the links point into (${tree.toplevel}). It affects every harness that reads it`,
     ),
     text(
       'この計画を作るために、git が新しいコミットをすでに取得しました(.git/objects に書いただけで、枝・ファイル・ほかの ref は変わっていません)',
@@ -870,8 +889,8 @@ function gitPlan(a: Asset, from: string, to: string, mode: string | null): { sta
       'This repository has hooks (post-merge); acm does not run them (a git pull of your own would)',
     ),
     text(
-      'git は次の設定に従って、プログラムを起動したり、ほかの場所につないだりします: credential.helper (global)、core.sshcommand (global)、filter.age.clean (local)(値は出しません)',
-      'git follows these settings, which can start programs or send it elsewhere: credential.helper (global), core.sshcommand (global), filter.age.clean (local) (their values are not shown)',
+      'git は次の設定に従って、プログラムを起動したり、ほかの場所につないだりします(値は出しません): credential.helper (global)、core.sshcommand (global)、filter.age.clean (local)',
+      'git follows these settings, which can start programs or send it elsewhere (their values are not shown): credential.helper (global), core.sshcommand (global), filter.age.clean (local)',
     ),
   ];
   const paths: { path: string; action: 'create' | 'edit' | 'delete' }[] = [
@@ -937,7 +956,7 @@ function gitPlan(a: Asset, from: string, to: string, mode: string | null): { sta
         'If HEAD, the branch or the tracked files changed after the plan was made, acm stops without starting git',
       ),
     ],
-    commands: [gitCommand(tree.toplevel, ['-c', 'merge.autoStash=false', 'merge', '--ff-only', '--no-overwrite-ignore', '--no-edit', '--no-stat', fullSha(to)])],
+    commands: [gitCommand(tree.toplevel, ffArgs(tree.branch, to))],
     update,
   });
   plans.set(plan.id, { plan, title, update: { assetId: a.id, from, to, toplevel: tree.toplevel } });
@@ -965,7 +984,8 @@ function applyGit(
   dir: string,
   mode: string | null,
 ): { status: number; body: unknown } {
-  const undo = !!held.gitReset;
+  // やり直し(取り消しの記録から戻す早送り)は git merge
+  const undo = !!held.gitReset && !held.gitReset.redo;
   const verb = undo ? 'git reset --keep' : 'git merge';
   if (mode === 'gitstale') {
     return fail(409, 'stale', {
@@ -1008,14 +1028,17 @@ function applyGit(
   backups.unshift({
     id: backupId,
     createdAt: now,
-    kind: undo ? 'restore' : 'update',
+    kind: held.gitReset ? 'restore' : 'update',
     restorable: true,
     title: held.title,
     status: 'applied',
     dir,
     files: [],
-    git: { toplevel: tree.toplevel, branch: tree.branch, from, to },
-    update: undo ? undefined : held.update,
+    // 取り消しの記録から戻すのは早送り、更新とやり直しの記録から戻すのは reset --keep
+    git: { toplevel: tree.toplevel, branch: tree.branch, from, to, restoreBy: undo ? 'merge' : 'reset' },
+    update: held.gitReset ? undefined : held.update,
+    depth: held.gitReset?.depth,
+    base: held.gitReset?.base,
   });
   // 適用の後に追跡しているファイルが綺麗でないのは、失敗ではなく注意(改行の設定が変わったときなど)
   const notes =
@@ -1030,14 +1053,29 @@ function applyGit(
   return { status: 200, body: { ok: true, backupId, backupDir: dir, notes, outcome: { kind: 'updated', from, to } } };
 }
 
-/** POST /api/backups/{id}/restore-plan(git): git reset --keep の計画。更新の後に HEAD が動いていれば断る */
+/**
+ * POST /api/backups/{id}/restore-plan(git)。サーバー(update/restore.rs の git_tree)と同じく、更新の記録と
+ * やり直しの記録は git reset --keep で取り消し、取り消しの記録は同じ早送りをやり直す(merge --ff-only、題名は ×N)。
+ * HEAD が記録の後に動いていれば断る
+ */
 function gitResetPlan(b: DevBackup, mode: string | null): { status: number; body: unknown } {
   const g = b.git!;
   const tree = treeAt(g.toplevel);
   if (!tree) return fail(404, 'not_found', { lines: [text('このバックアップは見つかりません。', 'This backup was not found.')] });
+  const redo = g.restoreBy === 'merge';
   if (mode === 'gitundodirty') {
     return fail(422, 'git_dirty', {
-      lines: [text('追跡しているファイルに未コミットの変更があるため、戻しません。', 'acm does not restore it because tracked files have uncommitted changes.')],
+      lines: [
+        redo
+          ? text(
+              '追跡しているファイルに未コミットの変更があるため、戻しません(早送りは、追跡しているファイルが綺麗なときだけ行います)。',
+              'acm does not restore it because tracked files have uncommitted changes (acm fast-forwards only while tracked files are clean).',
+            )
+          : text(
+              '取り消しで変わるファイルに未コミットの変更があるため、戻しません(git reset --keep はそこで止まります)。',
+              'acm does not restore it because files the undo changes have uncommitted changes (git reset --keep would stop there).',
+            ),
+      ],
       paths: ['skills/commit-style/SKILL.md'],
     });
   }
@@ -1046,16 +1084,20 @@ function gitResetPlan(b: DevBackup, mode: string | null): { status: number; body
     return fail(422, 'not_restorable', {
       lines: [
         text(
-          `更新の後に、作業ツリー(${tree.toplevel})の HEAD が動いたため(いまは ${head})、acm では戻せません。`,
-          `acm cannot restore it because HEAD of the working tree (${tree.toplevel}) moved after the update (it is now ${head}).`,
+          `このバックアップの後に枝にコミットが加わったため、戻せません(HEAD は ${head} にあります)。`,
+          `acm cannot restore it because commits were added to the branch after this backup (HEAD is at ${head}).`,
         ),
-        text('git reset --keep で戻すと、その後のコミットが枝から外れるためです。', 'git reset --keep would take the later commits off the branch.'),
       ],
     });
   }
   const name = assetOf(b.update?.assetId ?? tree.assets[0])?.name ?? '';
-  const title = text(`「${name}」の git の更新を取り消す`, `Undo the git update of “${name}”`);
-  // サーバー(update/restore.rs の git_tree)と同じく、更新の中身(update)は付けず、補足の文で言う
+  const base = b.base ?? b.title;
+  const depth = (b.depth ?? 0) + 1;
+  const title =
+    depth === 1
+      ? text(`「${name}」の git の更新を取り消す`, `Undo the git update of “${name}”`)
+      : text(`バックアップから戻す(×${depth}): ${base.ja}`, `Restore from backup (×${depth}): ${base.en}`);
+  // サーバーと同じく、更新の中身(update)は付けず、補足の文で言う
   const plan = newPlan({
     kind: 'restore',
     title,
@@ -1065,17 +1107,22 @@ function gitResetPlan(b: DevBackup, mode: string | null): { status: number; body
     notes: [
       text(
         `リンク先の実体がある作業ツリー(${tree.toplevel})を git が書き換えます。同じ実体を読むハーネスすべてに及びます`,
-        `git rewrites the working tree that the links point into (${tree.toplevel}). This reaches every harness that reads it`,
+        `git rewrites the working tree that the links point into (${tree.toplevel}). It affects every harness that reads it`,
       ),
-      text(
-        `git reset --keep で、枝「${tree.branch}」の HEAD を ${g.to} から ${g.from} へ戻します。更新のコミットは枝から外れますが、git の reflog に残ります`,
-        `git reset --keep moves HEAD of the branch “${tree.branch}” back from ${g.to} to ${g.from}. The commits of the update leave the branch; git’s reflog keeps them`,
-      ),
+      redo
+        ? text(
+            `枝「${tree.branch}」を ${g.to} から ${g.from} へ、もう一度早送りします(コミットは手元にあるため、通信しません)`,
+            `git fast-forwards the branch “${tree.branch}” from ${g.to} to ${g.from} again (the commits are here already, so no network is used)`,
+          )
+        : text(
+            `git reset --keep で、枝「${tree.branch}」の HEAD を ${g.to} から ${g.from} に戻します。更新で入ったコミットは枝から外れますが、git の reflog に残ります`,
+            `git reset --keep moves HEAD of the branch “${tree.branch}” back from ${g.to} to ${g.from}. The commits of the update leave the branch; git’s reflog keeps them`,
+          ),
       text('変わるファイル: skills/commit-style/SKILL.md、README.md', 'Files that change: skills/commit-style/SKILL.md, README.md'),
     ],
-    commands: [gitCommand(tree.toplevel, ['reset', '--keep', fullSha(g.from)])],
+    commands: [gitCommand(tree.toplevel, redo ? ffArgs(tree.branch, g.from) : ['reset', '--keep', fullSha(g.from)])],
   });
-  plans.set(plan.id, { plan, title, restore: b.id, gitReset: { tree, from: g.to, to: g.from } });
+  plans.set(plan.id, { plan, title, restore: b.id, gitReset: { tree, from: g.to, to: g.from, redo, depth, base } });
   return { status: 200, body: plan };
 }
 

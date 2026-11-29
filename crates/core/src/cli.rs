@@ -675,13 +675,12 @@ impl ChildEnv {
     }
 }
 
-/// `-c` settings every git command acm starts gets (P5): no hooks, no
-/// fsmonitor program, no prompt for credentials, no `ext::` transport, no
-/// submodules, no background maintenance and no commit-graph written by a
-/// fetch, and a stalled transfer ends.
+/// `-c` settings every git command acm starts gets (P5), besides
+/// [`git_hooks_off`]: no fsmonitor program, no prompt for credentials, no
+/// `ext::` transport, no submodules, no background maintenance and no
+/// commit-graph written by a fetch, and a stalled transfer ends.
 pub const GIT_SAFE_CONFIG: &[&str] = &[
     "core.fsmonitor=false",
-    "core.hooksPath=/dev/null",
     "credential.interactive=false",
     "http.lowSpeedLimit=1000",
     "http.lowSpeedTime=20",
@@ -693,16 +692,36 @@ pub const GIT_SAFE_CONFIG: &[&str] = &[
     "fetch.writeCommitGraph=false",
 ];
 
-/// The arguments of a git command run in the working tree `top`:
-/// `-C <top>`, the [`GIT_SAFE_CONFIG`] settings, then `rest`. `None` when
-/// `top` is not valid Unicode (it could not be passed as it is).
-pub fn git_args(top: &Path, rest: &[&str]) -> Option<Vec<String>> {
-    let top = top.to_str()?;
-    let mut out = vec!["-C".to_string(), top.to_string()];
+/// `core.hooksPath=<hooks>`: git looks for hooks in `hooks` only, an empty
+/// folder of acm's own ([`Paths::git_no_hooks_dir`], absolute with its
+/// drive). Not `/dev/null`: Git for Windows reads a path without a drive
+/// as one on the drive of the current folder (`C:\dev\null\post-merge`),
+/// where any account may make a folder (measured with Git 2.53).
+pub fn git_hooks_off(hooks: &Path) -> String {
+    format!(
+        "core.hooksPath={}",
+        util::strip_verbatim(&hooks.to_string_lossy())
+    )
+}
+
+/// The `-c` pairs every git command acm starts gets: [`git_hooks_off`]
+/// with `hooks`, then [`GIT_SAFE_CONFIG`].
+pub fn git_config_args(hooks: &Path) -> Vec<String> {
+    let mut out = vec!["-c".to_string(), git_hooks_off(hooks)];
     for c in GIT_SAFE_CONFIG {
         out.push("-c".into());
         out.push((*c).to_string());
     }
+    out
+}
+
+/// The arguments of a git command run in the working tree `top`:
+/// `-C <top>`, the settings of [`git_config_args`], then `rest`. `None`
+/// when `top` is not valid Unicode (it could not be passed as it is).
+pub fn git_args(top: &Path, hooks: &Path, rest: &[&str]) -> Option<Vec<String>> {
+    let top = top.to_str()?;
+    let mut out = vec!["-C".to_string(), top.to_string()];
+    out.extend(git_config_args(hooks));
     out.extend(rest.iter().map(|s| s.to_string()));
     Some(out)
 }

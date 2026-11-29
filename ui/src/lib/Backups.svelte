@@ -86,6 +86,10 @@
               <p class="none">{t('bk.noFiles')}</p>
             {/if}
             <p class="where"><span>{t('bk.where')}</span> <span class="path" translate="no">{b.dir}</span></p>
+            {#if b.git && b.status === 'applied' && b.restorable !== false}
+              <!-- git で戻せる条件(reset --keep・早送りのやり直し)を、押す前に言う(PRODUCT.md の「戻せる」の例外) -->
+              <p class="none">{t(b.git.restoreBy === 'merge' ? 'bk.gitRedo' : 'bk.gitUndo')}</p>
+            {/if}
             {#if b.status === 'applied' && b.restorable === false}
               <!-- acm では戻せない記録(公式の CLI による更新など): 押せなくし、理由を添える -->
               <button type="button" class="plain" disabled aria-describedby="bk-why-{b.id}">

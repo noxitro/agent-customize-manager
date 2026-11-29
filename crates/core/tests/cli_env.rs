@@ -188,6 +188,8 @@ fn what_git_is_given() {
             assert_eq!(get(env, "GCM_INTERACTIVE").as_deref(), Some("never"));
             assert_eq!(get(env, "SSH_ASKPASS_REQUIRE").as_deref(), Some("never"));
             assert_eq!(get(env, "LC_ALL").as_deref(), Some("C"));
+            // No object fetched from a partial clone's remote on its own.
+            assert_eq!(get(env, "GIT_NO_LAZY_FETCH").as_deref(), Some("1"));
             assert_eq!(env.cwd, None);
         }
         assert_eq!(get(&read, "GIT_OPTIONAL_LOCKS").as_deref(), Some("0"));
@@ -227,13 +229,20 @@ fn what_git_is_given() {
 #[test]
 fn every_git_command_gets_the_safe_settings() {
     let (_g, p) = setup();
-    let args = cli::git_args(&p.root, &["status", "--porcelain=v2"]).unwrap();
+    let hooks = p.root.join("no-hooks");
+    let args = cli::git_args(&p.root, &hooks, &["status", "--porcelain=v2"]).unwrap();
     assert_eq!(args[0], "-C");
     assert_eq!(Path::new(&args[1]), p.root);
     assert_eq!(&args[args.len() - 2..], ["status", "--porcelain=v2"]);
+    // Hooks only in acm's own folder, given with its drive (W-2): never
+    // `/dev/null`, which Git for Windows reads on the current drive.
+    let hooks_off = format!("core.hooksPath={}", hooks.display());
+    assert!(!args.iter().any(|a| a.contains("/dev/null")), "{args:?}");
+    let verbatim = PathBuf::from(format!(r"\\?\{}", hooks.display()));
+    assert_eq!(cli::git_hooks_off(&verbatim), hooks_off);
     for want in [
         "core.fsmonitor=false",
-        "core.hooksPath=/dev/null",
+        hooks_off.as_str(),
         "credential.interactive=false",
         "http.lowSpeedLimit=1000",
         "http.lowSpeedTime=20",
@@ -360,7 +369,7 @@ fn git_gets_the_safe_settings_and_not_what_a_session_added() {
     let repo = p.root.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     let run = |rest: &[&str]| {
-        let args = cli::git_args(&repo, rest).unwrap();
+        let args = cli::git_args(&repo, &p.root.join("no-hooks"), rest).unwrap();
         cli::run_spec(
             "git",
             &spec,
@@ -389,7 +398,13 @@ fn git_gets_the_safe_settings_and_not_what_a_session_added() {
         "GIT_CONFIG_PARAMETERS reached git"
     );
     assert_eq!(get("acm.probe"), (Some(0), "kept".to_string()));
-    assert_eq!(get("core.hooksPath"), (Some(0), "/dev/null".to_string()));
+    assert_eq!(
+        get("core.hooksPath"),
+        (
+            Some(0),
+            p.root.join("no-hooks").to_string_lossy().into_owned()
+        )
+    );
     assert_eq!(get("protocol.ext.allow"), (Some(0), "never".to_string()));
     assert_eq!(get("core.askPass"), (Some(0), String::new()));
 }
