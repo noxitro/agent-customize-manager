@@ -20,14 +20,16 @@
   } = $props();
 
   /**
-   * 更新の段(確かめ方・書かないこと・接続先・git で更新するとき・戻せる範囲・確かめられない場合)。
-   * git の段は、リンク先の実体を書き換える例外(早送りだけ・未コミットの変更があれば断る・フックを動かさない)を言う
+   * 更新の段(確かめ方・書かないこと・接続先・git で更新するとき・CLI で更新するとき・戻せる範囲・確かめられない場合)。
+   * git の段は、リンク先の実体を書き換える例外(早送りだけ・未コミットの変更があれば断る・フックを動かさない)を言う。
+   * CLI の段は、公式の CLI が持ち込みうるもの・接続先・承認の要るコマンドを acm が承認しないこと・Copilot の片付けを言う
    */
   const updates = [
     ['help.upd.how', 'help.upd.howBody'],
     ['help.upd.write', 'help.upd.writeBody'],
     ['help.upd.net', 'help.upd.netBody'],
     ['help.upd.git', 'help.upd.gitBody'],
+    ['help.upd.cli', 'help.upd.cliBody'],
     ['help.upd.undo', 'help.upd.undoBody'],
     ['help.upd.cannot', 'help.upd.cannotBody'],
   ] as const satisfies readonly (readonly [Key, Key])[];

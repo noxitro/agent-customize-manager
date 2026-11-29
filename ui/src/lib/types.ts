@@ -100,6 +100,10 @@ export interface UpdatePlanRequest {
 /** 更新の計画の中身(Plan.update) */
 export interface UpdatePlanView {
   method: UpdateMethod;
+  /**
+   * 手元の版と新しい版(7 桁のハッシュか版の文字列)。公式の CLI のプラグインで、新しい版を acm が知らない
+   * (手元の marketplace の写しに版が無い)ときは to が空(画面は「CLI が取得するまで分かりません」と言う)
+   */
   from: string;
   to: string;
   origin: string;
@@ -158,10 +162,27 @@ export interface UpdatePlanView {
     /** 作業ツリーにあるフックの名前(.sample でないもの。acm は動かさない) */
     hooks: string[];
   };
+  /**
+   * 公式の CLI でのプラグインの更新(method が claudePlugin・copilotPlugin のとき。段 3)。acm は書かず、CLI が書き換える。
+   * 段 3 の初めのサーバーは送らない(無ければ、画面がハーネスごとの一般の文を出す)。
+   * 持ち込まれうるもの(フック・MCP・依存・bin)と次の起動から動くこと・Copilot の片付けの一般の事実は画面の文が言うので、
+   * サーバーはこの計画に固有の事実だけを送る(中身の注意に同じことを書かない)
+   */
+  plugin?: {
+    /** CLI が書き換える予想のもの(~ 形式のパスと、何が変わるかのサーバーの文) */
+    writes: { path: string; what: Text }[];
+    /** 実行の前に写すだけのファイル(~ 形式。acm では戻さない) */
+    copied: string[];
+    /** Copilot: この実行で写しが片付けられうるプラグイン(フォルダーの marketplace から入れたもの。name@marketplace、訳さない) */
+    cleanup?: string[];
+  };
 }
 
 /** git の更新の計画の中身(UpdatePlanView.git) */
 export type GitPlanView = NonNullable<UpdatePlanView['git']>;
+
+/** 公式の CLI でのプラグインの更新の計画の中身(UpdatePlanView.plugin) */
+export type PluginPlanView = NonNullable<UpdatePlanView['plugin']>;
 
 export interface Reader {
   harness: HarnessId;
@@ -348,9 +369,9 @@ export interface ApplyResult {
   ok: true;
   backupId: string;
   backupDir: string;
-  /** 結果についての注意(失敗ではない) */
+  /** 結果についての注意(失敗ではない。CLI が飛ばした理由、Copilot が片付けたほかのプラグインなど) */
   notes?: Text[];
-  /** 更新の結果。upToDate: すでに最新だった / skipped: CLI が飛ばした(理由は notes) */
+  /** 更新の結果。upToDate: すでに最新だった / skipped: CLI が飛ばした(理由は notes。情報として出し、失敗にしない) */
   outcome?: { kind: 'updated' | 'upToDate' | 'skipped'; from?: string; to?: string };
 }
 
@@ -364,7 +385,9 @@ export interface ApplyResult {
  * rate_limited: GitHub の回数の上限 / fetch_failed: 取得元へ通信できない(更新の確認の network もこれ)/
  * too_large / folder_missing: 取得元の一覧に skill のフォルダーが無い / upstream_changed: 取得の間に上流が変わった /
  * remote_moved: 計画の後にリモートが動いた(作り直せば通る)/ git_*: git の作業ツリーの状態 /
- * cli_refused_command: marketplace が宣言したコマンドの承認が要る
+ * cli_refused_command: marketplace が宣言したコマンドの承認が要る(Claude の shownCommand。acm は承認しない)。
+ * 公式の CLI でのプラグインの更新(段 3)の失敗は、P4b と同じ cli_failed(CLI の failureCode は Problem.failureCode)・
+ * cli_unexpected(答えの JSON が無い・ほかの記録も変わった)・cli_timeout と、確かめの verify_failed(写しの場所あり)
  */
 export type WriteErrorCode =
   | 'stale'

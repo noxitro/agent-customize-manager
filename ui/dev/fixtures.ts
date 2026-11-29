@@ -4,6 +4,9 @@
 // プラグインに含まれるもの(親を写す)・更新元不明。確認と更新の代役は write-fixtures.ts。
 // git(段 2): 同じ作業ツリーの 2 つの skill(commit-style・review-style。早送りで更新できる)・履歴が分かれた
 // skill(shell-helpers。理由と手で実行するコマンド)・確認できなかった skill(notes-sync。分離 HEAD)。
+// プラグイン(段 3。公式の CLI で更新できる): Claude の更新あり(commit-commands と、それに含まれる command の commit)・
+// 写しと同じ版(frontend-design)・写しでは確かめられない(security-guidance)、Copilot の違う版(independent-review)・
+// 状態不明(docs-helper)・directory の marketplace(local-notes。確かめも更新もしない)。?mode=nocli で CLI が見つからない形。
 import type { Text } from '../src/lib/text';
 import type {
   Asset,
@@ -29,8 +32,16 @@ export const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOS
 export const NET_GITHUB = text('GitHub(api.github.com)に 1 回問い合わせます', 'acm asks GitHub (api.github.com) once');
 export const NET_LOCAL = text('手元の marketplace の写しと比べます(通信しません)', 'acm compares it with the local copy of the marketplace (no network)');
 export const netGit = (host: string) => text(`git が ${host} に問い合わせます(acm の許可リストの外です)`, `git asks ${host} (outside acm’s allow list)`);
-/** 段 1・2 の acm は、公式の CLI での更新を行わない(詳細に手で実行するコマンドを出す) */
-const NOT_YET_CLI = text('公式の CLI での更新は、acm ではまだ行いません', 'acm does not run the official CLI for updates yet');
+/** 手元の marketplace の写しでは版が分からない(サーバーの text/update.rs の note::plugin_no_way と同じ文) */
+const PLUGIN_NO_WAY = text(
+  '手元の marketplace の写しでは確かめられません。公式の CLI が更新するときに確かめます',
+  'acm cannot check it against the local copy of the marketplace. The official CLI checks this when it updates the plugin',
+);
+/** directory の marketplace から入れた Copilot のプラグイン(サーバーの reason::copilot_directory と同じ文) */
+export const COPILOT_DIRECTORY = text(
+  'directory の marketplace から入れたプラグインのため、acm では確かめられません(Copilot の CLI は、どのコマンドでもこの種のプラグインの写しを片付けます)',
+  'acm cannot check it because it was installed from a directory marketplace (Copilot’s CLI clears the copies of such plugins on every command)',
+);
 export const FOLDER_MISSING = text('取得元の一覧に skills/docx が見つかりません', 'skills/docx was not found in the source’s file list');
 /** git の確認・更新を断る理由(サーバーの git::code_text と text/update.rs の check_problem と同じ言い方) */
 export const GIT_DIVERGED = text('履歴が分かれているため、早送りできません', 'acm cannot fast-forward it because the histories have diverged');
@@ -71,15 +82,16 @@ const lock = (repo: string, folder: string, more: Partial<UpdateInfo> = {}): Upd
   ...more,
 });
 
-/** 公式の CLI のプラグイン(段 1 では、確かめるだけで更新はしない) */
+/**
+ * 公式の CLI のプラグイン(段 3: CLI が見つかれば更新できる。サーバーの method.rs の plugin_info と同じく、
+ * 手で実行するコマンドは更新できないときだけ。?mode=nocli は write-fixtures.ts の assetsFor が作る)
+ */
 const pluginInfo = (method: 'claudePlugin' | 'copilotPlugin', key: string, more: Partial<UpdateInfo> = {}): UpdateInfo => ({
   method,
   canCheck: true,
-  canApply: false,
+  canApply: true,
   origin: key,
   network: NET_LOCAL,
-  reason: NOT_YET_CLI,
-  manual: method === 'claudePlugin' ? `claude plugin update ${key} --scope user` : `copilot plugin update ${key}`,
   ...more,
 });
 
@@ -339,6 +351,10 @@ export const fixture: AssetsResponse = {
     a('agent', 'implementer', '割り当てられたタスクを実装して自己検証', ['claude'], 'user', manual, 'on', '2026-10-11'),
 
     a('command', 'release', 'リリースの手順を順に実行する', ['claude'], 'user', manual, 'on', '2026-07-02'),
+    // プラグインに含まれるもの(親の commit-commands の「更新あり」を写す)
+    upd(a('command', 'commit', '変更を確かめてコミットを作る', ['claude'], 'user', plugin('commit-commands'), 'on', '2026-10-21'), {
+      info: viaPlugin('plugin:commit-commands'),
+    }),
     a('command', 'triage', '未対応の Issue を分類する', ['opencode'], 'user', manual, 'on', '2026-06-14'),
     a('command', 'standup', '前日の作業から朝会のメモを作る', ['codex'], 'local', manual, 'on', '2026-05-29'),
 
@@ -364,16 +380,19 @@ export const fixture: AssetsResponse = {
         note: text('手元の marketplace の写しには、違う版があります', 'The local copy of the marketplace has a different version'),
       }),
     }),
-    // 確かめる手段が無い(CLI に任せる)
+    // 手元の写しでは確かめられない(取得元が GitHub などで、写しに版が無い。新しい版があるかは CLI が確かめる)
     upd(a('plugin', 'security-guidance', '編集時にセキュリティ上の注意を出す', ['claude'], 'user', plugin('claude-plugins-official'), 'on', '2026-09-21'), {
-      info: pluginInfo('claudePlugin', 'security-guidance@claude-plugins-official', {
-        canCheck: false,
-        current: '0.4.1',
-        network: undefined,
-        reason: text(
-          'marketplace がこのプラグインを GitHub から取るため、手元の写しでは確かめられません(CLI に任せます)',
-          'acm cannot check it against the local copy, because the marketplace fetches this plugin from GitHub (the CLI handles it)',
-        ),
+      update: 'unchecked',
+      checkedAt: ago(1),
+      info: pluginInfo('claudePlugin', 'security-guidance@claude-plugins-official', { current: '0.4.1', note: PLUGIN_NO_WAY }),
+    }),
+    // Claude の更新あり(CLI で更新すると、含まれる command の commit も「プラグインに更新あり」でなくなる)
+    upd(a('plugin', 'commit-commands', 'コミットと PR の作成を助けるコマンド', ['claude'], 'user', plugin('claude-plugins-official'), 'available', '2026-10-21'), {
+      checkedAt: ago(1),
+      info: pluginInfo('claudePlugin', 'commit-commands@claude-plugins-official', {
+        current: '1.0.0',
+        latest: '1.1.0',
+        note: text('手元の marketplace の写しには、違う版があります', 'The local copy of the marketplace has a different version'),
       }),
     }),
     unknownState(
@@ -381,6 +400,11 @@ export const fixture: AssetsResponse = {
         info: pluginInfo('copilotPlugin', 'docs-helper@awesome-copilot', { current: '2.0.0' }),
       }),
     ),
+    // directory の marketplace から入れた Copilot のプラグイン(確かめず、手で実行するコマンドも出さない。
+    // Copilot の CLI でほかのプラグインを更新すると、この写しが片付けられることがある)
+    upd(a('plugin', 'local-notes', '手元のメモを整える', ['copilot'], 'user', plugin('my-folder-market'), 'on', '2026-07-08'), {
+      info: { method: 'copilotPlugin', canCheck: false, canApply: false, origin: 'local-notes@my-folder-market', current: '0.1.0', reason: COPILOT_DIRECTORY },
+    }),
     // Codex のプラグイン(公式の CLI に 1 件ずつの更新が無い)
     upd(a('plugin', 'llm-wiki', 'ナレッジ wiki の参照と取り込み', ['codex'], 'user', plugin('local-marketplace'), 'on', '2026-10-17'), {
       info: {
@@ -419,6 +443,7 @@ export function forgetChecks(data: AssetsResponse) {
     x.update = 'unchecked';
     x.updateInfo.latest = undefined;
     x.updateInfo.problem = undefined;
+    x.updateInfo.note = undefined;
     x.updateInfo.stale = false;
   }
   data.updates = { githubQueries: 0, gitRepos: 0, failed: [] };

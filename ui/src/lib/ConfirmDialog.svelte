@@ -4,10 +4,10 @@
   import Modal from './Modal.svelte';
   import { AuthError, WriteError, applyPlan } from './api';
   import { fmtTime, t, type Key } from './i18n.svelte';
-  import { gitOnly, updateLabel } from './labels';
+  import { gitOnly, isCliMethod, updateLabel } from './labels';
   import { errorView, isRetryable, type Problem } from './problem';
   import { tx } from './text';
-  import { HARNESS_NAME, type ApplyResult, type Plan, type UpdateMethod } from './types';
+  import { HARNESS_NAME, type ApplyResult, type HarnessId, type Plan, type UpdateMethod } from './types';
 
   let {
     heading,
@@ -147,6 +147,15 @@
   const g = $derived(u?.git);
   /** git のコマンドが動く作業ツリー(~ 形式) */
   const gitTree = $derived(g?.toplevel ?? plan?.commands?.find((c) => c.cwd)?.cwd);
+  /**
+   * 公式の CLI でのプラグインの更新の計画(段 3)。acm は書かず、CLI が書き換え、acm では戻せない。
+   * 持ち込まれうるもの・次の起動から動くこと・Copilot の片付けは、ハーネスごとの一般の事実として画面が言う
+   */
+  const cliUpdate = $derived(!!u && isCliMethod(u.method) && plan?.kind === 'update');
+  /** CLI が書き換える予想・写すファイル・Copilot が片付けうるプラグイン(段 3 の初めのサーバーは送らない) */
+  const pu = $derived(u?.plugin);
+  /** どのハーネスの CLI か */
+  const cliHarness = $derived<HarnessId>(u?.method === 'copilotPlugin' ? 'copilot' : 'claude');
   /** 見出しはサーバーの題名(計画を読むまでは、開いた側が渡した同じ形の題名) */
   const title = $derived((u || gitUndo) && plan ? tx(plan.title) || heading : heading);
   /** 同じ作業ツリーで変わる、ほかの資産(サーバーが id で送る。更新する資産は除く。名前を引けないものは数だけ) */
@@ -178,8 +187,25 @@
   );
   /** 更新して何かが変わった(すでに最新だった・CLI が飛ばしたときは「元に戻す」を出さない) */
   const changed = $derived(result?.outcome == null || result.outcome.kind === 'updated');
+  /** 進行中の文(CLI の更新は依存のパッケージを入れるので長くかかることがある) */
   const running = $derived(
-    plan?.commands?.length ? (plan.commands.every((c) => c.program === 'git') ? t('cf.runningGit') : t('cf.runningCli')) : t('cf.applying'),
+    plan?.commands?.length
+      ? plan.commands.every((c) => c.program === 'git')
+        ? t('cf.runningGit')
+        : cliUpdate
+          ? t('cf.runningCliUpdate')
+          : t('cf.runningCli')
+      : t('cf.applying'),
+  );
+  /** 計画を読むまでの文(git は計画を作るときにコミットを取得する。公式の CLI の計画は通信も CLI の起動もしない) */
+  const loadingText = $derived(
+    action !== 'update'
+      ? t('cf.loading')
+      : method === 'git'
+        ? t('cf.loadingGitUpdate')
+        : isCliMethod(method)
+          ? t('cf.loadingCliUpdate')
+          : t('cf.loadingUpdate'),
   );
 
   const stateText = (v: boolean | null | undefined, after: boolean) =>
@@ -208,6 +234,7 @@
   const changesShown = $derived(
     !!plan &&
       (plan.files.length > 0 ||
+        cliUpdate ||
         !!u?.folder ||
         (gitUpdate && !!g?.toplevel) ||
         affected.names.length > 0 ||
@@ -269,12 +296,12 @@
 
   <div class="status" role="status" aria-live="polite">
     {#if phase === 'loading'}
-      <p class="msg">{action === 'update' ? t(method === 'git' ? 'cf.loadingGitUpdate' : 'cf.loadingUpdate') : t('cf.loading')}</p>
+      <p class="msg">{loadingText}</p>
     {:else if phase === 'applying'}
       <p class="msg">{running}</p>
     {:else if phase === 'done' && result}
-      <!-- git はファイルを写さない(バックアップには元のコミットの記録だけを残す) -->
-      <p class="msg ok">{t(git ? 'cf.doneGit' : 'cf.doneBackup', { dir: result.backupDir })}</p>
+      <!-- git はファイルを写さない(バックアップには元のコミットの記録だけを残す)。公式の CLI の更新は写しても戻せない -->
+      <p class="msg ok">{t(git ? 'cf.doneGit' : cliUpdate ? 'cf.doneCli' : 'cf.doneBackup', { dir: result.backupDir })}</p>
     {/if}
   </div>
   {#if (phase === 'failed' || phase === 'planError') && errView}
@@ -283,8 +310,13 @@
       <div>
         <p>{errView.head}</p>
         {#each errView.detail as line, i (i)}<p class="detail">{line}</p>{/each}
+        {#if errView.failure}
+          <!-- 公式の CLI が答えた失敗のコード(訳さない) -->
+          <p class="detail">{t('cf.err.failureCode')}<code class="fcode" translate="no">{errView.failure}</code></p>
+        {/if}
         {#if errView.retry}<p class="detail">{errView.retry}</p>{/if}
         {#if errView.state}<p class="detail">{errView.state}</p>{/if}
+        {#if errView.hint}<p class="detail">{errView.hint}</p>{/if}
         {#if errView.paths.length}
           <!-- 該当するファイル(git の未コミットの変更など)。元に戻していないパスとは別の見出しで出す -->
           <p class="detail">{errView.pathsHead}</p>
@@ -350,10 +382,18 @@
         <dt>{t('cf.upd.version')}</dt>
         <dd>
           <p class="vline">
-            <!-- git の更新はコミットの範囲(abc1234..def5678)、ほか(取り消しを含む)は今の版 → 後の版 -->
-            {#if gitUpdate}{@render rangeLine(u.from, u.to)}{:else}{@render versionLine(u.from, u.to)}{/if}
+            <!-- git の更新はコミットの範囲(abc1234..def5678)、ほか(取り消しを含む)は今の版 → 後の版。
+                 公式の CLI のプラグインで新しい版を acm が知らないときは、手元の版だけ -->
+            {#if gitUpdate}{@render rangeLine(u.from, u.to)}{:else if u.to}{@render versionLine(u.from, u.to)}{:else}<span
+                class="ver"
+                translate="no">{u.from}</span
+              >{/if}
             {#if u.commits}<span class="note">{u.commits.count === 1 ? t('cf.upd.commitsOne') : t('cf.upd.commits', { n: u.commits.count })}</span>{/if}
           </p>
+          {#if cliUpdate}
+            <!-- 手元の marketplace の写しの版は「違う版」で、CLI が入れる版とは限らない。知らなければそう言う -->
+            <p class="note">{u.to ? t('cf.upd.toFromCopy') : t('cf.upd.toUnknown')}</p>
+          {/if}
           {#if u.commits?.list.length}
             <!-- コミットの題は外部の文なので訳さない(サーバーが最大 50 件を 1 行ずつに整えて送る) -->
             <ol class="commits" translate="no">
@@ -401,6 +441,12 @@
           </ol>
           <!-- 設定ファイルを書かないこと・結果を確かめることは、サーバーの補足が言う。ここでは重ならない事実だけ -->
           <p class="note">{t('cf.commandsNote')}</p>
+          {#if cliUpdate}
+            <!-- 作業フォルダーは空の ~/.acm/run(CLI の範囲の自動判定と、信頼したフォルダーの判定を避ける)。
+                 承認の要るコマンドを acm は承認しない(-y・--accept-command を付けない。docs/PLAN.md の P5 のユーザーの判断) -->
+            {#if plan.commands.some((c) => c.cwd)}<p class="note">{t('cf.upd.cwdRun')}</p>{/if}
+            {#if u?.method === 'claudePlugin'}<p class="note">{t('cf.upd.noAccept')}</p>{/if}
+          {/if}
           {#if gitFastForward}<p class="note">{t('cf.upd.ffOnly')}</p>{/if}
           {#if git}
             <!-- フックと fsmonitor は止める(作業ツリーにあるフックの名前は、サーバーの中身の注意が言う) -->
@@ -412,6 +458,39 @@
       {#if changesShown}
       <dt>{u || gitUndo ? t('cf.upd.changes') : t('cf.files')}</dt>
       <dd>
+        {#if cliUpdate}
+          <!-- 公式の CLI が書き換える予想(acm は書かない)。サーバーが送らなければ、ハーネスごとの一般の文 -->
+          <div class="cli">
+            <p class="fhead"><span class="fname">{t('cf.predicted')}</span></p>
+            {#if pu?.writes.length}
+              <ul class="writes">
+                {#each pu.writes as w, i (i)}<li><span class="path strong" translate="no">{w.path}</span><span class="note">{tx(w.what)}</span></li>{/each}
+              </ul>
+            {:else}
+              <p class="note">{t(cliHarness === 'copilot' ? 'cf.upd.cliWritesCopilot' : 'cf.upd.cliWritesClaude')}</p>
+            {/if}
+            {#if pu?.copied.length}
+              <p class="note">{t('cf.upd.copied')}</p>
+              <ul class="plist" translate="no">{#each pu.copied as p, i (i)}<li>{p}</li>{/each}</ul>
+            {/if}
+            {#if u?.method === 'copilotPlugin'}
+              {#if pu?.cleanup?.length}
+                <!-- Copilot の CLI は、どのコマンドでも directory の marketplace のプラグインの写しを片付ける(実測)。
+                     一覧から消えうるものは錆色の注意で名前を出す -->
+                <div class="warn">
+                  <Icon name="alert" size={13} />
+                  <div>
+                    <p>{t('cf.upd.cleanup')}</p>
+                    <ul class="plist" translate="no">{#each pu.cleanup as n, i (i)}<li>{n}</li>{/each}</ul>
+                  </div>
+                </div>
+              {:else if !pu}
+                <!-- 片付けうるプラグインをサーバーが言わないときは、起こりうることだけを言う -->
+                <p class="note">{t('cf.upd.cleanupMaybe')}</p>
+              {/if}
+            {/if}
+          </div>
+        {/if}
         {#if gitUpdate && g?.toplevel && !u?.folder}
           <!-- git の作業ツリー(ファイルの一覧はサーバーが送るときだけ。下に、同じ作業ツリーの資産とほかのファイルの数) -->
           <p class="fhead"><span class="fname">{t('cf.upd.worktree')}</span><span class="path" translate="no">{g.toplevel}</span></p>
@@ -512,30 +591,47 @@
       </dd>
       {/if}
 
-      {#if u?.network.length}
+      {#if u?.network.length || cliUpdate}
         <!-- 通信: どこへ・何を・何回(git と CLI は acm の許可リストの外へ接続する)。git が計画を作るときに取得済みで、
              .git にオブジェクトだけを書いたことは、サーバーの文(what と中身の注意)が言う。この PC の上のリモートでは、
-             サーバーは通信の段を送らない -->
+             サーバーは通信の段を送らない。公式の CLI の計画では、接続先を決めるのは CLI なので、サーバーが送らなくても
+             ハーネスごとの一般の文で段を出す -->
         <dt>{t('cf.upd.network')}</dt>
         <dd>
-          <ul class="net">
-            {#each u.network as n, i (i)}
-              <li>
-                <span class="path strong" translate="no">{n.host}</span><span>{tx(n.what)}</span>{#if n.count != null}<span class="note num"
-                    >{n.count === 1 ? t('cf.upd.once') : t('cf.upd.times', { n: n.count })}</span
-                  >{/if}
-              </li>
-            {/each}
-          </ul>
+          {#if u?.network.length}
+            <ul class="net">
+              {#each u.network as n, i (i)}
+                <li>
+                  <span class="path strong" translate="no">{n.host}</span><span>{tx(n.what)}</span>{#if n.count != null}<span class="note num"
+                      >{n.count === 1 ? t('cf.upd.once') : t('cf.upd.times', { n: n.count })}</span
+                    >{/if}
+                </li>
+              {/each}
+            </ul>
+            {#if cliUpdate}<p class="note">{t('cf.upd.netCli')}</p>{/if}
+          {:else}
+            <p>{t(cliHarness === 'copilot' ? 'cf.upd.netCopilot' : 'cf.upd.netClaude')}</p>
+          {/if}
           {#if outside}<p class="note">{t('cf.upd.outside')}</p>{/if}
         </dd>
       {/if}
 
       <!-- git の設定(名前と範囲)とフックの名前は、サーバーが中身の注意の文にして送る(値は出さない) -->
 
-      {#if u?.cautions.length}
+      {#if cliUpdate || u?.cautions.length}
         <dt>{t('cf.upd.cautions')}</dt>
-        <dd><ul class="notes">{#each u.cautions as c, i (i)}<li>{tx(c)}</li>{/each}</ul></dd>
+        <dd>
+          <ul class="notes">
+            {#if cliUpdate}
+              <!-- 公式の CLI の更新が持ち込みうるもの(docs/PLAN.md の P5 のユーザーの判断: 確認の画面で先に見せる)。どのプラグインにも当てはまるので、画面の文で言う。
+                   失敗でも警告でもないので錆色にせず、先頭の 1 文を墨にして読ませる -->
+              <li class="lead">{t('cf.upd.brings')}</li>
+              <li>{t('cf.upd.bringsStart', { name: HARNESS_NAME[cliHarness] })}</li>
+              <li>{t('cf.upd.bringsUnchecked')}</li>
+            {/if}
+            {#each u?.cautions ?? [] as c, i (i)}<li>{tx(c)}</li>{/each}
+          </ul>
+        </dd>
       {/if}
 
       {#if plan.notes.length}
@@ -978,6 +1074,45 @@
   .plist.names .note {
     font-weight: 400;
     margin-top: 0;
+  }
+  /* ---- 公式の CLI でのプラグインの更新(P5 段 3) ---- */
+  .cli + .files:not(:empty) {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--hair);
+  }
+  /* CLI が書き換える予想: パス(等幅の太字)の下に、何が変わるか */
+  .writes {
+    list-style: none;
+    margin: 2px 0 0;
+    padding: 0;
+  }
+  .writes li {
+    padding: 2px 0;
+    overflow-wrap: anywhere;
+  }
+  .writes li + li {
+    border-top: 1px solid var(--hair);
+  }
+  .writes .path,
+  .writes .note {
+    display: block;
+  }
+  .writes .note {
+    margin-top: 0;
+  }
+  /* 中身の注意の先頭(持ち込まれうるもの)は墨で読ませる。錆色にはしない */
+  .notes li.lead {
+    color: var(--ink);
+  }
+  /* 公式の CLI が答えた失敗のコード */
+  .fcode {
+    margin-left: 6px;
+    padding: 0 4px;
+    font: var(--fs-1) / 1.6 var(--mono);
+    background: var(--label);
+    border: 1px solid var(--hair);
+    overflow-wrap: anywhere;
   }
   .actions {
     display: flex;

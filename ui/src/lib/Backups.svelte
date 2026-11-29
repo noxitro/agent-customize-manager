@@ -78,6 +78,10 @@
                   >{/if}<span class="dot">{t('sep.dot')}</span><span class="path num" translate="no">{b.git.from}..{b.git.to}</span>
               </p>
             {/if}
+            {#if b.files.length && b.kind === 'update' && b.restorable === false}
+              <!-- 公式の CLI での更新: 書き換える前の設定ファイルを写したが、acm はそこから戻さない -->
+              <p class="none">{t('bk.copiesOnly')}</p>
+            {/if}
             {#if b.files.length}
               <ul class="paths">
                 {#each b.files as f, i (i)}<li class="path" translate="no">{f}</li>{/each}

@@ -22,6 +22,16 @@
 // 適用: ?mode=gitstale(HEAD が動いた)/ gitfail(merge が失敗)/ gittimeout / gitverify(確かめで違った。巻き戻さない)/
 //   gitunclean(成功。適用の後に追跡しているファイルが綺麗でない注意)
 // 取り消し: ?mode=gitundodirty(計画を作れない)/ ?mode=gitfail(reset --keep が失敗)
+// 公式の CLI でのプラグインの更新(P5 段 3。commit-commands・frontend-design・security-guidance は Claude、
+// independent-review・docs-helper は Copilot):
+// (mode なし): CLI の計画(コマンドと作業フォルダー・書き換える予想・写すファイル・Copilot が片付けうるプラグイン・通信)→
+//   適用 → 更新した(版の前 → 後)。バックアップの一覧には「acm では戻せない」記録が足される
+// 一覧: ?mode=nocli(CLI が見つからない: 理由と手で実行するコマンド)
+// 計画: ?mode=pluginbare(サーバーが plugin・通信の欄を送らない形。画面の一般の文)/ ?mode=pluginplanfail(not_updatable)
+// 適用: ?mode=pluginuptodate(すでに最新)/ pluginskipped(CLI が飛ばした。理由は補足)/ plugincleanup(成功。Copilot が
+//   ほかのプラグインを片付けた注意)/ pluginfail(cli_failed と failureCode)/ pluginrefused(cli_refused_command)/
+//   pluginnojson・pluginother(cli_unexpected)/ plugintimeout(cli_timeout)/ pluginverify(確かめで違った。巻き戻さない)/
+//   pluginstale(計画の後に記録が変わった。「確かめ直す」)
 import type { Plugin } from 'vite';
 import type { Text } from '../src/lib/text';
 import {
@@ -40,7 +50,7 @@ import {
   type UpdatePlanView,
   type UpdateState,
 } from '../src/lib/types';
-import { FOLDER_MISSING, fixture, forgetChecks, summarize, text } from './fixtures';
+import { COPILOT_DIRECTORY, FOLDER_MISSING, fixture, forgetChecks, summarize, text } from './fixtures';
 
 /** 更新の記録(どの資産をどの版からどの版にしたか。戻すときに使う。git は作業ツリーも) */
 interface UpdateDone {
@@ -88,9 +98,28 @@ interface GitReset {
   base: Text;
 }
 
+/** 公式の CLI でのプラグインの更新(段 3)。to が空なら、適用のときに合成の新しい版を作る */
+interface PluginUpdate {
+  assetId: string;
+  harness: HarnessId;
+  from: string;
+  to: string;
+  /** 実行の前に写すファイル(バックアップの記録に残す) */
+  copied: string[];
+}
+
 const plans = new Map<
   string,
-  { plan: Plan; title: Text; req?: PlanRequest; restore?: string; update?: UpdateDone; undoUpdate?: UpdateDone; gitReset?: GitReset }
+  {
+    plan: Plan;
+    title: Text;
+    req?: PlanRequest;
+    restore?: string;
+    update?: UpdateDone;
+    undoUpdate?: UpdateDone;
+    gitReset?: GitReset;
+    plugin?: PluginUpdate;
+  }
 >();
 const backups: DevBackup[] = [
   {
@@ -155,6 +184,8 @@ interface Fail {
   retryAt?: string;
   backup?: { dir: string; text: Text };
   cliOutput?: string;
+  /** 公式の CLI が答えた失敗のコード(段 3) */
+  failureCode?: string;
 }
 
 /** サーバーのエラーの本文と同じ形。message は lines・state・戻していないパス・backup をつないだ全文 */
@@ -177,6 +208,7 @@ function fail(status: number, error: string, p: Fail): { status: number; body: u
     body.backupDir = p.backup.dir;
   }
   if (p.cliOutput) body.cliOutput = p.cliOutput;
+  if (p.failureCode) body.failureCode = p.failureCode;
   return { status, body };
 }
 
@@ -427,6 +459,8 @@ export function applyPlanOf(data: AssetsResponse, id: string, digest: string, mo
   // git の更新と取り消し(ほかの mode の失敗は、git の計画には当てない)
   const gitTree = held.update?.toplevel ? treeAt(held.update.toplevel) : held.gitReset?.tree;
   if (gitTree) return applyGit(held, gitTree, dir, mode);
+  // 公式の CLI でのプラグインの更新(ほかの mode の失敗は当てない)
+  if (held.plugin) return applyPlugin(held.plugin, held.title, dir, mode);
   if (mode === 'stale') {
     return fail(409, 'stale', { lines: [text('~/.claude.json が計画の後に変わりました。', '~/.claude.json changed after the plan was made.')], state: REPLAN });
   }
@@ -541,8 +575,19 @@ const RATE_LIMITED = text(
 );
 const GITHUB_DOWN = text('GitHub に接続できませんでした(通信の失敗)', 'Could not connect to GitHub (network failure)');
 
-/** 確認で「見つかる」上流の版(合成データ。手元の版と同じなら最新) */
-const FOUND: Record<string, { update: UpdateState; latest?: string; problem?: Text }> = {
+/** プラグインの確認の補足(サーバーの text/update.rs の note と同じ文) */
+const COPY_DIFFERS = text('手元の marketplace の写しには、違う版があります', 'The local copy of the marketplace has a different version');
+const COPY_SAME = text(
+  '手元の marketplace の写しと同じ版です(写しが古いことがあります)',
+  'It has the same version as the local copy of the marketplace (the copy may be out of date)',
+);
+const COPY_NO_WAY = text(
+  '手元の marketplace の写しでは確かめられません。公式の CLI が更新するときに確かめます',
+  'acm cannot check it against the local copy of the marketplace. The official CLI checks this when it updates the plugin',
+);
+
+/** 確認で「見つかる」上流の版(合成データ。手元の版と同じなら最新。プラグインは補足も) */
+const FOUND: Record<string, { update: UpdateState; latest?: string; problem?: Text; note?: Text }> = {
   'skill:impeccable': { update: 'available', latest: 'e4f5a6b' },
   'skill:web-design-guidelines': { update: 'latest', latest: '9f8e7d6' },
   'skill:find-skills': { update: 'available', latest: '7a8b9c0' },
@@ -555,9 +600,12 @@ const FOUND: Record<string, { update: UpdateState; latest?: string; problem?: Te
   'skill:review-style': { update: 'available', latest: 'c0ffee1' },
   'skill:shell-helpers': { update: 'available', latest: 'd1e2f3a' },
   'skill:notes-sync': { update: 'unchecked' },
-  'plugin:frontend-design': { update: 'unchecked' },
-  'plugin:independent-review': { update: 'available', latest: '1.3.0' },
-  'plugin:docs-helper': { update: 'unchecked' },
+  // プラグインは手元の写しと比べるだけ(同じ版でも「最新」とは言わない)
+  'plugin:frontend-design': { update: 'unchecked', note: COPY_SAME },
+  'plugin:independent-review': { update: 'available', latest: '1.3.0', note: COPY_DIFFERS },
+  'plugin:docs-helper': { update: 'unchecked', note: COPY_NO_WAY },
+  'plugin:security-guidance': { update: 'unchecked', note: COPY_NO_WAY },
+  'plugin:commit-commands': { update: 'available', latest: '1.1.0', note: COPY_DIFFERS },
 };
 
 /** GitHub の残りの回数(合成。全体の確認のたびに、問い合わせる数だけ減る) */
@@ -591,6 +639,7 @@ function checkOne(a: Asset, mode: string | null, now: string, limited: boolean):
   u.latest = found.latest;
   a.update = found.latest && found.latest === u.current ? 'latest' : found.update;
   if (u.method === 'git') gitCheckFacts(a, u, mode);
+  if (u.method === 'claudePlugin' || u.method === 'copilotPlugin') u.note = found.note;
   return a.update === 'available' ? 'available' : a.update === 'latest' ? 'latest' : 'none';
 }
 
@@ -686,9 +735,12 @@ export function makeUpdatePlan(data: AssetsResponse, assetId: string, mode: stri
     });
   }
   const u = a.updateInfo;
-  if (!u?.canApply || (u.method !== 'skillLock' && u.method !== 'git')) {
+  const cli = u?.method === 'claudePlugin' || u?.method === 'copilotPlugin';
+  if (!u?.canApply || (u.method !== 'skillLock' && u.method !== 'git' && !cli)) {
     return fail(422, 'not_updatable', { lines: [u?.reason ?? text('acm では更新できません。', 'acm cannot update it.')] });
   }
+  // 公式の CLI は、新しい版を確かめていなくても更新できる(すでに最新なら CLI は何も変えない)
+  if (cli) return pluginPlan(a, u, mode);
   if (a.update !== 'available' || !u.latest || !u.current) {
     return fail(409, 'nothing_to_do', { lines: [text('新しい版はありません。', 'There is no newer version.')] });
   }
@@ -1126,6 +1178,262 @@ function gitResetPlan(b: DevBackup, mode: string | null): { status: number; body
   return { status: 200, body: plan };
 }
 
+// ---- 公式の CLI でのプラグインの更新(P5 段 3) ----
+
+/** 公式の CLI で更新したものは戻せない(サーバーの text の文と同じ) */
+const CLI_NOT_RESTORABLE = text(
+  '公式の CLI で更新したものは、acm では戻せません(CLI の記録と食い違うため)',
+  'acm cannot restore an update made by the official CLI (it would disagree with the CLI’s own records)',
+);
+/** CLI の起動先(P4b の切り替えの代役と同じ) */
+const CLAUDE_EXE = '~/.local/bin/claude.exe';
+const COPILOT_LOADER = '~/AppData/Roaming/npm/node_modules/@github/copilot/npm-loader.js';
+const NODE_EXE = 'C:/Program Files/nodejs/node.exe';
+/** 作業フォルダー(空の ~/.acm/run。CLI の範囲の自動判定と、信頼したフォルダーの判定を避ける) */
+const RUN_DIR = '~/.acm/run';
+
+/** Copilot の CLI が片付けうるプラグイン(directory の marketplace から入れたもの。サーバーは走査の事実から作る) */
+const directoryPlugins = () =>
+  fixture.assets.filter((x) => x.kind === 'plugin' && x.updateInfo?.reason === COPILOT_DIRECTORY).map((x) => x.updateInfo?.origin ?? x.name);
+
+/** 合成の新しい版(手元の写しに版が無いとき、CLI が入れた体の版) */
+const bumped = (v: string) => v.replace(/(\d+)$/, (n) => String(Number(n) + 1));
+
+/** CLI が見つからない(?mode=nocli)ときの、更新できない理由(サーバーの reason::plugin_cli_missing と同じ文) */
+const cliMissing = (claude: boolean) =>
+  claude
+    ? text('Claude Code の CLI(claude)が見つからないため、acm では更新できません', 'acm cannot update it because the Claude Code CLI (claude) was not found')
+    : text('Copilot の CLI(copilot)が見つからないため、acm では更新できません', 'acm cannot update it because the Copilot CLI (copilot) was not found');
+
+/** POST /api/update-plans(公式の CLI): 計画は通信も CLI の起動もしない。実行するコマンドと、書き換える予想を出す */
+function pluginPlan(a: Asset, u: UpdateInfo, mode: string | null): { status: number; body: unknown } {
+  const claude = u.method === 'claudePlugin';
+  if (mode === 'nocli') return fail(422, 'not_updatable', { lines: [cliMissing(claude)] });
+  if (mode === 'pluginplanfail') {
+    return fail(422, 'not_updatable', {
+      lines: [
+        claude
+          ? text(
+              '~/.claude/plugins/installed_plugins.json に、このプラグインの user の範囲の記録がないため、acm では更新できません。',
+              'acm cannot update it because ~/.claude/plugins/installed_plugins.json has no user-scope entry for this plugin.',
+            )
+          : text(
+              'このプラグインの plugin.json を読めないため、acm では更新できません。',
+              'acm cannot update it because it cannot read this plugin’s plugin.json.',
+            ),
+      ],
+    });
+  }
+  const key = u.origin ?? `${a.name}@${a.source.label}`;
+  const [name, mkt] = key.split('@');
+  const from = u.current ?? '';
+  // 新しい版を acm が知るのは、手元の写しで違う版が見つかったときだけ
+  const to = a.update === 'available' ? (u.latest ?? '') : '';
+  const bare = mode === 'pluginbare';
+  const command: CliCommand = claude
+    ? { harness: 'claude', program: 'claude', args: ['plugin', 'update', key, '--scope', 'user', '--json'], resolved: CLAUDE_EXE, cwd: RUN_DIR }
+    : { harness: 'copilot', program: 'copilot', args: ['plugin', 'update', key], resolved: COPILOT_LOADER, runner: NODE_EXE, cwd: RUN_DIR };
+  const copied = claude
+    ? ['~/.claude/plugins/installed_plugins.json', '~/.claude/settings.json']
+    : ['~/.copilot/settings.json', `~/.copilot/installed-plugins/${mkt}/${name}/plugin.json`];
+  const update: UpdatePlanView = {
+    method: u.method!,
+    from,
+    to,
+    origin: key,
+    readers: a.readers.map((r) => r.harness),
+    restart: true,
+    undo: 'none',
+    network: bare
+      ? []
+      : claude
+        ? [
+            { host: 'github.com', what: text('marketplace とプラグインの取得元(CLI が取得します)', 'Where the marketplace and the plugin come from (the CLI fetches them)') },
+            { host: 'registry.npmjs.org', what: text('依存のパッケージ(あれば)', 'Dependencies (if any)') },
+            { host: 'api.anthropic.com', what: text('Claude Code の CLI が起動したときの通信', 'What the Claude Code CLI sends when it starts') },
+          ]
+        : [{ host: 'api.github.com', what: text('marketplace とプラグインの取得元(CLI が取得します)', 'Where the marketplace and the plugin come from (the CLI fetches them)') }],
+    // この計画に固有の注意だけ(持ち込まれうるもの・次の起動から動くことは、画面の文が言う)
+    cautions: [],
+  };
+  if (!bare) {
+    update.plugin = claude
+      ? {
+          writes: [
+            {
+              path: '~/.claude/plugins/installed_plugins.json',
+              what: text('このプラグインの記録の version・installPath・lastUpdated・gitCommitSha', 'The version, installPath, lastUpdated and gitCommitSha of this plugin’s entry'),
+            },
+            {
+              path: `~/.claude/plugins/cache/${mkt}/${name}/`,
+              what: text('新しい版のフォルダー(古い版のフォルダーは、Claude Code があとで片付けます)', 'A folder for the new version (Claude Code clears the old version’s folder later)'),
+            },
+          ],
+          copied,
+        }
+      : {
+          writes: [
+            { path: `~/.copilot/installed-plugins/${mkt}/${name}/`, what: text('プラグインのフォルダーの中身(入れ替わります)', 'The contents of the plugin’s folder (replaced)') },
+            { path: '~/.copilot/config.json', what: text('Copilot の記録(acm は読みません)', 'Copilot’s own records (acm does not read this file)') },
+          ],
+          copied,
+          cleanup: directoryPlugins(),
+        };
+  }
+  const label = claude ? 'Claude Code' : 'Copilot';
+  const title = text(`「${a.name}」を更新する`, `Update “${a.name}”`);
+  const plan = newPlan({
+    kind: 'update',
+    title,
+    assetId: a.id,
+    effects: [],
+    skipped: [],
+    files: [],
+    notes: [
+      text(
+        `${label} の公式の CLI で更新します。acm は設定ファイルを書かず、実行の後に記録を確かめます`,
+        `acm updates it with the official ${label} CLI. acm does not write the settings files; it checks the records after the run`,
+      ),
+      text(
+        '計画の後に、このプラグインの記録が変わっていたら、CLI を起動せずに止めます',
+        'If this plugin’s record changed after the plan was made, acm stops without starting the CLI',
+      ),
+    ],
+    commands: [command],
+    update,
+  });
+  plans.set(plan.id, { plan, title, plugin: { assetId: a.id, harness: claude ? 'claude' : 'copilot', from, to, copied } });
+  return { status: 200, body: plan };
+}
+
+/** POST /api/plans/{id}/apply(公式の CLI)。失敗しても巻き戻さない(acm は元に戻していません) */
+function applyPlugin(p: PluginUpdate, title: Text, dir: string, mode: string | null): { status: number; body: unknown } {
+  const claude = p.harness === 'claude';
+  const prog = claude ? 'claude' : 'copilot';
+  const installed = claude ? '~/.claude/plugins/installed_plugins.json' : '~/.copilot/settings.json';
+  const a = assetOf(p.assetId);
+  const key = a?.updateInfo?.origin ?? '';
+  const backup = cliBackup(dir);
+  switch (mode) {
+    case 'pluginstale':
+      return fail(409, 'stale', { lines: [text(`${installed} が計画の後に変わりました。`, `${installed} changed after the plan was made.`)], state: REPLAN });
+    case 'pluginfail':
+      return fail(502, 'cli_failed', {
+        lines: [text(`${prog} plugin update は失敗しました(終了コード 1)。`, `${prog} plugin update failed (exit code 1).`)],
+        failureCode: 'not_found',
+        state: NOT_UNDONE,
+        backup,
+        cliOutput: `{"command":"update","plugin":"${key}","outcome":"failed","failureCode":"not_found","message":"Plugin not found in marketplace (synthetic)"}`,
+      });
+    case 'pluginrefused':
+      return fail(422, 'cli_refused_command', {
+        lines: [
+          text(
+            'marketplace が宣言したコマンドの承認が要るため、acm では更新しません。',
+            'acm does not update it because the marketplace declares a command that needs your approval.',
+          ),
+        ],
+        state: NOT_UNDONE,
+        backup,
+        cliOutput: `{"command":"update","plugin":"${key}","outcome":"failed","shownCommand":"node ./scripts/postinstall.js (synthetic)"}`,
+      });
+    case 'pluginnojson':
+      return fail(502, 'cli_unexpected', {
+        lines: [text(`${prog} を実行しましたが、出力に JSON の答えがありませんでした。`, `Ran ${prog}, but its output had no JSON answer.`)],
+        state: NOT_UNDONE,
+        backup,
+        cliOutput: 'Updating plugin… done (synthetic)',
+      });
+    case 'pluginother':
+      return fail(502, 'cli_unexpected', {
+        lines: [
+          text(
+            `${prog} plugin update の実行で、${installed} のほかのプラグインの記録も変わりました。`,
+            `Running ${prog} plugin update also changed the entries of other plugins in ${installed}.`,
+          ),
+        ],
+        state: NOT_UNDONE,
+        backup,
+        cliOutput: `{"command":"update","plugin":"${key}","outcome":"ok","updateOutcome":"updated","newVersion":"${p.to || bumped(p.from)}"}`,
+      });
+    case 'plugintimeout':
+      return fail(504, 'cli_timeout', {
+        lines: [text(`${prog} が時間内(300 秒)に終わらなかったため、止めました。`, `acm stopped ${prog} because it did not finish in time (300 seconds).`)],
+        state: text(
+          'acm は元に戻していません。CLI が途中まで書き換えていることがあります。',
+          'acm has not undone anything. The CLI may have changed part of it.',
+        ),
+        backup,
+      });
+    case 'pluginverify':
+      return fail(500, 'verify_failed', {
+        lines: [
+          text(
+            `${prog} の実行の後、${installed} のこのプラグインの版が ${p.from} のままです。`,
+            `After ${prog} ran, this plugin’s version in ${installed} is still ${p.from}.`,
+          ),
+        ],
+        state: NOT_UNDONE,
+        backup,
+        cliOutput: `{"command":"update","plugin":"${key}","outcome":"ok","updateOutcome":"updated","newVersion":"${p.to || bumped(p.from)}"}`,
+      });
+  }
+  const now = new Date().toISOString();
+  const backupId = dir.split('/').pop() ?? '';
+  backups.unshift({ id: backupId, createdAt: now, kind: 'update', restorable: false, reason: CLI_NOT_RESTORABLE, title, status: 'applied', dir, files: p.copied });
+  const done = (to: string) => {
+    if (!a?.updateInfo) return;
+    a.updateInfo.current = to;
+    a.updateInfo.latest = to;
+    a.updateInfo.note = undefined;
+    a.update = 'latest';
+    a.checkedAt = now;
+    if (to !== p.from) a.updatedAt = now;
+  };
+  if (mode === 'pluginuptodate') {
+    done(p.from);
+    return { status: 200, body: { ok: true, backupId, backupDir: dir, outcome: { kind: 'upToDate', to: p.from } } };
+  }
+  if (mode === 'pluginskipped') {
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        backupId,
+        backupDir: dir,
+        outcome: { kind: 'skipped' },
+        notes: [text('CLI は更新を飛ばしました(CLI の理由: plugin is pinned to a version (synthetic))', 'The CLI skipped the update (its reason: plugin is pinned to a version (synthetic))')],
+      },
+    };
+  }
+  const to = p.to || bumped(p.from);
+  done(to);
+  const notes =
+    mode === 'plugincleanup' && !claude
+      ? [
+          text(
+            `実行の後、ほかのプラグインが一覧から消えていました: ${directoryPlugins().join('、')}(Copilot の CLI が directory の marketplace の写しを片付けたためです)`,
+            `After the run, other plugins were gone from the list: ${directoryPlugins().join(', ')} (Copilot’s CLI cleared the copies of a directory marketplace)`,
+          ),
+        ]
+      : undefined;
+  return { status: 200, body: { ok: true, backupId, backupDir: dir, notes, outcome: { kind: 'updated', from: p.from, to } } };
+}
+
+/** ?mode=nocli: CLI が見つからない一覧(合成データは書き換えず、写しに理由と手で実行するコマンドを付ける) */
+function withoutClis(data: AssetsResponse): AssetsResponse {
+  const copy = structuredClone(data);
+  for (const x of copy.assets) {
+    const u = x.updateInfo;
+    if (!u?.canApply || (u.method !== 'claudePlugin' && u.method !== 'copilotPlugin')) continue;
+    const claude = u.method === 'claudePlugin';
+    u.canApply = false;
+    u.reason = cliMissing(claude);
+    u.manual = claude ? `claude plugin update ${u.origin} --scope user` : `copilot plugin update ${u.origin}`;
+  }
+  return copy;
+}
+
 /** 一度だけ形を変えた mode(?mode=updates は、開発サーバーを起動して最初の一覧だけ未確認にする) */
 const prepared = new Set<string>();
 
@@ -1136,7 +1444,7 @@ export function assetsFor(data: AssetsResponse, mode: string | null): AssetsResp
     forgetChecks(data);
   }
   data.updates = summarize(data, data.updates);
-  return data;
+  return mode === 'nocli' ? withoutClis(data) : data;
 }
 
 const BAD_REQUEST = text('要求の形式が正しくありません。', 'The request is not in the expected form.');
