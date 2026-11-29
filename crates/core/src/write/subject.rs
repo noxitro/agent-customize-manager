@@ -15,11 +15,16 @@
 //! read such a backup by its Japanese title. The restore of an update keeps
 //! the update in `update_base` and writes its Japanese title as
 //! `legacy_title` too, which is what older versions show.
+//!
+//! A marketplace's command (stage M) has one too ([`MarketSubject`]); acm
+//! does not restore its backup, and older versions read it by its title.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::market::manage::{MarketAction, Readd};
+use crate::market::model::MarketSourceKind;
 use crate::model::{HarnessId, UpdateMethod};
 use crate::text::{self, Sep, Text};
 
@@ -116,6 +121,79 @@ impl UpdateSubject {
     }
 }
 
+/// A marketplace added, removed, or a list asked for, by a harness's
+/// official CLI (stage M). acm does not restore its backup; older versions
+/// of acm do not know it, read the backup by its Japanese title and find
+/// nothing to restore (no entries).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketSubject {
+    pub harness: HarnessId,
+    pub action: MarketAction,
+    /// Not known before the run for a remote source. Never translated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The source's kind (none for a list).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<MarketSourceKind>,
+    /// The source for the person: the URL masked, a path in the `~` form
+    /// with user folder names hidden. Never translated.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_shown: String,
+    /// A removal: how to add it again, only from a source that passed the
+    /// input check ([`Readd`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readd: Option<Readd>,
+    /// Copilot's `--force`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+    /// The plugins the removal takes along (`name@marketplace`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+}
+
+impl MarketSubject {
+    pub fn title(&self) -> Text {
+        let harness = self.harness;
+        match (self.action, &self.name) {
+            (MarketAction::Add, Some(name)) => crate::text!(
+                "{harness} に marketplace「{name}」を追加する",
+                "Add the marketplace “{name}” to {harness}",
+                harness = harness,
+                name = name,
+            ),
+            (MarketAction::Add, None) => crate::text!(
+                "{harness} に marketplace({source})を追加する",
+                "Add a marketplace ({source}) to {harness}",
+                harness = harness,
+                source = self.source_shown,
+            ),
+            (MarketAction::Remove, Some(name)) if self.force => crate::text!(
+                "{harness} から marketplace「{name}」をプラグインごと削除する",
+                "Remove the marketplace “{name}” and its plugins from {harness}",
+                harness = harness,
+                name = name,
+            ),
+            (MarketAction::Remove, Some(name)) => crate::text!(
+                "{harness} から marketplace「{name}」を削除する",
+                "Remove the marketplace “{name}” from {harness}",
+                harness = harness,
+                name = name,
+            ),
+            (MarketAction::Remove, None) => crate::text!(
+                "{harness} から marketplace を削除する",
+                "Remove a marketplace from {harness}",
+                harness = harness,
+            ),
+            (MarketAction::List, _) => crate::text!(
+                "{harness} に marketplace の一覧を問い合わせる",
+                "Ask {harness} for its list of marketplaces",
+                harness = harness,
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Subject {
@@ -141,6 +219,8 @@ pub enum Subject {
     },
     /// An update (P5).
     Update(UpdateSubject),
+    /// A marketplace's command (stage M).
+    Market(MarketSubject),
 }
 
 fn one() -> u32 {
@@ -207,6 +287,7 @@ impl Subject {
         match self {
             Subject::Toggle(t) => t.title(),
             Subject::Update(u) => u.title(),
+            Subject::Market(m) => m.title(),
             Subject::Restore {
                 base,
                 depth,
@@ -281,6 +362,15 @@ impl Subject {
                 depth: (*depth).max(1).saturating_add(1),
                 legacy_title: legacy_title.clone(),
                 update_base: update_base.clone(),
+            },
+            // acm does not restore a marketplace's backup (its plan is
+            // refused before); its title, as for an unknown subject.
+            Some(Subject::Market(m)) => Subject::Restore {
+                of_id,
+                base: None,
+                depth: 1,
+                legacy_title: Some(m.title().ja().to_string()),
+                update_base: None,
             },
             None => Subject::Restore {
                 of_id,
@@ -437,6 +527,95 @@ mod tests {
         // Update titles are not read back from text (every update has a
         // subject).
         assert_eq!(Subject::from_legacy_title(lock.title().ja()), None);
+    }
+
+    fn market(action: MarketAction, name: Option<&str>, force: bool) -> MarketSubject {
+        MarketSubject {
+            harness: HarnessId::Claude,
+            action,
+            name: name.map(str::to_string),
+            source_kind: Some(MarketSourceKind::Github),
+            source_shown: "owner/repo".into(),
+            readd: None,
+            force,
+            removed: Vec::new(),
+        }
+    }
+
+    /// The titles of a marketplace's command (stage M), in both languages.
+    #[test]
+    fn market_titles_in_both_languages() {
+        let t = |s: MarketSubject| {
+            let t = Subject::Market(s).title();
+            (t.ja().to_string(), t.en().to_string())
+        };
+        assert_eq!(
+            t(market(MarketAction::Add, Some("tools"), false)),
+            (
+                "Claude Code に marketplace「tools」を追加する".into(),
+                "Add the marketplace “tools” to Claude Code".into()
+            )
+        );
+        assert_eq!(
+            t(market(MarketAction::Add, None, false)),
+            (
+                "Claude Code に marketplace(owner/repo)を追加する".into(),
+                "Add a marketplace (owner/repo) to Claude Code".into()
+            )
+        );
+        assert_eq!(
+            t(market(MarketAction::Remove, Some("tools"), false)).1,
+            "Remove the marketplace “tools” from Claude Code"
+        );
+        let mut force = market(MarketAction::Remove, Some("tools"), true);
+        force.harness = HarnessId::Copilot;
+        assert_eq!(
+            t(force),
+            (
+                "Copilot から marketplace「tools」をプラグインごと削除する".into(),
+                "Remove the marketplace “tools” and its plugins from Copilot".into()
+            )
+        );
+        let mut list = market(MarketAction::List, None, false);
+        list.harness = HarnessId::Copilot;
+        assert_eq!(t(list).1, "Ask Copilot for its list of marketplaces");
+        // Not read back from a title: every marketplace's backup has its
+        // subject; a restore of one keeps its Japanese title only.
+        let s = Subject::Market(market(MarketAction::Remove, Some("tools"), false));
+        assert_eq!(Subject::from_legacy_title(s.title().ja()), None);
+        let r = Subject::restore_of("id1", Some(&s), "ignored");
+        assert_eq!(
+            r.title().ja(),
+            "バックアップから戻す: Claude Code から marketplace「tools」を削除する"
+        );
+    }
+
+    #[test]
+    fn market_subjects_serialise() {
+        let mut s = market(MarketAction::Remove, Some("tools"), true);
+        s.removed = vec!["p@tools".into()];
+        let v = serde_json::to_value(Subject::Market(s.clone())).unwrap();
+        assert_eq!(v["type"], "market");
+        assert_eq!(v["harness"], "claude");
+        assert_eq!(v["action"], "remove");
+        assert_eq!(v["sourceKind"], "github");
+        assert_eq!(v["sourceShown"], "owner/repo");
+        assert_eq!(v["force"], true);
+        assert_eq!(v["removed"], serde_json::json!(["p@tools"]));
+        assert!(v.get("readd").is_none(), "{v}");
+        let back: Subject = serde_json::from_value(v).unwrap();
+        assert_eq!(back, Subject::Market(s));
+        // A list: no source, no name.
+        let v = serde_json::to_value(Subject::Market(MarketSubject {
+            source_kind: None,
+            source_shown: String::new(),
+            ..market(MarketAction::List, None, false)
+        }))
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"type": "market", "harness": "claude", "action": "list"})
+        );
     }
 
     #[test]

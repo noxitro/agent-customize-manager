@@ -265,7 +265,8 @@ pub struct UpdatePlanInfo {
     pub plugin: Option<plugins::PluginPlanInfo>,
 }
 
-/// How an applied update ended.
+/// How an applied update (or, stage M, a marketplace's command) ended
+/// ([`crate::write::engine::Outcome`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OutcomeKind {
@@ -274,6 +275,14 @@ pub enum OutcomeKind {
     UpToDate,
     /// The CLI skipped it (its reason is in the notes).
     Skipped,
+    /// A marketplace was added (stage M).
+    Added,
+    /// The marketplace was registered already: nothing changed.
+    AlreadyAdded,
+    /// A marketplace was removed.
+    Removed,
+    /// Copilot answered with its list of marketplaces.
+    Listed,
 }
 
 /// `ApplyResult.outcome`
@@ -536,7 +545,8 @@ fn not_an_update() -> WriteError {
 /// returns is handed to [`verify`].
 pub fn precheck(paths: &Paths, cmd: &CliCommand) -> Result<Before, WriteError> {
     match &cmd.expect {
-        Expect::Switch { .. } => Err(not_an_update()),
+        // A marketplace's command has its own (`crate::market::manage`).
+        Expect::Switch { .. } | Expect::Market(_) => Err(not_an_update()),
         Expect::GitFastForward { .. } | Expect::GitResetKeep { .. } => {
             git::precheck(paths, cmd).map(Before::Git)
         }
@@ -562,27 +572,40 @@ pub fn verify(
     }
 }
 
-/// The environment a command of an update (or a switch, P4b) runs with:
-/// git's own ([`Paths::git_env`], writing; git looks for the repository in
-/// its working tree only, [`git::tree_env`]) or the CLIs'
-/// ([`Paths::cli_env`]), in the command's folder. Claude Code also gets
-/// [`CLAUDE_ENV`].
+/// The environment a command of an update (or a switch, P4b, or a
+/// marketplace's command, stage M) runs with: git's own
+/// ([`Paths::git_env`], writing; git looks for the repository in its
+/// working tree only, [`git::tree_env`]), the CLIs' ([`Paths::cli_env`])
+/// or, for a marketplace, theirs with git kept quiet
+/// ([`Paths::market_cli_env`]), in the command's folder. Claude Code also
+/// gets [`CLAUDE_ENV`] ([`add_claude_env`]).
 pub fn env_for(paths: &Paths, cmd: &CliCommand) -> ChildEnv {
     let mut env = match &cmd.expect {
         Expect::GitFastForward { toplevel, .. } | Expect::GitResetKeep { toplevel, .. } => {
             git::tree_env(&paths.git_env(GitPhase::Write), toplevel)
         }
-        Expect::Switch { .. } | Expect::PluginUpdate { .. } => paths.cli_env(),
+        // `claude` gets `CLAUDE_ENV` there already.
+        Expect::Market(_) => paths.market_cli_env(&cmd.program),
+        Expect::Switch { .. } | Expect::PluginUpdate { .. } => {
+            let mut env = paths.cli_env();
+            add_claude_env(&mut env, &cmd.program);
+            env
+        }
     };
-    if cmd.program == "claude" {
+    env.cwd = cmd.cwd.clone();
+    env
+}
+
+/// Adds [`CLAUDE_ENV`] to `env` when `program` is `claude`: the one place
+/// every `claude` acm starts gets it from (switches, updates, marketplaces).
+pub fn add_claude_env(env: &mut ChildEnv, program: &str) {
+    if program == "claude" {
         env.vars.extend(
             CLAUDE_ENV
                 .iter()
                 .map(|(k, v)| (k.to_string(), std::ffi::OsString::from(v))),
         );
     }
-    env.cwd = cmd.cwd.clone();
-    env
 }
 
 /// What every `claude` acm starts gets on top of [`Paths::cli_env`] (the
@@ -614,12 +637,13 @@ pub fn run_failed(paths: &Paths, cmd: &CliCommand, e: &RunError) -> Text {
 
 /// The limits of a command's run. Its own time limit comes first; a test's
 /// (`Hooks::cli_timeout`) applies to commands without one. The official
-/// CLIs print their result last, so the end of their output is kept.
+/// CLIs print their result last (an update's, a marketplace's), so the end
+/// of their output is kept.
 pub fn limits_for(cmd: &CliCommand, test_timeout: Option<Duration>) -> RunLimits {
     let d = RunLimits::default();
     RunLimits {
         timeout: cmd.timeout.or(test_timeout).unwrap_or(d.timeout),
-        keep_tail: matches!(cmd.expect, Expect::PluginUpdate { .. }),
+        keep_tail: matches!(cmd.expect, Expect::PluginUpdate { .. } | Expect::Market(_)),
         ..d
     }
 }

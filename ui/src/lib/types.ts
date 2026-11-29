@@ -383,7 +383,7 @@ export interface Plan {
   id: string;
   /** 適用のときに送り返す。計画の中身と結びついている */
   digest: string;
-  kind: 'toggle' | 'restore' | 'update';
+  kind: 'toggle' | 'restore' | 'update' | 'market';
   title: Text;
   assetId?: string;
   enabled?: boolean;
@@ -400,6 +400,8 @@ export interface Plan {
   commands?: CliCommand[];
   /** 更新の計画の中身(kind が update のとき) */
   update?: UpdatePlanView;
+  /** marketplace の計画の中身(kind が market のとき。段 M) */
+  market?: MarketPlanView;
 }
 
 /** POST /api/plans/{id}/apply の成功時 */
@@ -409,8 +411,20 @@ export interface ApplyResult {
   backupDir: string;
   /** 結果についての注意(失敗ではない。CLI が飛ばした理由、Copilot が片付けたほかのプラグインなど) */
   notes?: Text[];
-  /** 更新の結果。upToDate: すでに最新だった / skipped: CLI が飛ばした(理由は notes。情報として出し、失敗にしない) */
-  outcome?: { kind: 'updated' | 'upToDate' | 'skipped'; from?: string; to?: string };
+  /**
+   * 更新と marketplace の操作の結果。upToDate: すでに最新だった / skipped: CLI が飛ばした(理由は notes。情報として出し、
+   * 失敗にしない)。段 M: added・alreadyAdded(すでに登録されていて何も変わっていない。錆色にしない)・removed・
+   * listed(Copilot が一覧を答えた)。name・marketplaceId・readd は marketplace のときだけ。readd は削除の後に
+   * もう一度追加するときに送り直す取得元(入力の検査を通ったものだけ。名前と取得元は訳さない)
+   */
+  outcome?: {
+    kind: 'updated' | 'upToDate' | 'skipped' | 'added' | 'alreadyAdded' | 'removed' | 'listed';
+    from?: string;
+    to?: string;
+    name?: string;
+    marketplaceId?: string;
+    readd?: { harness: HarnessId; source: string; gitRef?: string };
+  };
 }
 
 /**
@@ -425,7 +439,11 @@ export interface ApplyResult {
  * remote_moved: 計画の後にリモートが動いた(作り直せば通る)/ git_*: git の作業ツリーの状態 /
  * cli_refused_command: marketplace が宣言したコマンドの承認が要る(Claude の shownCommand。acm は承認しない)。
  * 公式の CLI でのプラグインの更新(段 3)の失敗は、P4b と同じ cli_failed(CLI の failureCode はサーバーの行の文に入る)・
- * cli_unexpected(答えの JSON が無い・ほかの記録も変わった)・cli_timeout
+ * cli_unexpected(答えの JSON が無い・ほかの記録も変わった)・cli_timeout。
+ * marketplace(段 M)の分は Rust の acm_core::model::MarketCode と 1 対 1: market_source_invalid: 取得元の形を受け付けない /
+ * market_name_invalid: CLI に渡せない名前 / market_reserved: 予約された名前 / market_exists: すでに登録されている /
+ * market_not_found: 行が今の一覧に無い(作り直せば通る)/ market_not_removable: acm では削除しない(行の理由あり)/
+ * market_has_plugins: Copilot が導入済みのプラグインを理由に断った。戻せないことは更新と同じ not_restorable
  */
 export type WriteErrorCode =
   | 'stale'
@@ -477,12 +495,20 @@ export type WriteErrorCode =
   | 'git_symlink'
   | 'git_filter'
   | 'git_shallow'
-  | 'cli_refused_command';
+  | 'cli_refused_command'
+  | 'market_source_invalid'
+  | 'market_name_invalid'
+  | 'market_reserved'
+  | 'market_exists'
+  | 'market_not_found'
+  | 'market_not_removable'
+  | 'market_has_plugins';
 
 export interface Backup {
   id: string;
   createdAt: string;
-  kind: 'toggle' | 'restore' | 'update';
+  /** market: 公式の CLI での marketplace の追加・削除・一覧の問い合わせ(段 M。restorable は偽で、reason が付く) */
+  kind: 'toggle' | 'restore' | 'update' | 'market';
   /** acm で戻せるか。無ければ戻せる(P5 より前のサーバー) */
   restorable?: boolean;
   /** 戻せない理由 */
@@ -611,6 +637,125 @@ export interface MarketSource {
   messages?: Text[];
   /** MCP Registry を先頭のページで打ち切ったとき */
   limited?: { pages: number; shown: number };
+  /** ハーネスの marketplace(プラグインの 3 つの掲載元だけ。段 M)。messages の文はそのまま */
+  markets?: Marketplace[];
+  /** marketplace を追加できるか(プラグインの 3 つの掲載元だけ) */
+  add?: MarketplaceAdd;
+  /** Copilot に一覧を問い合わせた結果(10 分持つ。問い合わせていなければ無い) */
+  cliList?: { ranAt: string; ok: boolean; problem?: Text };
+}
+
+// ---- marketplace の一覧と追加・削除(段 M)。Rust の acm_core::market::model・market::manage と 1 対 1 ----
+
+/** marketplace の取得元の種類。builtIn: Claude Code の組み込みの Directory / claudeai: claude.ai から同期 / unknown: acm が読まない種類 */
+export type MarketSourceKind = 'github' | 'git' | 'url' | 'directory' | 'file' | 'builtIn' | 'claudeai' | 'unknown';
+/**
+ * ok: 読めた / stale: 前回の取得分 / notFetched: まだ取得していない / inaccessible: acm からは取得できない(未認証で 404・403)/
+ * missing: 見つからない / invalid: 形式が違う / unsupported: 読めない種類 / networkPath: ネットワーク上(開かない)/
+ * off: 組み込みの Directory が切られている
+ */
+export type MarketplaceState =
+  | 'ok'
+  | 'stale'
+  | 'notFetched'
+  | 'inaccessible'
+  | 'missing'
+  | 'invalid'
+  | 'unsupported'
+  | 'networkPath'
+  | 'off';
+/**
+ * 行の出どころ。user: 利用者の範囲の登録 / knownOnly: Claude Code の known_marketplaces.json だけ /
+ * declaredOnly: 設定の宣言だけ / copyOnly: Copilot の写しだけ(登録は不明)/ cliOnly: Copilot に問い合わせた一覧だけ /
+ * default: 既定 / builtIn: 組み込み / personal: Codex の個人の marketplace
+ */
+export type MarketplaceLayer =
+  | 'user'
+  | 'knownOnly'
+  | 'declaredOnly'
+  | 'copyOnly'
+  | 'cliOnly'
+  | 'default'
+  | 'builtIn'
+  | 'personal';
+/** 追加のフォームで受け付ける形。jsonFile は Claude Code だけ */
+export type MarketplaceAddForm = 'ownerRepo' | 'https' | 'folder' | 'jsonFile';
+
+/** ハーネスの marketplace の 1 行。名前・取得元・所有者は訳さない */
+export interface Marketplace {
+  /** 行の id(削除の要求はこれで指す。名前は送らない) */
+  id: string;
+  harness: HarnessId;
+  name: string;
+  /** shown: URL はユーザー情報とクエリを伏せたもの、パスは ~ 形式 / sub: リポジトリの中の場所など */
+  source: { kind: MarketSourceKind; shown: string; gitRef?: string; sub?: string };
+  /** 数えられないときは無い(理由は画面の title) */
+  plugins?: number;
+  /** 導入数。plugins は違うプラグインの数、user・project・local は範囲ごとの記録の数 */
+  installed: { plugins: number; user: number; project: number; local: number };
+  owner?: string;
+  state: MarketplaceState;
+  /** ISO 8601。画面の側で日時に書く */
+  fetchedAt: string | null;
+  /**
+   * 最終取得の根拠。recorded: ハーネスの記録 / copyTime: 写しの更新日時 / network・cache: acm の取得分 /
+   * inPlace: その場で読む(日時は無い)
+   */
+  fetchedBasis?: 'recorded' | 'copyTime' | 'network' | 'cache' | 'inPlace';
+  default?: boolean;
+  autoUpdate?: 'explicit' | 'officialDefault';
+  layer: MarketplaceLayer;
+  /** Copilot に問い合わせた一覧に名前があるか */
+  cliListed?: boolean;
+  removable?: boolean;
+  /** 削除できない理由 */
+  reason?: Text;
+  /** 利用者が自分で打つコマンド(訳さない。PowerShell で動く形) */
+  manual?: string;
+  /** 行の問題と注記(名前の前置きは無い) */
+  messages?: Text[];
+}
+
+/** marketplace を追加できるか。can が偽なら reason と manual */
+export interface MarketplaceAdd {
+  can: boolean;
+  reason?: Text;
+  manual?: string;
+  forms: MarketplaceAddForm[];
+}
+
+/**
+ * POST /api/market/plans の要求。削除は行の id で指す。list は Copilot だけ(Copilot の CLI はどのコマンドでも写しを
+ * 片付けることがあるため、一覧の問い合わせも確認の画面を通す計画にする)
+ */
+export type MarketPlanRequest =
+  | { harness: 'claude' | 'copilot' | 'codex'; action: 'add'; source: string; gitRef?: string }
+  | { harness: 'claude' | 'copilot' | 'codex'; action: 'remove'; marketplaceId: string }
+  | { harness: 'copilot'; action: 'list' };
+
+/** marketplace の計画の中身(Plan.market)。writes と plugins はすべて予想(acm は書かず、CLI が書き換える) */
+export interface MarketPlanView {
+  harness: HarnessId;
+  action: 'add' | 'remove' | 'list';
+  /** 実行するまで分からなければ無い */
+  name?: string;
+  /** Copilot の --force */
+  force?: boolean;
+  /** 取得元(list には無い)。read: acm がどの形として読んだか */
+  source?: { kind: MarketSourceKind; shown: string; gitRef?: string; read: Text };
+  writes: { path: string; what: Text; change: 'create' | 'edit' | 'delete' }[];
+  /** 外れるプラグイン(pluginsFate が uninstalled)か、残るプラグイン(kept。Codex) */
+  plugins: { key: string; scope?: Scope; project?: string; enabled?: boolean | null; installed: boolean }[];
+  pluginsFate?: 'uninstalled' | 'kept';
+  /** この marketplace の宣言が残る、ほかのプロジェクト(Claude Code。shown は ~ 形式で 5 件まで) */
+  otherProjects?: { count: number; shown: string[] };
+  /** CLI の接続(acm の許可リストの外)。by: 接続するプログラム */
+  network: { host: string; what: Text; by: string }[];
+  cautions: Text[];
+  /** Copilot の CLI が片付けうる、directory の marketplace から入れたプラグインの写し(~ 形式) */
+  cleanup?: string[];
+  /** cleanup に出しきれなかった数 */
+  cleanupMore?: number;
 }
 
 /** GET /api/market と POST /api/market/refresh の応答 */

@@ -26,7 +26,9 @@
 //! git (P5) gets its own environment ([`Paths::git_env`]): acm's, less the
 //! variables that would point it at another repository or settings, or
 //! loosen its checks, for the real home; an emptied one with the fake home
-//! as `HOME` and no system settings for a fake home.
+//! as `HOME` and no system settings for a fake home. The official CLIs'
+//! marketplace commands (stage M), which clone with git, get the CLIs'
+//! environment less the same variables ([`Paths::market_cli_env`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -346,9 +348,14 @@ impl Paths {
     /// need to start, [`crate::cli::KEPT_VARS`]), so nothing about accounts
     /// or a running session is passed on, and every place the CLIs keep
     /// settings, caches and logs (and `gh`'s, which Copilot starts) is
-    /// moved under the fake home. With the real
-    /// home, the CLIs run with acm's environment as it is (they must find
-    /// their own sign-in), except their auto-update, which is turned off.
+    /// moved under the fake home. The system's key store is shared even
+    /// then, so two more doors are closed (stage M): the git the CLIs start
+    /// reads no system settings (`GIT_CONFIG_NOSYSTEM=1`: no
+    /// `credential.helper=manager` of Git for Windows), and the folder of
+    /// `gh` is left out of their `PATH` ([`crate::cli::ChildEnv::path_exclude`]).
+    /// With the real home, the CLIs run with acm's environment as it is
+    /// (they must find their own sign-in), except their auto-update, which
+    /// is turned off.
     pub fn cli_env(&self) -> crate::cli::ChildEnv {
         let mut v: Vec<(String, OsString)> = vec![
             ("COPILOT_AUTO_UPDATE".into(), "false".into()),
@@ -370,11 +377,17 @@ impl Paths {
                 // Copilot starts `gh` (measured): its settings and sign-in
                 // stay under the fake home too (gh's own default place).
                 ("GH_CONFIG_DIR".into(), h(self.appdata.join("GitHub CLI"))),
+                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
             ]);
         }
         crate::cli::ChildEnv {
             clear: self.isolated,
             vars: v,
+            path_exclude: if self.isolated {
+                self.gh_folders()
+            } else {
+                Vec::new()
+            },
             ..crate::cli::ChildEnv::default()
         }
     }
@@ -473,7 +486,72 @@ impl Paths {
                 .map(|s| s.to_string())
                 .collect(),
             cwd: None,
+            path_exclude: Vec::new(),
         }
+    }
+
+    /// Environment for the marketplace commands of the official CLIs
+    /// (stage M: `plugin marketplace add|remove|list`): [`Paths::cli_env`],
+    /// less what git must never get ([`GIT_ENV_REMOVED`] and
+    /// [`GIT_ENV_REMOVED_PREFIXES`], as for [`Paths::git_env`]: the CLIs
+    /// clone with git), and git that never prompts (no terminal prompt, no
+    /// credential window, no ssh askpass) and does not look for a
+    /// repository above `~/.acm` (the home may be a working tree). `claude`
+    /// also gets what every `claude` acm starts gets
+    /// ([`crate::update::CLAUDE_ENV`]).
+    pub fn market_cli_env(&self, program: &str) -> crate::cli::ChildEnv {
+        let mut env = self.cli_env();
+        env.remove = GIT_ENV_REMOVED.iter().map(|s| s.to_string()).collect();
+        env.remove_prefixes = GIT_ENV_REMOVED_PREFIXES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let ceiling = crate::scan::util::strip_verbatim(&self.state_dir().to_string_lossy()).into();
+        env.vars.extend([
+            ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+            ("GCM_INTERACTIVE".into(), "never".into()),
+            ("SSH_ASKPASS_REQUIRE".into(), "never".into()),
+            ("GIT_CEILING_DIRECTORIES".into(), ceiling),
+        ]);
+        crate::update::add_claude_env(&mut env, program);
+        env
+    }
+
+    /// The folders of the search path that hold `gh` (Copilot starts it;
+    /// it would hand over the real sign-in from the system's key store):
+    /// left out of the `PATH` of a CLI started for a fake home. A folder
+    /// that also holds `node` or `git` stays (the CLIs need them), and the
+    /// log says so.
+    fn gh_folders(&self) -> Vec<PathBuf> {
+        let exe = |name: &str| {
+            if cfg!(windows) {
+                format!("{name}.exe")
+            } else {
+                name.to_string()
+            }
+        };
+        let search = self.cli_search();
+        let display = crate::scan::util::Display::new(&self.home);
+        let mut out = Vec::new();
+        for dir in std::env::split_paths(&search.path).filter(|d| d.is_absolute()) {
+            if !dir.join(exe("gh")).is_file() {
+                continue;
+            }
+            if dir.join(exe("node")).is_file() || dir.join(exe("git")).is_file() {
+                log::info!(
+                    "gh のフォルダーに node か git もあるため、CLI の PATH から外しません: {}",
+                    crate::scan::util::mask_user_dirs(&display.path(&dir))
+                );
+                continue;
+            }
+            if !out
+                .iter()
+                .any(|d: &PathBuf| crate::safefs::normalize(d) == crate::safefs::normalize(&dir))
+            {
+                out.push(dir);
+            }
+        }
+        out
     }
 
     /// Folders the upward search for `.git` (P5) never reaches: it looks
@@ -661,6 +739,32 @@ impl Paths {
             .join("plugin-catalog-cache.json")
     }
 
+    /// `~/.claude/plugins/plugin-directory-marketplace.json`: whether the
+    /// built-in Anthropic directory is switched on (`{"enabled":false}`
+    /// when off; stage M, measured with Claude Code 2.1.310).
+    pub fn claude_plugin_directory_state(&self) -> PathBuf {
+        self.claude_dir()
+            .join("plugins")
+            .join("plugin-directory-marketplace.json")
+    }
+
+    /// `~/.claude/plugins/plugin-directory-cache-v2.json`: Claude Code's
+    /// cache of the built-in directory (its shape is not documented; acm
+    /// reads its time only).
+    pub fn claude_plugin_directory_cache(&self) -> PathBuf {
+        self.claude_dir()
+            .join("plugins")
+            .join("plugin-directory-cache-v2.json")
+    }
+
+    /// `~/.claude/plugins/known_marketplaces_claudeai.json`: marketplaces
+    /// synced from claude.ai (acm only says that it is there).
+    pub fn claude_known_marketplaces_claudeai(&self) -> PathBuf {
+        self.claude_dir()
+            .join("plugins")
+            .join("known_marketplaces_claudeai.json")
+    }
+
     /// `~/.claude/.credentials.json` (never read).
     pub fn claude_credentials(&self) -> PathBuf {
         self.claude_dir().join(".credentials.json")
@@ -714,6 +818,13 @@ impl Paths {
     /// `$COPILOT_CACHE_HOME/marketplaces`: one copy (git clone) per marketplace.
     pub fn copilot_marketplaces(&self) -> PathBuf {
         self.copilot_cache().join("marketplaces")
+    }
+
+    /// `$COPILOT_CACHE_HOME/marketplaces/freshness.json`: when Copilot
+    /// last fetched each copy (`{"<copy's absolute path>": epoch ms}`;
+    /// measured with 1.0.114, not documented).
+    pub fn copilot_freshness(&self) -> PathBuf {
+        self.copilot_marketplaces().join("freshness.json")
     }
 
     /// `%APPDATA%/Code/User/mcp.json`: VS Code's user MCP servers (read for Copilot).
@@ -811,6 +922,30 @@ impl Paths {
     /// `$CODEX_HOME/auth.json` (never read).
     pub fn codex_auth(&self) -> PathBuf {
         self.codex_home.join("auth.json")
+    }
+
+    /// `$CODEX_HOME/.tmp/marketplaces`: Codex's clones of the git
+    /// marketplaces of `config.toml` (`<name>/`).
+    pub fn codex_installed_marketplaces(&self) -> PathBuf {
+        self.codex_home.join(".tmp").join("marketplaces")
+    }
+
+    /// `$CODEX_HOME/.tmp/plugins`: the curated marketplace Codex syncs
+    /// itself (its default; acm does not remove it).
+    pub fn codex_curated(&self) -> PathBuf {
+        self.codex_home.join(".tmp").join("plugins")
+    }
+
+    // ---- Personal marketplace (`~/.agents`) ---------------------------------------
+
+    /// `~/.agents/plugins/marketplace.json`: the personal marketplace Codex
+    /// reads besides `config.toml`. Codex finds the home through `HOME`,
+    /// then `USERPROFILE`; this is acm's `~`.
+    pub fn agents_personal_marketplace(&self) -> PathBuf {
+        self.home
+            .join(".agents")
+            .join("plugins")
+            .join("marketplace.json")
     }
 
     // ---- Strata (DeepSeek Harness) ------------------------------------------------

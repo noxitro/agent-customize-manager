@@ -1856,6 +1856,14 @@ fn verify_claude(
                 to: None,
             }
         }
+        // The kinds of the marketplaces (stage M) are no answer of an
+        // update (read as one of the three above).
+        OutcomeKind::Added
+        | OutcomeKind::AlreadyAdded
+        | OutcomeKind::Removed
+        | OutcomeKind::Listed => {
+            return Err(cli_error("cli_unexpected", pp::unknown_answer(prog)));
+        }
     };
     run_dir_note(paths, &mut notes);
     Ok(Verified {

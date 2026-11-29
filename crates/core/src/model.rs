@@ -358,6 +358,66 @@ impl UpdateCode {
     }
 }
 
+/// Error codes of the marketplaces (stage M), on the wire as `error`
+/// (`ui/src/lib/types.ts`, `WriteErrorCode`). The codes the writes and the
+/// updates already have (`stale`, `not_restorable`, `cli_failed`, ...) are
+/// not repeated here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MarketCode {
+    /// The source is not one acm passes to the CLI (`file://`, ssh, a
+    /// relative path, a URL with user information, ...).
+    #[serde(rename = "market_source_invalid")]
+    SourceInvalid,
+    /// The marketplace's name is not one acm passes to the CLI.
+    #[serde(rename = "market_name_invalid")]
+    NameInvalid,
+    /// The name is reserved by the harness.
+    #[serde(rename = "market_reserved")]
+    Reserved,
+    /// A marketplace of that name is registered already.
+    #[serde(rename = "market_exists")]
+    Exists,
+    /// The row is not in the list as it is now (a new plan gets through).
+    #[serde(rename = "market_not_found")]
+    NotFound,
+    /// acm does not remove this one (the row's reason says why).
+    #[serde(rename = "market_not_removable")]
+    NotRemovable,
+    /// Copilot did not remove it because plugins are installed from it.
+    #[serde(rename = "market_has_plugins")]
+    HasPlugins,
+}
+
+impl MarketCode {
+    pub const ALL: [MarketCode; 7] = [
+        MarketCode::SourceInvalid,
+        MarketCode::NameInvalid,
+        MarketCode::Reserved,
+        MarketCode::Exists,
+        MarketCode::NotFound,
+        MarketCode::NotRemovable,
+        MarketCode::HasPlugins,
+    ];
+
+    /// The code as the wire carries it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MarketCode::SourceInvalid => "market_source_invalid",
+            MarketCode::NameInvalid => "market_name_invalid",
+            MarketCode::Reserved => "market_reserved",
+            MarketCode::Exists => "market_exists",
+            MarketCode::NotFound => "market_not_found",
+            MarketCode::NotRemovable => "market_not_removable",
+            MarketCode::HasPlugins => "market_has_plugins",
+        }
+    }
+
+    /// The code of [`MarketCode::as_str`], read back.
+    pub fn parse(s: &str) -> Option<MarketCode> {
+        MarketCode::ALL.into_iter().find(|c| c.as_str() == s)
+    }
+}
+
 /// One harness that reads an asset, with its own state and whether acm can
 /// switch it there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -632,6 +692,9 @@ pub struct CliFound {
     pub copilot: CliState,
     /// git, for the updates of git working trees (P5).
     pub git: CliState,
+    /// Codex, for its marketplaces (stage M): found on `PATH` only, and
+    /// never [`CliState::Moved`] (acm itself follows `CODEX_HOME`).
+    pub codex: CliState,
 }
 
 /// Whether an official CLI can switch plugins.

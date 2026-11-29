@@ -17,7 +17,9 @@
 //! name (`about`); the screen's buttons are never named in them.
 
 pub mod cache;
+pub mod catalogs;
 pub mod installed;
+pub mod manage;
 pub mod model;
 pub mod net;
 mod plugins;
@@ -39,7 +41,8 @@ use crate::text::{Localize, Text, common};
 use cache::{Cache, Cached, Got};
 use installed::Index;
 use model::{
-    Limited, MarketDetail, MarketItem, MarketResponse, Origin, SourceId, SourceState, SourceStatus,
+    Limited, MarketDetail, MarketItem, MarketResponse, Marketplace, Origin, SourceId, SourceState,
+    SourceStatus,
 };
 use net::Fetch;
 
@@ -131,6 +134,8 @@ pub(crate) struct Acc {
     stale: bool,
     failed: bool,
     pub limited: Option<Limited>,
+    /// The marketplaces of a plugin source, one row each (stage M).
+    pub markets: Vec<Marketplace>,
 }
 
 impl Acc {
@@ -145,6 +150,38 @@ impl Acc {
             stale: false,
             failed: false,
             limited: None,
+            markets: Vec::new(),
+        }
+    }
+
+    /// The row of the marketplace `name` (compared without case, as the
+    /// row ids are).
+    #[allow(dead_code)] // The skeleton of stage M's unit MF; MR reads the rows.
+    fn row_mut(&mut self, name: &str) -> Option<&mut Marketplace> {
+        let key = name.to_lowercase();
+        self.markets
+            .iter_mut()
+            .find(|m| m.name.to_lowercase() == key)
+    }
+
+    /// Something about the marketplace `name` could not be read: said in
+    /// the source's messages as before (`{name}: {what}`), and in its row
+    /// without the name in front.
+    #[allow(dead_code)] // The skeleton of stage M's unit MF; MR reads the rows.
+    pub fn row_fail(&mut self, name: &str, msg: Text) {
+        self.fail(about(name, &msg));
+        if let Some(r) = self.row_mut(name) {
+            r.messages.push(msg);
+        }
+    }
+
+    /// A note about the marketplace `name`, in both places as
+    /// [`Acc::row_fail`] puts it.
+    #[allow(dead_code)] // The skeleton of stage M's unit MF; MR reads the rows.
+    pub fn row_note(&mut self, name: &str, msg: Text) {
+        self.note(about(name, &msg));
+        if let Some(r) = self.row_mut(name) {
+            r.messages.push(msg);
         }
     }
 
@@ -228,6 +265,9 @@ impl Acc {
             catalogs: self.catalogs,
             messages: self.messages,
             limited: self.limited,
+            markets: self.markets,
+            add: None,
+            cli_list: None,
         };
         (status, items)
     }
@@ -342,4 +382,75 @@ pub async fn detail<F: Fetch>(
         }
     }
     d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::HarnessId;
+    use model::{
+        InstalledCount, MarketFacts, MarketSourceKind, MarketplaceLayer, MarketplaceSource,
+        MarketplaceState,
+    };
+
+    fn row(name: &str) -> Marketplace {
+        Marketplace {
+            id: catalogs::row_id(HarnessId::Claude, name),
+            harness: HarnessId::Claude,
+            name: name.into(),
+            source: MarketplaceSource {
+                kind: MarketSourceKind::Github,
+                shown: "owner/repo".into(),
+                git_ref: None,
+                sub: None,
+            },
+            plugins: Some(1),
+            installed: InstalledCount::default(),
+            owner: None,
+            state: MarketplaceState::Ok,
+            fetched_at: None,
+            fetched_basis: None,
+            default: false,
+            auto_update: None,
+            layer: MarketplaceLayer::User,
+            cli_listed: None,
+            removable: false,
+            reason: None,
+            manual: None,
+            messages: Vec::new(),
+            facts: MarketFacts::default(),
+        }
+    }
+
+    /// A row's sentence goes to the source's messages as before (with the
+    /// name in front) and to the row without it; a failure makes the
+    /// source partial.
+    #[test]
+    fn row_sentences_go_to_both_places() {
+        let mut acc = Acc::new(SourceId::ClaudePlugins);
+        acc.disk("Tools", None);
+        acc.markets.push(row("Tools"));
+        let what = crate::text!("読めません", "It cannot be read");
+        acc.row_fail("tools", what.clone());
+        acc.row_note("other", crate::text!("注記", "A note"));
+        let (s, _) = acc.finish();
+        assert_eq!(s.state, SourceState::Partial);
+        assert_eq!(s.messages[0].en(), "tools: It cannot be read");
+        assert_eq!(s.messages[1].en(), "other: A note");
+        assert_eq!(s.markets[0].messages, vec![what]);
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["markets"][0]["name"], "Tools");
+        assert!(v["markets"][0].get("facts").is_none(), "{v}");
+        assert!(v.get("add").is_none() && v.get("cliList").is_none(), "{v}");
+    }
+
+    /// Without rows, the status is what it was before stage M.
+    #[test]
+    fn a_source_without_rows_keeps_its_shape() {
+        let (s, _) = Acc::new(SourceId::CodexPlugins).finish();
+        let v = serde_json::to_value(&s).unwrap();
+        for k in ["markets", "add", "cliList"] {
+            assert!(v.get(k).is_none(), "{k}: {v}");
+        }
+    }
 }

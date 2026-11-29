@@ -58,7 +58,8 @@
 //! is not undone.
 //!
 //! An update by an official CLI cannot be restored by acm ([`restorable`]),
-//! nor a git update whose record does not say where it was.
+//! nor a git update whose record does not say where it was, nor (stage M)
+//! a marketplace's command.
 //!
 //! Older versions of acm know none of this: they restore such a backup as
 //! a switch, the whole lock file included; a git update's backup has no
@@ -107,6 +108,10 @@ pub fn update_subject(m: &Manifest) -> Option<&UpdateSubject> {
 /// acm writes). Read from the record only (nothing is started): whether
 /// the working tree still allows it is for the plan to find out.
 pub fn restorable(m: &Manifest) -> Result<(), Text> {
+    // A marketplace's command (stage M): never.
+    if let Some(Subject::Market(s)) = &m.subject {
+        return Err(crate::market::manage::words::not_restorable(s.action));
+    }
     match update_subject(m) {
         Some(u)
             if matches!(

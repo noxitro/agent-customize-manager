@@ -1135,6 +1135,9 @@ impl<'a> Ctx<'a> {
                 claude: state("claude"),
                 copilot: state("copilot"),
                 git: state("git"),
+                // `cli_moved` has no variable for codex (acm follows
+                // `CODEX_HOME` itself), so it is found or missing.
+                codex: state("codex"),
             },
         };
         crate::write::toggle::annotate(&mut resp);

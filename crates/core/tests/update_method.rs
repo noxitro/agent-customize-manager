@@ -1049,11 +1049,16 @@ fn an_applied_plugin_update_is_laid_over_the_list() {
         backup_id: "x".into(),
         backup_dir: fx.home.join(".acm/backups/x"),
         notes: Vec::new(),
-        outcome: Some(UpdateOutcome {
-            kind: OutcomeKind::Updated,
-            from: Some("1.0.0".into()),
-            to: Some(to.into()),
-        }),
+        // The update's outcome, as the engine carries it (stage M widened
+        // `Applied.outcome` to `Outcome`; an update's has the same fields).
+        outcome: Some(
+            UpdateOutcome {
+                kind: OutcomeKind::Updated,
+                from: Some("1.0.0".into()),
+                to: Some(to.into()),
+            }
+            .into(),
+        ),
     };
     // The CLI named another version than the one installed: no record.
     state::record_applied(&fx.paths, &plan, &applied("9.9.9"));

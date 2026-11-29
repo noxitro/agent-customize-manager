@@ -408,11 +408,18 @@ pub enum Expect {
         from: String,
         to: String,
     },
+    /// A marketplace added, removed or listed by its harness's official
+    /// CLI (stage M), checked by [`crate::market::manage::verify`].
+    Market(Box<crate::market::manage::MarketExpect>),
 }
 
 impl Expect {
     pub fn is_switch(&self) -> bool {
         matches!(self, Expect::Switch { .. })
+    }
+
+    pub fn is_market(&self) -> bool {
+        matches!(self, Expect::Market(_))
     }
 
     /// What the approval of a plan is bound to besides the command line.
@@ -471,6 +478,12 @@ impl Expect {
                 put(branch.as_bytes());
                 put(from.as_bytes());
                 put(to.as_bytes());
+            }
+            Expect::Market(m) => {
+                put(b"market");
+                for part in m.digest_parts() {
+                    put(&part);
+                }
             }
         }
         out
@@ -559,15 +572,18 @@ pub enum PlanKind {
     /// it as `toggle` ([`PlanKind::manifest_kind`]), its subject says it is
     /// an update.
     Update,
+    /// A marketplace's command (stage M). Recorded as `toggle` too; its
+    /// subject says what it is.
+    Market,
 }
 
 impl PlanKind {
-    /// The kind written to `manifest.json`: `toggle` for an update, since
-    /// older versions of acm read the kind strictly and would drop the
-    /// backup from their list.
+    /// The kind written to `manifest.json`: `toggle` for an update and a
+    /// marketplace's command, since older versions of acm read the kind
+    /// strictly and would drop the backup from their list.
     pub fn manifest_kind(self) -> PlanKind {
         match self {
-            PlanKind::Update => PlanKind::Toggle,
+            PlanKind::Update | PlanKind::Market => PlanKind::Toggle,
             k => k,
         }
     }
@@ -607,10 +623,13 @@ pub struct Plan {
     pub kept: Vec<PathBuf>,
     /// What an update plan is about (P5).
     pub update: Option<crate::update::UpdatePlanInfo>,
+    /// What a marketplace's plan is about (stage M).
+    pub market: Option<crate::market::manage::MarketPlanInfo>,
 }
 
-/// Digest over the plan id, every command (its name, what it resolved to
-/// and its arguments) and, for every path, its old and new state.
+/// Digest over the plan id, every command (its name, what it resolved to,
+/// its arguments, what it must leave, its folder and its own time limit)
+/// and, for every path, its old and new state.
 pub fn plan_digest(id: &str, changes: &[Change], commands: &[CliCommand]) -> String {
     plan_digest_with(id, changes, commands, &[], &[])
 }
@@ -642,6 +661,10 @@ pub fn plan_digest_with(
         if let Some(cwd) = &c.cwd {
             h.update([4u8]);
             h.update(normalize(cwd).as_bytes());
+        }
+        if let Some(t) = c.timeout {
+            h.update([7u8]);
+            h.update(t.as_millis().to_le_bytes());
         }
     }
     for c in changes {
@@ -734,6 +757,7 @@ impl Plan {
             dir_roots: Vec::new(),
             kept: Vec::new(),
             update: None,
+            market: None,
         }
     }
 
@@ -771,6 +795,12 @@ impl Plan {
     /// Says what the update plan is about.
     pub fn with_update(mut self, update: crate::update::UpdatePlanInfo) -> Self {
         self.update = Some(update);
+        self
+    }
+
+    /// Says what the marketplace's plan is about.
+    pub fn with_market(mut self, market: crate::market::manage::MarketPlanInfo) -> Self {
+        self.market = Some(market);
         self
     }
 
@@ -1352,10 +1382,12 @@ pub struct KeptEntry {
 }
 
 /// The kind of a backup as the screen shows it: `update` when its subject
-/// is an update (its manifest says `toggle`, see [`PlanKind::manifest_kind`]).
+/// is an update, `market` when it is a marketplace's command (its manifest
+/// says `toggle`, see [`PlanKind::manifest_kind`]).
 pub fn backup_kind(m: &Manifest) -> PlanKind {
     match &m.subject {
         Some(Subject::Update(_)) => PlanKind::Update,
+        Some(Subject::Market(_)) => PlanKind::Market,
         _ => m.kind,
     }
 }
@@ -1575,6 +1607,14 @@ pub fn plan_restore_holding(
 ) -> Result<Plan, WriteError> {
     let m = read_backup(paths, id)
         .ok_or_else(|| WriteError::Backup(text::common::backup_not_found()))?;
+    // A marketplace's command is not restored by acm (stage M).
+    if let Some(Subject::Market(s)) = &m.subject {
+        return Err(WriteError::Refused {
+            code: crate::model::UpdateCode::NotRestorable.as_str(),
+            reason: crate::market::manage::words::not_restorable(s.action),
+            paths: Vec::new(),
+        });
+    }
     if crate::update::restore::update_subject(&m).is_some() {
         return crate::update::restore::plan_holding(paths, id, &m, before_holding);
     }
@@ -1795,6 +1835,42 @@ pub struct Hooks {
     pub cli_timeout: Option<std::time::Duration>,
 }
 
+/// How an application ended (`ApplyResult.outcome`): an update's (P5), or
+/// a marketplace's command's (stage M). An update's has the shape it had
+/// in P5 (`kind`, `from`, `to`); the rest is a marketplace's only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Outcome {
+    pub kind: crate::update::OutcomeKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// The marketplace's name, as the CLI or its files say it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its row's id ([`crate::market::catalogs::row_id`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marketplace_id: Option<String>,
+    /// A removal: how to add it again (a source that passed the input
+    /// check only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readd: Option<crate::market::manage::Readd>,
+}
+
+impl From<crate::update::UpdateOutcome> for Outcome {
+    fn from(o: crate::update::UpdateOutcome) -> Self {
+        Outcome {
+            kind: o.kind,
+            from: o.from,
+            to: o.to,
+            name: None,
+            marketplace_id: None,
+            readd: None,
+        }
+    }
+}
+
 /// Result of a successful application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Applied {
@@ -1802,8 +1878,8 @@ pub struct Applied {
     pub backup_dir: PathBuf,
     /// Cautions about the result (P5: what an update's check noticed).
     pub notes: Vec<Text>,
-    /// How an update ended (P5).
-    pub outcome: Option<crate::update::UpdateOutcome>,
+    /// How an update (P5) or a marketplace's command (stage M) ended.
+    pub outcome: Option<Outcome>,
 }
 
 fn verify(paths: &Paths, fs: &SafeFs, c: &Change) -> Result<(), WriteError> {
@@ -1956,7 +2032,7 @@ pub fn apply(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
         backup_id: plan.backup_id.clone(),
         backup_dir: dir,
         notes: Vec::new(),
-        outcome: plan.update.as_ref().map(|u| u.updated()),
+        outcome: plan.update.as_ref().map(|u| u.updated().into()),
     })
 }
 
@@ -2010,8 +2086,9 @@ pub(crate) fn home_shown(paths: &Paths, text: &str) -> String {
 
 /// A plan that runs commands writes nothing itself ([`apply_cli`]): each
 /// of its changes must be the predicted change of a switch's settings
-/// file, and the commands of an update come with no changes at all. A plan
-/// that also edits other files, or mixes switches with updates, is refused.
+/// file, and the commands of an update or of a marketplace (stage M) come
+/// with no changes at all. A plan that also edits other files, or mixes
+/// switches, updates and marketplaces' commands, is refused.
 pub fn check_mixed(changes: &[Change], commands: &[CliCommand]) -> Result<(), WriteError> {
     if commands.is_empty() {
         return Ok(());
@@ -2022,6 +2099,16 @@ pub fn check_mixed(changes: &[Change], commands: &[CliCommand]) -> Result<(), Wr
             "acm does not apply this plan because it mixes running a CLI with rewriting files"
         ))
     };
+    let mixes_kinds = || {
+        WriteError::Unsupported(crate::text!(
+            "種類の違うコマンドが 1 つの計画に混ざっているため、適用しません",
+            "acm does not apply this plan because it mixes commands of different kinds"
+        ))
+    };
+    let markets = commands.iter().filter(|c| c.expect.is_market()).count();
+    if markets > 0 && markets != commands.len() {
+        return Err(mixes_kinds());
+    }
     let switches = commands.iter().filter(|c| c.expect.is_switch()).count();
     if switches == 0 {
         return if changes.is_empty() {
@@ -2031,10 +2118,7 @@ pub fn check_mixed(changes: &[Change], commands: &[CliCommand]) -> Result<(), Wr
         };
     }
     if switches != commands.len() {
-        return Err(WriteError::Unsupported(crate::text!(
-            "種類の違うコマンドが 1 つの計画に混ざっているため、適用しません",
-            "acm does not apply this plan because it mixes commands of different kinds"
-        )));
+        return Err(mixes_kinds());
     }
     let predicted = |c: &Change| {
         c.role == Role::Config
@@ -2104,10 +2188,22 @@ fn without(mut v: serde_json::Value, key: &[String]) -> serde_json::Value {
     v
 }
 
+/// What a command of a plan started from, found right before the backup.
+enum Start {
+    /// A switch (P4b): its settings file is the plan's change.
+    Switch,
+    /// An update (P5), by [`crate::update::precheck`].
+    Update(Box<crate::update::Before>),
+    /// A marketplace's command (stage M), by
+    /// [`crate::market::manage::precheck`].
+    Market(crate::market::manage::MarketBefore),
+}
+
 /// Applies a plan of external commands: backs the settings up, runs each
 /// command, then checks the result. A switch is checked the way the scan
 /// reads it; an update by [`crate::update::verify`], after
-/// [`crate::update::precheck`] found its starting state unchanged. A run
+/// [`crate::update::precheck`] found its starting state unchanged; a
+/// marketplace's command the same way, by [`crate::market::manage`]. A run
 /// that does not reach the expected state fails without putting anything
 /// back (the command may also have changed state acm does not read); the
 /// error says where the backup is.
@@ -2146,13 +2242,16 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
     };
     let mut befores = Vec::new();
     for cmd in &plan.commands {
-        befores.push(if cmd.expect.is_switch() {
-            if in_run_dir(cmd) {
-                crate::update::plugins::run_dir_ready(paths).map_err(WriteError::Unsupported)?;
+        befores.push(match &cmd.expect {
+            Expect::Switch { .. } => {
+                if in_run_dir(cmd) {
+                    crate::update::plugins::run_dir_ready(paths)
+                        .map_err(WriteError::Unsupported)?;
+                }
+                Start::Switch
             }
-            None
-        } else {
-            Some(crate::update::precheck(paths, cmd)?)
+            Expect::Market(_) => Start::Market(crate::market::manage::precheck(paths, cmd)?),
+            _ => Start::Update(Box::new(crate::update::precheck(paths, cmd)?)),
         });
     }
     let (dir, mut manifest) = backup(paths, plan)?;
@@ -2170,8 +2269,42 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
     };
     let mut notes: Vec<Text> = Vec::new();
     let mut outcome = None;
-    for ((cmd, spec), before_update) in plan.commands.iter().zip(&specs).zip(&befores) {
+    for ((cmd, spec), start) in plan.commands.iter().zip(&specs).zip(&befores) {
         let limits = crate::update::limits_for(cmd, hooks.cli_timeout);
+        // A marketplace's command: its own environment, folder and check.
+        if let (Expect::Market(m), Start::Market(before)) = (&cmd.expect, start) {
+            let env = crate::update::env_for(paths, cmd);
+            let out =
+                match crate::cli::run_spec(&cmd.program, spec, &cmd.args, &search, &env, limits) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        let reason = crate::market::manage::run_failed(paths, cmd, m, &e);
+                        return Err(fail(&mut manifest, e.code(), reason, String::new()));
+                    }
+                };
+            log::info!("{} を実行しました(終了コード {:?})", cmd.program, out.code);
+            match crate::market::manage::verify(paths, cmd, m, &out, before) {
+                Ok(v) => {
+                    for n in v.notes {
+                        if !notes.contains(&n) {
+                            notes.push(n);
+                        }
+                    }
+                    outcome = v.outcome.or(outcome);
+                }
+                Err(e) => {
+                    manifest.status = "failed".into();
+                    let _ = write_manifest(paths, &dir, &manifest);
+                    log::warn!(
+                        "外部コマンドでの marketplace の操作に失敗しました({})",
+                        e.code()
+                    );
+                    let summary = output_summary(paths, &format!("{}\n{}", out.stdout, out.stderr));
+                    return Err(with_backup(e, &shown_dir, &summary));
+                }
+            }
+            continue;
+        }
         let Expect::Switch {
             file: cmd_file,
             key: cmd_key,
@@ -2179,7 +2312,7 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
         } = &cmd.expect
         else {
             // An update: its own environment and folder, its own check.
-            let Some(before_update) = before_update else {
+            let Start::Update(before_update) = start else {
                 unreachable!("an update's starting state is checked before the backup");
             };
             let env = crate::update::env_for(paths, cmd);
@@ -2197,7 +2330,7 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             match crate::update::verify(paths, cmd, &out, before_update) {
                 Ok(v) => {
                     notes.extend(v.notes);
-                    outcome = v.outcome.or(outcome);
+                    outcome = v.outcome.map(Outcome::from).or(outcome);
                 }
                 Err(e) => {
                     manifest.status = "failed".into();
@@ -2335,10 +2468,13 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
     }
     manifest.status = "applied".into();
     write_manifest(paths, &dir, &manifest)?;
-    if plan.kind == PlanKind::Update {
-        log::info!("外部コマンドで更新しました({} 件)", plan.commands.len());
-    } else {
-        log::info!("外部コマンドで切り替えました({} 件)", plan.commands.len());
+    match plan.kind {
+        PlanKind::Update => log::info!("外部コマンドで更新しました({} 件)", plan.commands.len()),
+        PlanKind::Market => log::info!(
+            "外部コマンドで marketplace を操作しました({} 件)",
+            plan.commands.len()
+        ),
+        _ => log::info!("外部コマンドで切り替えました({} 件)", plan.commands.len()),
     }
     Ok(Applied {
         backup_id: plan.backup_id.clone(),
@@ -2639,6 +2775,42 @@ mod tests {
         let text = serde_json::to_string(&m).unwrap();
         assert!(serde_json::from_str::<OldManifest>(&text).is_ok(), "{text}");
         m.kind = PlanKind::Update;
+        let text = serde_json::to_string(&m).unwrap();
+        assert!(
+            serde_json::from_str::<OldManifest>(&text).is_err(),
+            "{text}"
+        );
+    }
+
+    /// The same for a marketplace's command (stage M): `toggle` on disk,
+    /// which the versions before P5 read; `market` they would refuse.
+    #[test]
+    fn a_marketplace_command_is_recorded_as_a_switch() {
+        use crate::market::manage::MarketAction;
+        use crate::write::subject::MarketSubject;
+        assert_eq!(PlanKind::Market.manifest_kind(), PlanKind::Toggle);
+        let subject = Subject::Market(MarketSubject {
+            harness: HarnessId::Copilot,
+            action: MarketAction::Remove,
+            name: Some("team-tools".into()),
+            source_kind: None,
+            source_shown: String::new(),
+            readd: None,
+            force: false,
+            removed: Vec::new(),
+        });
+        let mut m = manifest(Some(subject.clone()));
+        m.kind = PlanKind::Market.manifest_kind();
+        m.title = subject.title().ja().to_owned();
+        let text = serde_json::to_string(&m).unwrap();
+        let old: OldManifest = serde_json::from_str(&text).unwrap();
+        assert!(old.entries.is_empty());
+        assert_eq!(
+            old.title,
+            "Copilot から marketplace「team-tools」を削除する"
+        );
+        assert_eq!(backup_kind(&m), PlanKind::Market);
+        m.kind = PlanKind::Market;
         let text = serde_json::to_string(&m).unwrap();
         assert!(
             serde_json::from_str::<OldManifest>(&text).is_err(),

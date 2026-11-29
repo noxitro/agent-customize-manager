@@ -25,7 +25,7 @@
 //! git (P5) always gets [`GIT_SAFE_CONFIG`] through [`git_args`], and the
 //! environment of [`Paths::git_env`].
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
@@ -660,9 +660,31 @@ pub struct ChildEnv {
     pub remove_prefixes: Vec<String>,
     /// The folder the command starts in (acm's own when `None`).
     pub cwd: Option<PathBuf>,
+    /// Folders left out of the command's `PATH` (stage M: the folder of
+    /// `gh.exe` for a fake home, [`crate::paths::Paths::cli_env`]),
+    /// compared part by part without case. The command itself is still
+    /// started from where it was resolved.
+    pub path_exclude: Vec<PathBuf>,
 }
 
 impl ChildEnv {
+    /// `path` (a `PATH` value) without the folders of
+    /// [`ChildEnv::path_exclude`].
+    pub fn filtered_path(&self, path: &OsStr) -> OsString {
+        if self.path_exclude.is_empty() {
+            return path.to_os_string();
+        }
+        let out: Vec<PathBuf> = std::env::split_paths(path)
+            .filter(|d| {
+                !self
+                    .path_exclude
+                    .iter()
+                    .any(|x| crate::safefs::normalize(x) == crate::safefs::normalize(d))
+            })
+            .collect();
+        std::env::join_paths(out).unwrap_or_else(|_| path.to_os_string())
+    }
+
     /// `true` when the inherited variable `name` is not passed on
     /// ([`ChildEnv::remove`], [`ChildEnv::remove_prefixes`]).
     pub fn removes(&self, name: &std::ffi::OsStr) -> bool {
@@ -945,15 +967,21 @@ pub fn run_spec(
                 cmd.env(k, v);
             }
         }
-        cmd.env("PATH", &search.path);
-    } else if !env.remove.is_empty() || !env.remove_prefixes.is_empty() {
-        for (k, _) in std::env::vars_os() {
-            if env.removes(&k) {
-                cmd.env_remove(&k);
+        cmd.env("PATH", env.filtered_path(&search.path));
+    } else {
+        if !env.remove.is_empty() || !env.remove_prefixes.is_empty() {
+            for (k, _) in std::env::vars_os() {
+                if env.removes(&k) {
+                    cmd.env_remove(&k);
+                }
+            }
+            for k in &env.remove {
+                cmd.env_remove(k);
             }
         }
-        for k in &env.remove {
-            cmd.env_remove(k);
+        if !env.path_exclude.is_empty() {
+            let inherited = std::env::var_os("PATH").unwrap_or_default();
+            cmd.env("PATH", env.filtered_path(&inherited));
         }
     }
     for (k, v) in &env.vars {
