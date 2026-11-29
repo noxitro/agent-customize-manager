@@ -1,39 +1,68 @@
 //! The real `claude` and `copilot` CLIs, pointed at a fake home. These run
 //! only when chosen with `ACM_TEST_REAL_CLI=1`; a plain `cargo test` never
-//! starts them (the stand-ins of `cli_plugins.rs` cover the same steps).
+//! starts them (the stand-ins of `cli_plugins.rs` and `cli_update.rs` cover
+//! the same steps).
 //!
-//! What they touch: the files the CLIs write stay in the fake home (acm
-//! starts them with an emptied environment and `CLAUDE_CONFIG_DIR`,
-//! `COPILOT_HOME`, `USERPROFILE`, `APPDATA`, ... under it: see
-//! `Paths::cli_env`), and the fake home is deleted at the end, passed or
-//! failed. They are not offline: `copilot plugin ...` connects to the
-//! network (measured: every one of these commands opened HTTPS
-//! connections and started `gh`). A CLI that is not installed is skipped.
+//! How they are kept away from the person's own files and accounts:
+//!
+//! - acm starts them with an emptied environment and every place they keep
+//!   settings under a fake home (`CLAUDE_CONFIG_DIR`, `COPILOT_HOME`,
+//!   `USERPROFILE`, `APPDATA`, `GH_CONFIG_DIR`, ...: see `Paths::cli_env`),
+//!   and `TEMP` / `TMP` point into the test's folder;
+//! - every run, the setup included, starts in the fake `~/.acm/run`;
+//! - `gh` (Copilot starts it) is a stand-in first on `PATH` that records its
+//!   calls and gives nothing back, and the folders of the real `gh` are left
+//!   out of `PATH` (when the CLI itself is in such a folder, the test is
+//!   skipped). A test checks that the stand-in was called and that no token
+//!   reached it;
+//! - the whole test folder is hashed before and after each run, and what a
+//!   CLI wrote must lie where its documented writes go;
+//! - the test folder is deleted at the end, passed or failed.
+//!
+//! They are not offline: Claude Code connected to Anthropic's servers on
+//! every command when measured (not with
+//! `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), and Copilot asks `gh` for
+//! a sign-in to github.com (without one, it connected nowhere when
+//! measured; its first start unpacks its package into the fake
+//! `%LOCALAPPDATA%/copilot/pkg`). What each run wrote, its exit code and
+//! time are printed (`--nocapture`). A CLI that is not installed is
+//! skipped. One test runs at a time.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
 
-use acm_core::cli::{self, RunLimits};
+use sha2::{Digest, Sha256};
+
+use acm_core::cli::{self, ChildEnv, RunLimits, RunOutput};
 use acm_core::model::Kind;
-use acm_core::paths::Paths;
+use acm_core::paths::{GitPhase, Paths};
 use acm_core::scan;
+use acm_core::update::{self, CheckCtx, GithubBase, OutcomeKind};
 use acm_core::write::engine::{self, Hooks};
 use acm_core::write::toggle::{self, Request};
 
 /// Variable that chooses these tests.
 const CHOOSE: &str = "ACM_TEST_REAL_CLI";
 
+/// The real CLIs run one at a time (they share `TEMP` and the network).
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 fn write(p: &Path, text: &str) {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, text).unwrap();
 }
 
-/// The fake home, deleted when the test ends (also when it fails): the
-/// CLIs may leave sign-in or account data there.
-struct FakeHome(PathBuf);
+/// The test folder (fake home, marketplaces, temporary files, the `gh`
+/// stand-in), deleted when the test ends (also when it fails): the CLIs may
+/// leave sign-in or account data there.
+struct FakeRoot(PathBuf);
 
-impl Drop for FakeHome {
+impl Drop for FakeRoot {
     fn drop(&mut self) {
         // Something a CLI started may still hold a file for a moment.
         for _ in 0..40 {
@@ -42,30 +71,407 @@ impl Drop for FakeHome {
             }
             std::thread::sleep(Duration::from_millis(250));
         }
-        eprintln!("the fake home could not be deleted: {}", self.0.display());
+        eprintln!("the test folder could not be deleted: {}", self.0.display());
     }
 }
 
-/// `None` (skipped) unless chosen; a fake home whose CLIs come from the
-/// process's `PATH`.
-fn home() -> Option<(FakeHome, Paths)> {
+/// A fake home for the real CLIs (see the module docs).
+struct Real {
+    root: FakeRoot,
+    home: PathBuf,
+    paths: Paths,
+    /// What the `gh` stand-in recorded (one line per call).
+    gh_log: PathBuf,
+    /// `TEMP` and `TMP` as they were, put back at the end.
+    saved: Vec<(&'static str, Option<OsString>)>,
+    _one: MutexGuard<'static, ()>,
+}
+
+impl Drop for Real {
+    fn drop(&mut self) {
+        for (k, v) in &self.saved {
+            // SAFETY: one test at a time (`ONE_AT_A_TIME`), and nothing else
+            // in this test binary reads these variables.
+            unsafe {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+}
+
+/// The `gh` stand-in: records its arguments and whether a token reached
+/// it, prints nothing and fails (as `gh` does without a sign-in).
+const GH_STAND_IN: &str = r#"
+use std::io::Write;
+fn main() {
+    let exe = std::env::current_exe().unwrap();
+    let log = exe.with_file_name("gh-calls.log");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut seen = Vec::new();
+    for n in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "COPILOT_GITHUB_TOKEN"] {
+        if std::env::var_os(n).is_some() { seen.push(n); }
+    }
+    let dir = std::env::var_os("GH_CONFIG_DIR").map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
+    let _ = writeln!(f, "{}\ttokens={}\tGH_CONFIG_DIR={}", args.join(" "), seen.join(","), dir);
+    std::process::exit(1);
+}
+"#;
+
+/// Builds the `gh` stand-in into `dir` (`gh.exe`) with `rustc`.
+fn build_gh(dir: &Path) -> bool {
+    fs::create_dir_all(dir).unwrap();
+    let src = dir.join("gh_stand_in.rs");
+    fs::write(&src, GH_STAND_IN).unwrap();
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let out = std::process::Command::new(rustc)
+        .args(["--edition", "2021", "-o"])
+        .arg(dir.join("gh.exe"))
+        .arg(&src)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => dir.join("gh.exe").is_file(),
+        Ok(o) => {
+            eprintln!("rustc: {}", String::from_utf8_lossy(&o.stderr));
+            false
+        }
+        Err(e) => {
+            eprintln!("rustc: {e}");
+            false
+        }
+    }
+}
+
+/// A folder of `PATH` that holds a `gh`.
+fn holds_gh(d: &Path) -> bool {
+    ["gh.exe", "gh.cmd", "gh.bat", "gh.com", "gh.ps1", "gh"]
+        .iter()
+        .any(|n| d.join(n).is_file())
+}
+
+/// `None` (skipped) unless chosen, or when one of `needs` cannot be run
+/// without the real `gh` on `PATH`.
+fn real(needs: &[&str]) -> Option<Real> {
     if std::env::var(CHOOSE).as_deref() != Ok("1") {
         eprintln!("the real CLIs run only with {CHOOSE}=1: skipped");
         return None;
     }
+    let one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap().keep();
+    let root = FakeRoot(dir.clone());
     let home = dir.join("home");
+    let tmp = dir.join("tmp");
     fs::create_dir_all(&home).unwrap();
-    let paths = Paths::from_home(&home).with_cli_path(std::env::var_os("PATH").unwrap_or_default());
-    Some((FakeHome(dir), paths))
+    fs::create_dir_all(&tmp).unwrap();
+    let gh_dir = dir.join("gh-bin");
+    if !build_gh(&gh_dir) {
+        eprintln!("the gh stand-in could not be built: skipped");
+        return None;
+    }
+    let original = std::env::var_os("PATH").unwrap_or_default();
+    let kept: Vec<PathBuf> = std::env::split_paths(&original)
+        .filter(|d| !holds_gh(d))
+        .collect();
+    let left_out = std::env::split_paths(&original).count() - kept.len();
+    let path = std::env::join_paths(std::iter::once(gh_dir.clone()).chain(kept)).unwrap();
+    let paths = Paths::from_home(&home).with_cli_path(path);
+    fs::create_dir_all(paths.run_dir()).unwrap();
+    for name in needs {
+        if cli::resolve_in(name, &paths.cli_search()).is_err() {
+            eprintln!("{name} is not installed, or only in a folder that also holds gh: skipped");
+            return None;
+        }
+    }
+    let gh = cli::resolve_in("gh", &paths.cli_search()).unwrap();
+    assert!(
+        gh.program
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&gh_dir.join("gh.exe").to_string_lossy()),
+        "gh is the stand-in: {:?}",
+        gh.program
+    );
+    eprintln!("PATH: {left_out} folder(s) holding gh left out; the stand-in comes first");
+    let saved = vec![
+        ("TEMP", std::env::var_os("TEMP")),
+        ("TMP", std::env::var_os("TMP")),
+    ];
+    // SAFETY: see `Drop for Real`.
+    unsafe {
+        std::env::set_var("TEMP", &tmp);
+        std::env::set_var("TMP", &tmp);
+    }
+    Some(Real {
+        root,
+        home,
+        paths,
+        gh_log: gh_dir.join("gh-calls.log"),
+        saved,
+        _one: one,
+    })
 }
 
-fn found(paths: &Paths, name: &str) -> bool {
-    let ok = cli::resolve_in(name, &paths.cli_search()).is_ok();
-    if !ok {
-        eprintln!("{name} is not installed: skipped");
+// ---- what the CLIs wrote -----------------------------------------------------------
+
+/// Every file and folder under `root`: its path from `root` (with `/`) and
+/// its size and SHA-256 (`dir` for a folder, `link` for a link).
+fn tree(root: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.filter_map(Result::ok) {
+            let p = e.path();
+            let rel = p
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let Ok(m) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if m.file_type().is_symlink() {
+                out.insert(rel, "link".into());
+            } else if m.is_dir() {
+                out.insert(rel, "dir".into());
+                stack.push(p);
+            } else if m.len() > 512 * 1024 {
+                // Large files (Copilot's package): size and time only.
+                out.insert(rel, format!("{} {:?}", m.len(), m.modified().ok()));
+            } else {
+                let mut h = Sha256::new();
+                if let Ok(b) = fs::read(&p) {
+                    h.update(&b);
+                }
+                let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+                out.insert(rel, format!("{} {}", m.len(), &hex[..16]));
+            }
+        }
     }
-    ok
+    out
+}
+
+/// What changed between two [`tree`]s: added, changed and removed paths.
+#[derive(Debug, Default)]
+struct Changes {
+    added: Vec<String>,
+    changed: Vec<String>,
+    removed: Vec<String>,
+}
+
+impl Changes {
+    fn of(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) -> Changes {
+        let mut c = Changes::default();
+        for (k, v) in after {
+            match before.get(k) {
+                None => c.added.push(k.clone()),
+                Some(b) if b != v && v != "dir" => c.changed.push(k.clone()),
+                _ => {}
+            }
+        }
+        for k in before.keys() {
+            if !after.contains_key(k) {
+                c.removed.push(k.clone());
+            }
+        }
+        c
+    }
+
+    fn all(&self) -> impl Iterator<Item = &String> {
+        self.added.iter().chain(&self.changed).chain(&self.removed)
+    }
+
+    /// Only the top two levels of each path (a summary for the log).
+    fn print(&self) {
+        for (label, list) in [
+            ("+", &self.added),
+            ("~", &self.changed),
+            ("-", &self.removed),
+        ] {
+            if list.is_empty() {
+                continue;
+            }
+            let shown: Vec<&String> = list.iter().take(40).collect();
+            eprintln!("   {label} {} path(s): {shown:?}", list.len());
+        }
+    }
+
+    /// Every change lies under one of `allowed` (paths from the test
+    /// folder, `home/...`), or is a folder made on the way to one.
+    fn assert_within(&self, label: &str, allowed: &[&str]) {
+        let outside: Vec<&String> = self
+            .all()
+            .filter(|p| {
+                !allowed.iter().any(|a| {
+                    *p == a.trim_end_matches('/')
+                        || p.starts_with(a)
+                        || a.starts_with(&format!("{p}/"))
+                })
+            })
+            .collect();
+        assert!(
+            outside.is_empty(),
+            "{label} wrote outside {allowed:?}: {outside:?}"
+        );
+    }
+}
+
+/// The places the CLIs write in a fake home (documented in
+/// `docs/PLAN.md`, P4b and P5 stage 3), as paths from the test folder.
+const CLAUDE_WRITES: &[&str] = &["home/.claude/", "home/.claude.json", "tmp/"];
+const COPILOT_WRITES: &[&str] = &[
+    "home/.copilot/",
+    "home/AppData/Local/copilot/",
+    "tmp/",
+    "gh-bin/gh-calls.log",
+];
+
+/// The last line of `stdout` that is not empty, as JSON.
+fn last_json(stdout: &str) -> Option<serde_json::Value> {
+    let line = stdout.lines().rev().find(|l| !l.trim().is_empty())?;
+    serde_json::from_str(line.trim()).ok()
+}
+
+fn short(s: &str) -> String {
+    let s = s.trim();
+    let mut out: String = s.chars().take(1500).collect();
+    if out.len() < s.len() {
+        out.push('…');
+    }
+    out.replace('\n', "\n      ")
+}
+
+impl Real {
+    /// `~/.acm/run` (made with the fake home).
+    fn run_dir(&self) -> PathBuf {
+        self.paths.run_dir()
+    }
+
+    /// `Paths::cli_env` with `extra` on top, in `~/.acm/run`.
+    fn env(&self, extra: &[(&str, &str)]) -> ChildEnv {
+        let mut e = self.paths.cli_env();
+        for (k, v) in extra {
+            e.vars.push((k.to_string(), OsString::from(v)));
+        }
+        e.cwd = Some(self.run_dir());
+        e
+    }
+
+    /// Runs `program` with `args` (in `~/.acm/run`, the environment of
+    /// [`Real::env`]) and prints what it did: exit code, time, output and
+    /// the paths it changed.
+    fn run(
+        &self,
+        label: &str,
+        program: &str,
+        args: &[&str],
+        extra: &[(&str, &str)],
+    ) -> (RunOutput, Changes, Duration) {
+        let before = tree(&self.root.0);
+        let started = Instant::now();
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let out = cli::run(
+            program,
+            &args,
+            &self.paths.cli_search(),
+            &self.env(extra),
+            RunLimits {
+                timeout: Duration::from_secs(300),
+                keep_tail: true,
+                ..RunLimits::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{label}: {e}"));
+        let took = started.elapsed();
+        let ch = Changes::of(&before, &tree(&self.root.0));
+        let extra: Vec<&str> = extra.iter().map(|(k, _)| *k).collect();
+        eprintln!(
+            "== {label}: {program} {args:?} {extra:?} -> exit {:?} in {:.1} s",
+            out.code,
+            took.as_secs_f64()
+        );
+        if !out.stdout.trim().is_empty() {
+            eprintln!("   stdout: {}", short(&out.stdout));
+        }
+        if !out.stderr.trim().is_empty() {
+            eprintln!("   stderr: {}", short(&out.stderr));
+        }
+        ch.print();
+        (out, ch, took)
+    }
+
+    /// git with acm's environment for a fake home (no system or person's
+    /// settings), in `dir`.
+    fn git(&self, dir: &Path, args: &[&str]) {
+        let mut env = self.paths.git_env(GitPhase::Write);
+        env.cwd = Some(dir.to_path_buf());
+        let mut all = vec![
+            "-c".to_string(),
+            "user.name=acm test".into(),
+            "-c".into(),
+            "user.email=test@example.invalid".into(),
+            "-c".into(),
+            "init.defaultBranch=main".into(),
+            "-c".into(),
+            "core.autocrlf=false".into(),
+        ];
+        all.extend(args.iter().map(|s| s.to_string()));
+        let out = cli::run(
+            "git",
+            &all,
+            &self.paths.cli_search(),
+            &env,
+            RunLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(out.code, Some(0), "git {args:?}: {out:?}");
+    }
+
+    /// The calls the `gh` stand-in recorded.
+    fn gh_calls(&self) -> Vec<String> {
+        fs::read_to_string(&self.gh_log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The `gh` stand-in was started (the positive control of leaving the
+    /// real one out) and no token variable reached it (the stand-in writes
+    /// the names of those that are set; calls at the same time may share a
+    /// line of its log).
+    fn gh_was_called_without_a_token(&self) {
+        let calls = self.gh_calls();
+        eprintln!("   gh calls: {}", calls.len());
+        assert!(
+            calls.iter().any(|c| c.contains("auth")),
+            "Copilot never started the gh stand-in: {calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.contains("TOKEN")),
+            "a token reached gh: {calls:?}"
+        );
+        let fake = self.paths.appdata().join("GitHub CLI");
+        assert!(
+            calls
+                .iter()
+                .filter(|c| c.contains("GH_CONFIG_DIR="))
+                .all(|c| c.contains(&*fake.to_string_lossy())),
+            "GH_CONFIG_DIR outside the fake home: {calls:?}"
+        );
+    }
+
+    /// Nothing is left in `~/.acm/run`.
+    fn run_dir_is_empty(&self, label: &str) {
+        let left: Vec<String> = fs::read_dir(self.run_dir())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(left.is_empty(), "{label} left {left:?} in ~/.acm/run");
+    }
 }
 
 /// No account of the person running the tests reached the fake home
@@ -80,17 +486,20 @@ fn no_account_in(paths: &Paths) {
     }
 }
 
-fn switch(paths: &Paths, name: &str, on: bool) {
-    let r = scan::scan(paths);
-    let a = r
+/// A switch through acm's plan and engine, started in `~/.acm/run` (the
+/// folder of the command is set the way the updates set it).
+fn switch(r: &Real, name: &str, on: bool) -> Changes {
+    let paths = &r.paths;
+    let s = scan::scan(paths);
+    let a = s
         .assets
         .iter()
         .find(|a| a.kind == Kind::Plugin && a.name == name)
-        .unwrap_or_else(|| panic!("plugin {name}: {:?}", r.harnesses));
+        .unwrap_or_else(|| panic!("plugin {name}: {:?}", s.harnesses));
     assert!(a.readers[0].switchable, "{:?}", a.readers[0].reason);
-    let p = toggle::plan_toggle(
+    let mut p = toggle::plan_toggle(
         paths,
-        &r,
+        &s,
         &Request {
             asset_id: a.id.clone(),
             enabled: on,
@@ -98,114 +507,487 @@ fn switch(paths: &Paths, name: &str, on: bool) {
         },
     )
     .unwrap();
+    for c in &mut p.commands {
+        c.cwd = Some(r.run_dir());
+    }
     let hooks = Hooks {
-        cli_timeout: Some(Duration::from_secs(120)),
+        cli_timeout: Some(Duration::from_secs(180)),
         ..Hooks::default()
     };
+    let before = tree(&r.root.0);
+    let started = Instant::now();
     engine::apply(paths, &p, &hooks).unwrap_or_else(|e| panic!("{name} {on}: {e}"));
-    let r = scan::scan(paths);
-    let a = r
+    let ch = Changes::of(&before, &tree(&r.root.0));
+    eprintln!(
+        "== acm switch {name} {on}: {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    ch.print();
+    let s = scan::scan(paths);
+    let a = s
         .assets
         .iter()
         .find(|a| a.kind == Kind::Plugin && a.name == name)
         .unwrap();
     assert_eq!(a.readers[0].enabled, Some(on), "{name}");
+    ch
 }
 
-#[test]
-fn real_claude_cli_switches_a_plugin_in_a_fake_home() {
-    let Some((_home, paths)) = home() else {
-        return;
-    };
-    if !found(&paths, "claude") {
-        return;
-    }
-    let c = paths.claude_dir();
-    let market = c.join("plugins/marketplaces/market");
-    let install = c.join("plugins/cache/market/demo/1.0.0");
-    write(
-        &c.join("settings.json"),
-        "{\n  \"enabledPlugins\": {\n    \"demo@market\": true\n  }\n}\n",
-    );
-    write(
-        &install.join(".claude-plugin/plugin.json"),
-        r#"{"name":"demo","version":"1.0.0","description":"demo"}"#,
-    );
-    write(
-        &market.join(".claude-plugin/marketplace.json"),
-        r#"{"name":"market","owner":{"name":"x"},"plugins":[{"name":"demo","source":"./plugins/demo","description":"demo"}]}"#,
-    );
-    write(
-        &c.join("plugins/installed_plugins.json"),
-        &serde_json::json!({"version": 2, "plugins": {"demo@market": [{
-            "scope": "user", "installPath": install, "version": "1.0.0",
-            "installedAt": "2026-01-01T00:00:00.000Z", "lastUpdated": "2026-01-01T00:00:00.000Z"}]}})
-        .to_string(),
-    );
-    write(
-        &c.join("plugins/known_marketplaces.json"),
-        &serde_json::json!({"market": {"source": {"source": "directory", "path": market},
-            "installLocation": market, "lastUpdated": "2026-01-01T00:00:00.000Z"}})
-        .to_string(),
-    );
-    switch(&paths, "demo", false);
-    switch(&paths, "demo", true);
-    no_account_in(&paths);
-}
-
-#[test]
-fn real_copilot_cli_switches_a_plugin_in_a_fake_home() {
-    let Some((home, paths)) = home() else {
-        return;
-    };
-    if !found(&paths, "copilot") {
-        return;
-    }
-    // A local marketplace, added and installed with the CLI itself (in the
-    // fake home).
-    let mkt = home.0.join("mkt");
-    write(
-        &mkt.join(".github/plugin/marketplace.json"),
-        r#"{"name":"localmkt","owner":{"name":"x"},"plugins":[{"name":"probe-plugin","source":"./plugins/probe-plugin","description":"probe","version":"0.1.0"}]}"#,
-    );
-    write(
-        &mkt.join("plugins/probe-plugin/plugin.json"),
-        r#"{"name":"probe-plugin","description":"probe","version":"0.1.0"}"#,
-    );
-    fs::create_dir_all(paths.copilot_dir()).unwrap();
-    let setup = |args: &[&str]| {
-        let out = cli::run(
-            "copilot",
-            &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-            &paths.cli_search(),
-            &paths.cli_env(),
-            RunLimits {
-                timeout: Duration::from_secs(180),
-                ..RunLimits::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(out.code, Some(0), "{args:?}: {out:?}");
-    };
-    setup(&["plugin", "marketplace", "add", &mkt.to_string_lossy()]);
-    setup(&["plugin", "install", "probe-plugin@localmkt"]);
-    // A live marketplace plugin has no folder under installed-plugins: the
-    // listing shows it from the record that acm reads, if any.
-    let r = scan::scan(&paths);
-    if !r
+/// An update through acm's plan and engine, as the server runs it: the
+/// plan (`update::plugins::plan`), `engine::apply` (precheck, the CLI in
+/// `~/.acm/run`, verify) and the record of the result.
+fn update_with_acm(r: &Real, name: &str) -> (engine::Applied, Changes) {
+    let paths = &r.paths;
+    let s = scan::scan(paths);
+    let mut s2 = s.clone();
+    update::annotate(&mut s2, paths, &update::state::Store::load(paths));
+    let a = s2
         .assets
         .iter()
-        .any(|a| a.kind == Kind::Plugin && a.name == "probe-plugin")
-    {
-        // Make the installed folder acm lists (the CLI loads it from the
-        // marketplace directory instead).
-        write(
-            &paths
-                .copilot_installed_plugins()
-                .join("localmkt/probe-plugin/plugin.json"),
-            r#"{"name":"probe-plugin","description":"probe","version":"0.1.0"}"#,
+        .find(|a| a.kind == Kind::Plugin && a.name == name)
+        .unwrap_or_else(|| panic!("plugin {name}"));
+    let info = a.update_info.clone().unwrap();
+    assert!(info.can_apply, "{name}: {:?}", info.reason);
+    let cancel = AtomicBool::new(false);
+    let github = GithubBase::production();
+    let ctx = CheckCtx {
+        paths,
+        github: &github,
+        now: SystemTime::now(),
+        cancel: &cancel,
+    };
+    let p = update::plugins::plan(&ctx, &s2, a).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let view = serde_json::to_value(acm_core::write::display::view(paths, &p)).unwrap();
+    eprintln!(
+        "== acm plan of {name}: {}",
+        serde_json::to_string_pretty(&view["update"]).unwrap()
+    );
+    let before = tree(&r.root.0);
+    let started = Instant::now();
+    let applied = engine::apply(paths, &p, &Hooks::default())
+        .unwrap_or_else(|e| panic!("{name}: {e} ({:?})", e));
+    let ch = Changes::of(&before, &tree(&r.root.0));
+    eprintln!(
+        "== acm update {name}: {:.1} s, outcome {:?}, notes {:?}",
+        started.elapsed().as_secs_f64(),
+        applied.outcome,
+        applied
+            .notes
+            .iter()
+            .map(|n| n.en().to_string())
+            .collect::<Vec<_>>()
+    );
+    ch.print();
+    update::state::record_applied(paths, &p, &applied);
+    (applied, ch)
+}
+
+// ---- Claude Code --------------------------------------------------------------------
+
+/// A folder marketplace `localmkt` with the plugin `demo` at `version`.
+fn claude_market(dir: &Path, version: &str) {
+    write(
+        &dir.join(".claude-plugin/marketplace.json"),
+        r#"{"name":"localmkt","owner":{"name":"x"},"plugins":[{"name":"demo","source":"./plugins/demo","description":"demo"}]}"#,
+    );
+    write(
+        &dir.join("plugins/demo/.claude-plugin/plugin.json"),
+        &format!(r#"{{"name":"demo","version":"{version}","description":"demo"}}"#),
+    );
+    write(
+        &dir.join("plugins/demo/commands/hello.md"),
+        &format!("---\ndescription: hello {version}\n---\nSay hello.\n"),
+    );
+}
+
+fn enabled_in(paths: &Paths, key: &str) -> Option<bool> {
+    let v: serde_json::Value =
+        serde_json::from_slice(&fs::read(paths.claude_settings()).ok()?).ok()?;
+    v["enabledPlugins"][key].as_bool()
+}
+
+/// Installs `demo@localmkt` from a folder marketplace with the CLI itself.
+fn claude_installed(r: &Real) -> PathBuf {
+    let mkt = r.root.0.join("mkt");
+    claude_market(&mkt, "1.0.0");
+    let shown = mkt.to_string_lossy().into_owned();
+    let (out, ch, _) = r.run(
+        "setup: marketplace add",
+        "claude",
+        &["plugin", "marketplace", "add", &shown],
+        &[("DISABLE_TELEMETRY", "1")],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    ch.assert_within("claude marketplace add", CLAUDE_WRITES);
+    let (out, ch, _) = r.run(
+        "setup: install",
+        "claude",
+        &["plugin", "install", "demo@localmkt", "--scope", "user"],
+        &[("DISABLE_TELEMETRY", "1")],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    ch.assert_within("claude install", CLAUDE_WRITES);
+    mkt
+}
+
+/// `claude plugin update` and `enable` / `disable` with and without
+/// `DISABLE_TELEMETRY=1`, and with
+/// `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`: each must still do its
+/// work. Then acm's own update, and the answers the stand-in of
+/// `cli_update.rs` copies (up to date, not found).
+#[test]
+fn real_claude_cli_updates_a_plugin_in_a_fake_home() {
+    let Some(r) = real(&["claude"]) else {
+        return;
+    };
+    let mkt = claude_installed(&r);
+    let key = "demo@localmkt";
+    let variants: [(&str, &[(&str, &str)]); 3] = [
+        ("plain", &[]),
+        ("no telemetry", &[("DISABLE_TELEMETRY", "1")]),
+        (
+            "no nonessential traffic",
+            &[("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")],
+        ),
+    ];
+    for (i, (label, extra)) in variants.iter().enumerate() {
+        let version = format!("1.{}.0", i + 1);
+        claude_market(&mkt, &version);
+        let (out, ch, _) = r.run(
+            &format!("update ({label})"),
+            "claude",
+            &["plugin", "update", key, "--scope", "user", "--json"],
+            extra,
+        );
+        let json = last_json(&out.stdout).unwrap_or_else(|| panic!("{label}: {out:?}"));
+        assert_eq!(out.code, Some(0), "{label}: {out:?}");
+        assert_eq!(json["outcome"], "ok", "{label}: {json}");
+        assert_eq!(json["updateOutcome"], "updated", "{label}: {json}");
+        ch.assert_within(&format!("claude update ({label})"), CLAUDE_WRITES);
+        let installed: serde_json::Value =
+            serde_json::from_slice(&fs::read(r.paths.claude_installed_plugins()).unwrap()).unwrap();
+        assert_eq!(installed["plugins"][key][0]["version"], version.as_str());
+        for on in [false, true] {
+            let verb = if on { "enable" } else { "disable" };
+            let (out, ch, _) = r.run(
+                &format!("{verb} ({label})"),
+                "claude",
+                &["plugin", verb, key, "--scope", "user", "--json"],
+                extra,
+            );
+            assert_eq!(out.code, Some(0), "{verb} ({label}): {out:?}");
+            assert_eq!(enabled_in(&r.paths, key), Some(on), "{verb} ({label})");
+            ch.assert_within(&format!("claude {verb} ({label})"), CLAUDE_WRITES);
+        }
+    }
+    // The answers acm reads (the stand-in copies their shapes).
+    let (out, _, _) = r.run(
+        "update again (up to date)",
+        "claude",
+        &["plugin", "update", key, "--scope", "user", "--json"],
+        &[("DISABLE_TELEMETRY", "1")],
+    );
+    let json = last_json(&out.stdout).unwrap_or_else(|| panic!("{out:?}"));
+    eprintln!("   up to date: exit {:?}, {json}", out.code);
+    let (out, _, _) = r.run(
+        "update of a plugin that is not installed",
+        "claude",
+        &[
+            "plugin",
+            "update",
+            "nope@localmkt",
+            "--scope",
+            "user",
+            "--json",
+        ],
+        &[("DISABLE_TELEMETRY", "1")],
+    );
+    eprintln!(
+        "   not installed: exit {:?}, {:?}",
+        out.code,
+        last_json(&out.stdout)
+    );
+
+    // acm's own update: plan, precheck, the CLI, verify, record.
+    claude_market(&mkt, "1.4.0");
+    let (applied, ch) = update_with_acm(&r, "demo");
+    let o = applied.outcome.unwrap();
+    assert_eq!(o.kind, OutcomeKind::Updated);
+    assert_eq!(
+        (o.from.as_deref(), o.to.as_deref()),
+        (Some("1.3.0"), Some("1.4.0"))
+    );
+    ch.assert_within(
+        "acm's update",
+        &[CLAUDE_WRITES, &["home/.acm/backups/"]].concat(),
+    );
+    // Up to date now: acm's update says so, and changes nothing.
+    let (applied, _) = update_with_acm(&r, "demo");
+    assert_eq!(applied.outcome.unwrap().kind, OutcomeKind::UpToDate);
+    r.run_dir_is_empty("claude");
+    no_account_in(&r.paths);
+}
+
+/// The P4b switch through acm (with `DISABLE_TELEMETRY=1`, as every
+/// `claude` acm starts).
+#[test]
+fn real_claude_cli_switches_a_plugin_in_a_fake_home() {
+    let Some(r) = real(&["claude"]) else {
+        return;
+    };
+    claude_installed(&r);
+    for on in [false, true] {
+        switch(&r, "demo", on).assert_within(
+            "acm's switch",
+            &[CLAUDE_WRITES, &["home/.acm/backups/"]].concat(),
         );
     }
-    switch(&paths, "probe-plugin", false);
-    switch(&paths, "probe-plugin", true);
+    r.run_dir_is_empty("claude");
+    no_account_in(&r.paths);
+}
+
+/// The fake home is a git working tree (as a home kept in git is): the
+/// update still goes to the user's scope, and nothing is written for a
+/// project there.
+#[test]
+fn real_claude_cli_updates_in_a_home_that_is_a_git_working_tree() {
+    let Some(r) = real(&["claude", "git"]) else {
+        return;
+    };
+    write(&r.home.join(".gitignore"), "AppData/\n");
+    r.git(&r.home, &["init", "-q"]);
+    let mkt = claude_installed(&r);
+    claude_market(&mkt, "1.1.0");
+    let (applied, ch) = update_with_acm(&r, "demo");
+    assert_eq!(applied.outcome.unwrap().kind, OutcomeKind::Updated);
+    ch.assert_within(
+        "acm's update",
+        &[CLAUDE_WRITES, &["home/.acm/backups/"]].concat(),
+    );
+    let installed: serde_json::Value =
+        serde_json::from_slice(&fs::read(r.paths.claude_installed_plugins()).unwrap()).unwrap();
+    let entries = installed["plugins"]["demo@localmkt"].as_array().unwrap();
+    assert!(entries.iter().all(|e| e["scope"] == "user"), "{entries:?}");
+    assert!(!r.home.join(".claude/settings.local.json").exists());
+    r.run_dir_is_empty("claude");
+}
+
+// ---- Copilot --------------------------------------------------------------------------
+
+/// A marketplace `<name>` with the plugin `plugin` at `version`
+/// (`.github/plugin/marketplace.json`, the plugin's `plugin.json`).
+fn copilot_market(dir: &Path, name: &str, plugin: &str, version: &str) {
+    write(
+        &dir.join(".github/plugin/marketplace.json"),
+        &format!(
+            r#"{{"name":"{name}","owner":{{"name":"x"}},"plugins":[{{"name":"{plugin}","source":"./plugins/{plugin}","description":"probe","version":"{version}"}}]}}"#
+        ),
+    );
+    write(
+        &dir.join(format!("plugins/{plugin}/plugin.json")),
+        &format!(r#"{{"name":"{plugin}","description":"probe","version":"{version}"}}"#),
+    );
+}
+
+/// `file:///C:/...` for a folder.
+fn file_url(p: &Path) -> String {
+    format!("file:///{}", p.to_string_lossy().replace('\\', "/"))
+}
+
+/// What [`copilot_installed`] set up.
+struct CopilotSetup {
+    /// The git repository of the marketplace `gitmkt`.
+    repo: PathBuf,
+    /// The copy of `dplug@dirmkt` (a directory marketplace's plugin) under
+    /// `installed-plugins`, as an older Copilot left such copies.
+    copy: PathBuf,
+}
+
+impl CopilotSetup {
+    /// Puts the copy back when the CLI cleared it.
+    fn leave_copy(&self) {
+        if !self.copy.join("plugin.json").is_file() {
+            write(
+                &self.copy.join("plugin.json"),
+                r#"{"name":"dplug","description":"probe","version":"0.1.0"}"#,
+            );
+        }
+    }
+
+    /// Whether the copy is there (it is left before each step).
+    fn copy_state(&self) -> &'static str {
+        if self.copy.exists() {
+            "is there"
+        } else {
+            "is gone"
+        }
+    }
+
+    /// The marketplace's repository at `version` (a new commit).
+    fn bump(&self, r: &Real, version: &str) {
+        copilot_market(&self.repo, "gitmkt", "probe-plugin", version);
+        r.git(&self.repo, &["commit", "-q", "-am", version]);
+    }
+}
+
+/// Copilot with a marketplace in a git repository on this computer (acm
+/// updates its plugins: `probe-plugin@gitmkt` at 0.1.0) and a directory
+/// marketplace (acm does not: `dplug@dirmkt`, with a copy of it under
+/// `installed-plugins`).
+fn copilot_installed(r: &Real) -> CopilotSetup {
+    fs::create_dir_all(r.paths.copilot_dir()).unwrap();
+    // The directory marketplace (`marketplace add <path>`).
+    let dmkt = r.root.0.join("dirmkt");
+    copilot_market(&dmkt, "dirmkt", "dplug", "0.1.0");
+    let shown = dmkt.to_string_lossy().into_owned();
+    let (out, ch, _) = r.run(
+        "setup: marketplace add (folder)",
+        "copilot",
+        &["plugin", "marketplace", "add", &shown],
+        &[],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    ch.assert_within("copilot marketplace add", COPILOT_WRITES);
+    // The git marketplace: `marketplace add` takes `owner/repo`, an https
+    // or ssh URL or a path (measured: a `file://` URL is read as a path), so
+    // its record is written as Copilot writes a git one.
+    let repo = r.root.0.join("gitmkt");
+    copilot_market(&repo, "gitmkt", "probe-plugin", "0.1.0");
+    r.git(&repo, &["init", "-q"]);
+    r.git(&repo, &["add", "-A"]);
+    r.git(&repo, &["commit", "-q", "-m", "0.1.0"]);
+    let settings = r.paths.copilot_settings();
+    let mut s: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    s["extraKnownMarketplaces"]["gitmkt"] =
+        serde_json::json!({"source": {"source": "git", "url": file_url(&repo)}});
+    write(&settings, &serde_json::to_string_pretty(&s).unwrap());
+    let (out, ch, _) = r.run(
+        "setup: install (git)",
+        "copilot",
+        &["plugin", "install", "probe-plugin@gitmkt"],
+        &[],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    ch.assert_within("copilot install", COPILOT_WRITES);
+    let (out, ch, _) = r.run(
+        "setup: install (folder)",
+        "copilot",
+        &["plugin", "install", "dplug@dirmkt"],
+        &[],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    ch.assert_within("copilot install (folder)", COPILOT_WRITES);
+    let setup = CopilotSetup {
+        repo,
+        copy: r.paths.copilot_installed_plugins().join("dirmkt/dplug"),
+    };
+    eprintln!(
+        "   after the install from the directory marketplace, a copy under installed-plugins {}",
+        setup.copy_state()
+    );
+    setup.leave_copy();
+    setup
+}
+
+/// Copilot: whether `plugin list --json` alone clears the copy of a
+/// directory marketplace's plugin (measured), `plugin update` and its
+/// answers, then acm's own update and a switch (P4b).
+#[test]
+fn real_copilot_cli_updates_a_plugin_in_a_fake_home() {
+    let Some(r) = real(&["copilot", "git"]) else {
+        return;
+    };
+    let (out, _, _) = r.run(
+        "help of marketplace add",
+        "copilot",
+        &["plugin", "marketplace", "add", "--help"],
+        &[],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    let c = copilot_installed(&r);
+    // (3) Does `plugin list --json` alone clear the copy?
+    let (out, ch, _) = r.run("list", "copilot", &["plugin", "list", "--json"], &[]);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    eprintln!(
+        "   after list: the directory marketplace's copy {}",
+        c.copy_state()
+    );
+    ch.assert_within("copilot list", COPILOT_WRITES);
+    // (2) `plugin update` with a newer version in the repository.
+    c.leave_copy();
+    c.bump(&r, "0.2.0");
+    let (out, ch, _) = r.run(
+        "update",
+        "copilot",
+        &["plugin", "update", "probe-plugin@gitmkt"],
+        &[],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    eprintln!(
+        "   after update: the directory marketplace's copy {}",
+        c.copy_state()
+    );
+    ch.assert_within("copilot update", COPILOT_WRITES);
+    let (out, _, _) = r.run(
+        "update again (up to date)",
+        "copilot",
+        &["plugin", "update", "probe-plugin@gitmkt"],
+        &[],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    let (out, _, _) = r.run(
+        "update of a plugin that is not installed",
+        "copilot",
+        &["plugin", "update", "nope@gitmkt"],
+        &[],
+    );
+    eprintln!("   not installed: exit {:?}", out.code);
+
+    // acm's own update: Updated, then UpToDate.
+    c.leave_copy();
+    c.bump(&r, "0.3.0");
+    let (applied, ch) = update_with_acm(&r, "probe-plugin");
+    let o = applied.outcome.unwrap();
+    assert_eq!(o.kind, OutcomeKind::Updated);
+    assert_eq!(
+        (o.from.as_deref(), o.to.as_deref()),
+        (Some("0.2.0"), Some("0.3.0"))
+    );
+    ch.assert_within(
+        "acm's update",
+        &[COPILOT_WRITES, &["home/.acm/backups/"]].concat(),
+    );
+    let (applied, _) = update_with_acm(&r, "probe-plugin");
+    assert_eq!(applied.outcome.unwrap().kind, OutcomeKind::UpToDate);
+    // A switch (P4b) in the same fake home.
+    for on in [false, true] {
+        switch(&r, "probe-plugin", on).assert_within(
+            "acm's switch",
+            &[COPILOT_WRITES, &["home/.acm/backups/"]].concat(),
+        );
+    }
+    r.run_dir_is_empty("copilot");
+    r.gh_was_called_without_a_token();
+}
+
+/// The fake home is a git working tree: Copilot's update through acm still
+/// writes only its own places (no trust prompt, nothing for a project).
+#[test]
+fn real_copilot_cli_updates_in_a_home_that_is_a_git_working_tree() {
+    let Some(r) = real(&["copilot", "git"]) else {
+        return;
+    };
+    write(&r.home.join(".gitignore"), "AppData/\n");
+    r.git(&r.home, &["init", "-q"]);
+    let c = copilot_installed(&r);
+    c.bump(&r, "0.2.0");
+    let (applied, ch) = update_with_acm(&r, "probe-plugin");
+    assert_eq!(applied.outcome.unwrap().kind, OutcomeKind::Updated);
+    ch.assert_within(
+        "acm's update",
+        &[COPILOT_WRITES, &["home/.acm/backups/"]].concat(),
+    );
+    r.run_dir_is_empty("copilot");
+    r.gh_was_called_without_a_token();
 }

@@ -262,6 +262,15 @@ pub mod reason {
         )
     }
 
+    /// The installed record has no version: acm could not tell what the
+    /// CLI's update did.
+    pub fn plugin_no_version() -> Text {
+        text!(
+            "入っているプラグインの版が分からず、更新の結果を確かめられないため、acm では更新できません",
+            "acm cannot update it because the installed plugin has no version, so acm could not check the result"
+        )
+    }
+
     // ---- any method ------------------------------------------------------------------
 
     /// An item inside a plugin.
@@ -1081,6 +1090,453 @@ pub mod git_restore {
         text!(
             "ほかのファイルの未コミットの変更は、作業ツリーにそのまま残ります(ステージした変更は、ステージから外れます)",
             "Uncommitted changes in other files stay in the working tree (staged changes become unstaged)"
+        )
+    }
+}
+
+/// A plugin update by an official CLI (P5d): why acm makes no plan, what
+/// the confirmation says the CLI may change, bring and reach, and what the
+/// check after the run finds. `prog` is the CLI's command (`claude`,
+/// `copilot`), paths come in the `~` form, and names from a plugin's files
+/// or the CLI's answer are cut to one line here. One clause each, without
+/// an end.
+pub mod plugin_plan {
+    use super::*;
+
+    // ---- why no plan --------------------------------------------------------------
+
+    /// The scan has no installed record of the plugin.
+    pub fn no_record() -> Text {
+        text!(
+            "入っているプラグインの記録が見つからないため、acm では更新できません",
+            "acm cannot update it because it cannot find the installed plugin’s record"
+        )
+    }
+
+    /// A harness whose plugins acm does not update with a CLI.
+    pub fn other_harness() -> Text {
+        text!(
+            "このハーネスのプラグインは、acm では更新できません",
+            "acm cannot update plugins of this harness"
+        )
+    }
+
+    /// The file of the installed record (`p`) cannot be read.
+    pub fn record_unreadable(p: &str) -> Text {
+        text!(
+            "{p} を読めないため、acm では更新できません",
+            "acm cannot update it because it cannot read {p}",
+            p = p,
+        )
+    }
+
+    /// `p` holds no record of `key` in the user's scope.
+    pub fn record_missing(p: &str, key: &str) -> Text {
+        let key = name(key);
+        text!(
+            "{p} に「{key}」の user の範囲の記録が無いため、acm では更新できません",
+            "acm cannot update it because {p} has no record of “{key}” in the user scope",
+            p = p,
+            key = key,
+        )
+    }
+
+    /// `~/.acm/run` (`p`) is not acm's empty folder: the CLI is not
+    /// started there.
+    pub fn run_dir_unusable(p: &str) -> Text {
+        text!(
+            "CLI を起動するフォルダー({p})が acm の空のフォルダーではないため、CLI を起動しません",
+            "acm does not start the CLI because the folder it starts in ({p}) is not an empty folder of acm’s own",
+            p = p,
+        )
+    }
+
+    // ---- what may come in ----------------------------------------------------------
+
+    pub fn hooks() -> Text {
+        text!("フック", "hooks")
+    }
+
+    /// MCP servers, by name (`names`).
+    pub fn mcp(names: &Text) -> Text {
+        text!(
+            "MCP サーバー({names})",
+            "MCP servers ({names})",
+            names = names,
+        )
+    }
+
+    /// MCP servers whose names acm did not read.
+    pub fn mcp_unnamed() -> Text {
+        text!("MCP サーバー", "MCP servers")
+    }
+
+    /// LSP servers, by name (`names`).
+    pub fn lsp(names: &Text) -> Text {
+        text!(
+            "LSP サーバー({names})",
+            "LSP servers ({names})",
+            names = names,
+        )
+    }
+
+    /// LSP servers whose names acm did not read.
+    pub fn lsp_unnamed() -> Text {
+        text!("LSP サーバー", "LSP servers")
+    }
+
+    /// Dependencies, by name (`names`).
+    pub fn dependencies(names: &Text) -> Text {
+        text!("依存({names})", "dependencies ({names})", names = names)
+    }
+
+    /// A `bin` folder: its programs are put on `PATH`.
+    pub fn bin() -> Text {
+        text!(
+            "bin のプログラム(PATH に足されます)",
+            "programs in bin (put on PATH)"
+        )
+    }
+
+    /// What the plugin's folder in the local copy of its marketplace holds
+    /// (`list`).
+    pub fn brings(list: &Text) -> Text {
+        text!(
+            "手元の marketplace の写しでは、このプラグインに {list} があります。更新すると、次に起動したときから動きます(CLI が取ってくる版は、写しと違うことがあります)",
+            "In the local copy of the marketplace, this plugin has {list}. After the update they run from the next start (the version the CLI fetches may differ from the copy)",
+            list = list,
+        )
+    }
+
+    /// The plugin's folder in the local copy holds none of them.
+    pub fn brings_nothing() -> Text {
+        text!(
+            "手元の marketplace の写しでは、このプラグインにフック・MCP サーバー・LSP サーバー・依存・bin のプログラムはありません(CLI が取ってくる版は、写しと違うことがあります)",
+            "In the local copy of the marketplace, this plugin has no hooks, MCP servers, LSP servers, dependencies or programs in bin (the version the CLI fetches may differ from the copy)"
+        )
+    }
+
+    /// The local copy does not hold the plugin (it comes from elsewhere).
+    pub fn brings_unknown() -> Text {
+        text!(
+            "新しい版にフック・MCP サーバー・依存・bin のプログラムが入るかは、手元の marketplace の写しに無いため、acm には前もって分かりません。入ったものは、次に起動したときから動きます",
+            "acm cannot know in advance whether the new version brings hooks, MCP servers, dependencies or programs in bin, because the local copy of the marketplace does not hold the plugin. Whatever it brings runs from the next start"
+        )
+    }
+
+    /// Claude Code: acm passes no approval of a command the marketplace
+    /// declares (no `-y`, no `--accept-command`).
+    pub fn stops_for_command() -> Text {
+        text!(
+            "marketplace が宣言したコマンドの承認を CLI が求めたら、acm は承認せずに止めます",
+            "If the CLI asks for your approval of a command the marketplace declares, acm does not approve it and stops"
+        )
+    }
+
+    /// Copilot may clear the copies `list` (`~` form) of plugins from a
+    /// directory marketplace.
+    pub fn copilot_cleanup(list: &Text) -> Text {
+        text!(
+            "Copilot の CLI は、directory の marketplace から入れたプラグインの写しと、config.json のその記録を片付けることがあります。片付けの対象になりうる写し: {list}",
+            "Copilot’s CLI may clear the copies of plugins installed from a directory marketplace, and their records in config.json. Copies it could clear: {list}",
+            list = list,
+        )
+    }
+
+    /// The same, with no such copy in the files acm reads.
+    pub fn copilot_cleanup_none() -> Text {
+        text!(
+            "Copilot の CLI は、directory の marketplace から入れたプラグインの写しと、config.json のその記録を片付けることがありますが、片付けの対象になりうる写しはありません",
+            "Copilot’s CLI may clear the copies of plugins installed from a directory marketplace, and their records in config.json; there are no such copies here"
+        )
+    }
+
+    // ---- what the CLI is expected to rewrite (predicted) ----------------------------------
+
+    /// Claude Code: the record of `key` in `p` (`installed_plugins.json`).
+    pub fn claude_record(p: &str, key: &str) -> Text {
+        let key = name(key);
+        text!(
+            "{p} の「{key}」の記録(version・installPath・lastUpdated・gitCommitSha)",
+            "The record of “{key}” in {p} (version, installPath, lastUpdated, gitCommitSha)",
+            p = p,
+            key = key,
+        )
+    }
+
+    /// Claude Code: a folder for the new version under `p`.
+    pub fn claude_cache(p: &str) -> Text {
+        text!(
+            "新しい版のフォルダー({p} の下)。前の版のフォルダーには印(.orphaned_at)が付き、後で Claude Code が消します",
+            "A folder for the new version (under {p}); the previous version’s folder gets a mark (.orphaned_at), and Claude Code deletes it later",
+            p = p,
+        )
+    }
+
+    /// Claude Code: the clone of a marketplace (`p`) may be pulled first.
+    pub fn claude_copy(p: &str) -> Text {
+        text!(
+            "marketplace の写し({p})を、先に新しくすることがあります",
+            "It may bring the local copy of the marketplace ({p}) up to date first",
+            p = p,
+        )
+    }
+
+    /// Copilot: the plugin's folder `p`.
+    pub fn copilot_files(p: &str) -> Text {
+        text!(
+            "{p} の中身(新しい版のファイルに入れ替わります)",
+            "The files in {p} (replaced by those of the new version)",
+            p = p,
+        )
+    }
+
+    /// Copilot: its copies of the marketplaces (under `p`), fetched again
+    /// with git.
+    pub fn copilot_copy(p: &str) -> Text {
+        text!(
+            "marketplace の写し({p} の下)を、git で取り直します",
+            "It fetches its local copy of the marketplace again with git (under {p})",
+            p = p,
+        )
+    }
+
+    /// Copilot: its own records (`p`, `config.json`).
+    pub fn copilot_config(p: &str) -> Text {
+        text!(
+            "{p}(Copilot の記録。acm は読みません)",
+            "{p} (Copilot’s records; acm does not read it)",
+            p = p,
+        )
+    }
+
+    // ---- where the CLI connects (`NetworkUse.what`) -------------------------------------
+
+    /// The marketplace's source.
+    pub fn fetches() -> Text {
+        text!(
+            "CLI が marketplace と新しい版を取得します",
+            "The CLI fetches the marketplace and the new version"
+        )
+    }
+
+    /// An npm package (the plugin's source).
+    pub fn npm() -> Text {
+        text!(
+            "CLI がプラグインのパッケージを取得します",
+            "The CLI fetches the plugin’s package"
+        )
+    }
+
+    /// Anthropic's servers.
+    pub fn anthropic() -> Text {
+        text!(
+            "Claude Code の CLI が接続します(このパソコンの marketplace から更新するときも)",
+            "Claude Code’s CLI connects to it (also when the marketplace is on this computer)"
+        )
+    }
+
+    /// GitHub, for Copilot (it asks `gh` for the sign-in of github.com).
+    pub fn copilot_github() -> Text {
+        text!(
+            "Copilot の CLI が接続することがあります(サインインを確かめるために gh を起動します)",
+            "Copilot’s CLI may connect to it (it starts gh to check the sign-in)"
+        )
+    }
+
+    /// The marketplace's source is not one acm reads.
+    pub fn source_unknown() -> Text {
+        text!(
+            "CLI は marketplace の取得元にも接続しますが、acm はその接続先を読めませんでした",
+            "The CLI also connects to where the marketplace comes from, which acm could not read"
+        )
+    }
+
+    // ---- the check after the run --------------------------------------------------
+
+    /// No JSON on the last line of the output.
+    pub fn no_answer(prog: &str) -> Text {
+        text!(
+            "{prog} の答え(JSON)を読めませんでした",
+            "Could not read the answer (JSON) of {prog}",
+            prog = prog,
+        )
+    }
+
+    /// An answer acm does not know (`outcome`, `updateOutcome`).
+    pub fn unknown_answer(prog: &str) -> Text {
+        text!(
+            "{prog} が acm の知らない答えを返しました",
+            "{prog} gave an answer acm does not know",
+            prog = prog,
+        )
+    }
+
+    /// Claude Code asks for the approval of a command the marketplace
+    /// declares (`shownCommand`).
+    pub fn refused_command() -> Text {
+        text!(
+            "marketplace が宣言したコマンドの承認が要るため、acm では更新しません",
+            "acm does not update it because the marketplace declares a command that needs your approval"
+        )
+    }
+
+    /// The CLI says it failed, with its `failureCode`.
+    pub fn failed(prog: &str, code: &str) -> Text {
+        let code = name(code);
+        text!(
+            "{prog} が更新に失敗しました(failureCode: {code})",
+            "{prog} could not update it (failureCode: {code})",
+            prog = prog,
+            code = code,
+        )
+    }
+
+    /// The CLI says it failed, without a code.
+    pub fn failed_no_code(prog: &str) -> Text {
+        text!(
+            "{prog} が更新に失敗しました",
+            "{prog} could not update it",
+            prog = prog,
+        )
+    }
+
+    /// The CLI ended with exit code `code`.
+    pub fn exit_code(prog: &str, code: i32) -> Text {
+        text!(
+            "{prog} が終了コード {code} で終わりました",
+            "{prog} ended with exit code {code}",
+            prog = prog,
+            code = code,
+        )
+    }
+
+    /// The CLI ended without an exit code.
+    pub fn exit_none(prog: &str) -> Text {
+        text!(
+            "{prog} が終了コードなしで終わりました",
+            "{prog} ended without an exit code",
+            prog = prog,
+        )
+    }
+
+    /// The CLI said it updated `key`, but `p` does not say `want`.
+    pub fn not_recorded(prog: &str, p: &str, key: &str, want: &str) -> Text {
+        let (key, want) = (name(key), name(want));
+        text!(
+            "{prog} は更新したと答えましたが、{p} の「{key}」の版が {want} になっていません",
+            "{prog} said it updated it, but the version of “{key}” in {p} is not {want}",
+            prog = prog,
+            p = p,
+            key = key,
+            want = want,
+        )
+    }
+
+    /// The new record's `installPath` is not a folder.
+    pub fn install_path_missing(prog: &str, p: &str, key: &str) -> Text {
+        let key = name(key);
+        text!(
+            "{prog} は更新したと答えましたが、{p} の「{key}」の installPath のフォルダーがありません",
+            "{prog} said it updated it, but the installPath folder of “{key}” in {p} does not exist",
+            prog = prog,
+            p = p,
+            key = key,
+        )
+    }
+
+    /// Other records of `p` changed too.
+    pub fn others_changed(prog: &str, p: &str) -> Text {
+        text!(
+            "{prog} の実行で、{p} のほかの記録も変わりました",
+            "Running {prog} also changed other records in {p}",
+            prog = prog,
+            p = p,
+        )
+    }
+
+    /// `enabledPlugins` of `p` changed.
+    pub fn enabled_changed(prog: &str, p: &str) -> Text {
+        text!(
+            "{prog} の実行で、{p} の enabledPlugins が変わりました",
+            "Running {prog} changed enabledPlugins in {p}",
+            prog = prog,
+            p = p,
+        )
+    }
+
+    /// No `plugin.json` acm can read in the plugin's folder `p` after the
+    /// run.
+    pub fn manifest_gone(prog: &str, p: &str) -> Text {
+        text!(
+            "{prog} の実行の後に、{p} の plugin.json を読めません",
+            "After running {prog}, acm cannot read the plugin.json in {p}",
+            prog = prog,
+            p = p,
+        )
+    }
+
+    /// The plugin's manifest `p` has no version after the run.
+    pub fn no_version_after(prog: &str, p: &str) -> Text {
+        text!(
+            "{prog} の実行の後の {p} に、版がありません",
+            "After running {prog}, {p} has no version",
+            prog = prog,
+            p = p,
+        )
+    }
+
+    /// The CLI skipped the update, for its own `reason` (not translated).
+    pub fn skipped(reason: &str) -> Text {
+        let reason = name(reason);
+        text!(
+            "CLI は更新を見送りました(理由: {reason})",
+            "The CLI skipped the update (reason: {reason})",
+            reason = reason,
+        )
+    }
+
+    /// The CLI skipped the update without a reason.
+    pub fn skipped_no_reason() -> Text {
+        text!("CLI は更新を見送りました", "The CLI skipped the update")
+    }
+
+    /// Copilot cleared the copies `list` of plugins from a directory
+    /// marketplace (expected, not a failure).
+    pub fn cleared_directory(list: &Text) -> Text {
+        text!(
+            "Copilot の CLI が、directory の marketplace のプラグインの写しを片付けました: {list}",
+            "Copilot’s CLI cleared copies of plugins from a directory marketplace: {list}",
+            list = list,
+        )
+    }
+
+    /// Copilot took the entries `list` of such plugins out of
+    /// `enabledPlugins` in `p`.
+    pub fn cleared_enabled(p: &str, list: &Text) -> Text {
+        text!(
+            "Copilot の CLI が、{p} の enabledPlugins から directory の marketplace のプラグインの項目を外しました: {list}",
+            "Copilot’s CLI took entries of plugins from a directory marketplace out of enabledPlugins in {p}: {list}",
+            p = p,
+            list = list,
+        )
+    }
+
+    /// Copies of other plugins (`list`) are gone after the run.
+    pub fn copies_gone(list: &Text) -> Text {
+        text!(
+            "ほかのプラグインの写しが見つからなくなりました: {list}",
+            "Copies of other plugins are gone: {list}",
+            list = list,
+        )
+    }
+
+    /// The CLI left files in the folder it started in (`p`).
+    pub fn run_dir_left(p: &str) -> Text {
+        text!(
+            "CLI が {p} にファイルを残しました(acm は消していません)",
+            "The CLI left files in {p} (acm did not delete them)",
+            p = p,
         )
     }
 }

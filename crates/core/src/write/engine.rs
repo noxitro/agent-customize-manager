@@ -382,6 +382,10 @@ pub enum Expect {
         key: String,
         installed: PathBuf,
         settings: PathBuf,
+        /// The installed record when the plan was made
+        /// (`crate::update::plugins::record_of`): the CLI is not started
+        /// once it changed.
+        record: String,
     },
     /// `git merge --ff-only` (P5): `HEAD` of `toplevel` moves from `from`
     /// to `to` on `branch`.
@@ -427,12 +431,14 @@ impl Expect {
                 key,
                 installed,
                 settings,
+                record,
             } => {
                 put(b"plugin-update");
                 put(harness.as_str().as_bytes());
                 put(key.as_bytes());
                 put(normalize(installed).as_bytes());
                 put(normalize(settings).as_bytes());
+                put(record.as_bytes());
             }
             Expect::GitFastForward {
                 toplevel,
@@ -2188,12 +2194,14 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
             .find(|c| normalize(&c.path) == normalize(cmd_file))
             .map(|c| c.before.clone())
             .unwrap_or(Snap::Absent);
+        // The CLIs' environment, Claude Code's without telemetry, in the
+        // command's folder (acm's own for a switch).
         let run = crate::cli::run_spec(
             &cmd.program,
             spec,
             &cmd.args,
             &search,
-            &paths.cli_env(),
+            &crate::update::env_for(paths, cmd),
             limits,
         );
         let out = match run {

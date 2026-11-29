@@ -13,10 +13,13 @@
 //! lays the stored checks over it. Everything is made again from the facts
 //! each time, so the list can be annotated again.
 //!
-//! acm updates the lock-file skills and the git working trees (P5c: a
-//! fast-forward); the updates by the official CLIs come in a later stage
-//! of P5: until then they are detected and checked, and the person gets
-//! the command to run themselves, as for any asset acm cannot update.
+//! acm updates the lock-file skills, the git working trees (P5c: a
+//! fast-forward) and the plugins of Claude Code and Copilot (P5d: their
+//! official CLIs, when the CLI is found and writes where acm reads, the
+//! plugin is in the user's scope, from a marketplace that is not a
+//! directory one of Copilot, with a name acm passes on and a version). For
+//! any asset acm cannot update, the person gets the command to run
+//! themselves when there is one.
 
 use std::path::{Path, PathBuf};
 
@@ -36,8 +39,9 @@ use crate::update::{lock, names};
 /// acm applies the updates of git working trees (P5c: a fast-forward,
 /// `update::git::plan`).
 const GIT_APPLY_READY: bool = true;
-/// acm applies the plugin updates of the official CLIs (P5d).
-const PLUGIN_APPLY_READY: bool = false;
+/// acm applies the plugin updates of the official CLIs (P5d,
+/// `update::plugins::plan`).
+const PLUGIN_APPLY_READY: bool = true;
 
 /// The first 7 characters, as versions of hashes are shown.
 pub fn short(s: &str) -> String {
@@ -353,6 +357,7 @@ fn plugin_info(p: &PluginFacts, env: &Env) -> UpdateInfo {
         Some(reason::plugin_bad_key())
     } else {
         match state {
+            CliState::Ready if p.version.is_none() => Some(reason::plugin_no_version()),
             CliState::Ready => None,
             CliState::Missing => Some(reason::plugin_cli_missing(p.harness.name(), program)),
             CliState::Moved(var) => Some(reason::plugin_cli_moved(var, program)),
@@ -387,6 +392,50 @@ mod tests {
             display: Display::new(paths.home()),
             roots: None,
         }
+    }
+
+    /// A plugin is updated by its CLI when the CLI is found and writes where
+    /// acm reads, and the installed record has a version; otherwise the
+    /// reason, and the command to run when there is one.
+    #[test]
+    fn plugins_are_updated_by_their_cli() {
+        let paths = Paths::from_home(r"C:\Users\someone");
+        let mut env = env(&paths);
+        let mut p = PluginFacts {
+            harness: HarnessId::Claude,
+            key: "demo@market".into(),
+            scope: crate::model::Scope::User,
+            version: Some("1.0.0".into()),
+            git_commit_sha: None,
+            install_path: None,
+            marketplace: Some("market".into()),
+            from_directory: false,
+        };
+        let i = plugin_info(&p, &env);
+        assert!(i.can_check && !i.can_apply, "no CLI: {i:?}");
+        assert_eq!(
+            i.manual.as_deref(),
+            Some("claude plugin update demo@market --scope user")
+        );
+        env.cli.claude = CliState::Ready;
+        let i = plugin_info(&p, &env);
+        assert!(i.can_apply, "{i:?}");
+        assert_eq!((i.reason, i.manual), (None, None));
+        p.version = None;
+        let i = plugin_info(&p, &env);
+        assert!(!i.can_apply);
+        assert_eq!(i.reason, Some(reason::plugin_no_version()));
+        p.version = Some("1.0.0".into());
+        env.cli.claude = CliState::Moved("CLAUDE_CONFIG_DIR");
+        let i = plugin_info(&p, &env);
+        assert!(!i.can_apply);
+        assert!(i.reason.unwrap().en().contains("CLAUDE_CONFIG_DIR"));
+        // Copilot: a directory marketplace's plugin is not even checked.
+        p.harness = HarnessId::Copilot;
+        p.from_directory = true;
+        env.cli.copilot = CliState::Ready;
+        let i = plugin_info(&p, &env);
+        assert!(!i.can_check && !i.can_apply && i.manual.is_none());
     }
 
     /// A lock entry is read as the check and the plan read it

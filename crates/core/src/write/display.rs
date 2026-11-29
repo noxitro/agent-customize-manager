@@ -16,7 +16,9 @@
 //! shown, whatever the skill is called. A git update writes no file
 //! itself: the files its fast-forward changes are listed the same way,
 //! from the toplevel of the working tree, and `git` names the settings
-//! and hooks of the repository.
+//! and hooks of the repository. An update by an official CLI writes no
+//! file of acm's either: `plugin` says what the CLI is expected to rewrite,
+//! what the new version may bring and (Copilot) the copies it may clear.
 
 use std::path::{Component, Path};
 
@@ -29,6 +31,7 @@ use crate::paths::Paths;
 use crate::scan::mcp::{command_file_name, mask_url};
 use crate::scan::util::{Display, mask_user_dirs};
 use crate::text::Text;
+use crate::update::plugins::{PluginBrings, PluginPlanInfo};
 use crate::update::{
     Commits, FolderInfo, GitPlanInfo, NetworkUse, UndoScope, UpdatePlanInfo, names,
 };
@@ -133,6 +136,29 @@ pub struct UpdatePlanView {
     /// programs. Its files are listed in `folder` (rooted at the toplevel).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<GitPlanView>,
+    /// An update by an official CLI (P5d).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginPlanView>,
+}
+
+/// `UpdatePlanView.plugin`: what an official CLI's update is expected to
+/// rewrite (acm writes none of it: the screen calls it predicted), what the
+/// new version may bring (`brings.known` is false when acm cannot tell in
+/// advance) and, for Copilot, the copies of plugins from directory
+/// marketplaces its CLI may clear.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginPlanView {
+    pub harness: HarnessId,
+    /// `name@marketplace`
+    pub key: String,
+    pub predicted: Vec<Text>,
+    pub brings: PluginBrings,
+    /// `~` form, at most [`MAX_FOLDER_PATHS`].
+    pub cleanup: Vec<String>,
+    /// Copies besides those in `cleanup`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cleanup_more: u32,
 }
 
 /// `UpdatePlanView.git`: the working tree a fast-forward rewrites, the
@@ -781,6 +807,19 @@ fn update_view(u: &UpdatePlanInfo, changes: &[Change], home: &Display) -> Update
         affected_assets: u.affected_assets.clone(),
         other_files: u.other_files,
         git: u.git.as_ref().map(|g| git_view(g, home)),
+        plugin: u.plugin.as_ref().map(plugin_view),
+    }
+}
+
+fn plugin_view(p: &PluginPlanInfo) -> PluginPlanView {
+    let (cleanup, cleanup_more) = capped(&p.cleanup);
+    PluginPlanView {
+        harness: p.harness,
+        key: crate::market::text::line(&p.key, MAX_FOLDER_PATH_CHARS),
+        predicted: p.predicted.clone(),
+        brings: p.brings.clone(),
+        cleanup,
+        cleanup_more,
     }
 }
 

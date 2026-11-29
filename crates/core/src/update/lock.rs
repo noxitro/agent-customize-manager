@@ -1886,6 +1886,7 @@ pub async fn plan_holding<F: Fetch>(
         affected_assets: Vec::new(),
         other_files: None,
         git: None,
+        plugin: None,
     };
     let plan = Plan::new(
         PlanKind::Update,

@@ -2183,6 +2183,7 @@ pub fn plan_with(
             config,
             hooks,
         }),
+        plugin: None,
     };
     let expect = Expect::GitFastForward {
         toplevel: top.to_path_buf(),

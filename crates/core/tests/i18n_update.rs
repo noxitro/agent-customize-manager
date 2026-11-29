@@ -679,6 +679,7 @@ fn lock_plan(paths: &Paths, name: &str, extra: usize) -> Plan {
         affected_assets: Vec::new(),
         other_files: None,
         git: None,
+        plugin: None,
     };
     Plan::new(
         PlanKind::Update,

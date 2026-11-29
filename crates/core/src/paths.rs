@@ -345,7 +345,8 @@ impl Paths {
     /// With a fake home the environment starts empty (only what programs
     /// need to start, [`crate::cli::KEPT_VARS`]), so nothing about accounts
     /// or a running session is passed on, and every place the CLIs keep
-    /// settings, caches and logs is moved under the fake home. With the real
+    /// settings, caches and logs (and `gh`'s, which Copilot starts) is
+    /// moved under the fake home. With the real
     /// home, the CLIs run with acm's environment as it is (they must find
     /// their own sign-in), except their auto-update, which is turned off.
     pub fn cli_env(&self) -> crate::cli::ChildEnv {
@@ -366,6 +367,9 @@ impl Paths {
                 ("XDG_CONFIG_HOME".into(), h(self.config_home.clone())),
                 ("XDG_DATA_HOME".into(), h(self.data_home.clone())),
                 ("CODEX_HOME".into(), h(self.codex_home.clone())),
+                // Copilot starts `gh` (measured): its settings and sign-in
+                // stay under the fake home too (gh's own default place).
+                ("GH_CONFIG_DIR".into(), h(self.appdata.join("GitHub CLI"))),
             ]);
         }
         crate::cli::ChildEnv {

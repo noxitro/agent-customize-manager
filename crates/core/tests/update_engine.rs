@@ -115,6 +115,7 @@ fn update_plan(h: &Home, changes: Vec<Change>) -> Plan {
         affected_assets: Vec::new(),
         other_files: None,
         git: None,
+        plugin: None,
     })
 }
 
@@ -371,6 +372,7 @@ fn the_digest_covers_roots_kept_and_commands() {
             key: "demo@market".into(),
             installed: h.paths.claude_installed_plugins(),
             settings: h.paths.claude_settings(),
+            record: "r".into(),
         },
     );
     let with =
@@ -385,6 +387,16 @@ fn the_digest_covers_roots_kept_and_commands() {
         key: "other@market".into(),
         installed: h.paths.claude_installed_plugins(),
         settings: h.paths.claude_settings(),
+        record: "r".into(),
+    };
+    assert_ne!(with(other), one);
+    let mut other = cmd.clone();
+    other.expect = Expect::PluginUpdate {
+        harness: HarnessId::Claude,
+        key: "demo@market".into(),
+        installed: h.paths.claude_installed_plugins(),
+        settings: h.paths.claude_settings(),
+        record: "another record".into(),
     };
     assert_ne!(with(other), one);
     // Without roots and kept files, the digest is the one of P4.
@@ -429,6 +441,7 @@ fn plugin_expect(h: &Home) -> Expect {
         key: "demo@market".into(),
         installed: h.paths.claude_installed_plugins(),
         settings: h.paths.claude_settings(),
+        record: "r".into(),
     }
 }
 

@@ -21,9 +21,9 @@
 //! between [`precheck`] and [`verify`].
 //!
 //! The pieces this module hands out to the per-method modules are fixed
-//! here (the foundation, unit F). The lock-file skills (stage 1) and the
-//! git working trees (stage 2) are updated; the plugins by the official
-//! CLIs come in stage 3.
+//! here (the foundation, unit F). The lock-file skills (stage 1), the git
+//! working trees (stage 2) and the plugins, by their official CLIs (stage
+//! 3), are updated.
 
 pub mod error;
 pub mod git;
@@ -261,6 +261,8 @@ pub struct UpdatePlanInfo {
     pub other_files: Option<u32>,
     /// What a git fast-forward changes (P5c).
     pub git: Option<GitPlanInfo>,
+    /// What an official CLI's update may change and bring (P5d).
+    pub plugin: Option<plugins::PluginPlanInfo>,
 }
 
 /// How an applied update ended.
@@ -560,10 +562,11 @@ pub fn verify(
     }
 }
 
-/// The environment a command of an update runs with: git's own
-/// ([`Paths::git_env`], writing; git looks for the repository in its
-/// working tree only, [`git::tree_env`]) or the CLIs' ([`Paths::cli_env`]),
-/// in the command's folder.
+/// The environment a command of an update (or a switch, P4b) runs with:
+/// git's own ([`Paths::git_env`], writing; git looks for the repository in
+/// its working tree only, [`git::tree_env`]) or the CLIs'
+/// ([`Paths::cli_env`]), in the command's folder. Claude Code also gets
+/// `DISABLE_TELEMETRY=1` ([`CLAUDE_NO_TELEMETRY`]).
 pub fn env_for(paths: &Paths, cmd: &CliCommand) -> ChildEnv {
     let mut env = match &cmd.expect {
         Expect::GitFastForward { toplevel, .. } | Expect::GitResetKeep { toplevel, .. } => {
@@ -571,9 +574,23 @@ pub fn env_for(paths: &Paths, cmd: &CliCommand) -> ChildEnv {
         }
         Expect::Switch { .. } | Expect::PluginUpdate { .. } => paths.cli_env(),
     };
+    if cmd.program == "claude" {
+        env.vars.extend(
+            CLAUDE_NO_TELEMETRY
+                .iter()
+                .map(|(k, v)| (k.to_string(), std::ffi::OsString::from(v))),
+        );
+    }
     env.cwd = cmd.cwd.clone();
     env
 }
+
+/// What every `claude` acm starts gets on top of [`Paths::cli_env`]: no
+/// telemetry (Claude Code's own variable). The switches, the updates and
+/// their checks passed with it in a fake home (`tests/cli_real.rs`).
+/// `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is not set: it was measured
+/// there too, and is left for the person to set (docs/PLAN.md).
+pub const CLAUDE_NO_TELEMETRY: [(&str, &str); 1] = [("DISABLE_TELEMETRY", "1")];
 
 /// Why a command of an update did not run to its end, for the screen: the
 /// runner's reason, and for git that the working tree may be left partway
