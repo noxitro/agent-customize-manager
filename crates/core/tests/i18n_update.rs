@@ -841,16 +841,10 @@ fn json_keys(v: &Value, out: &mut BTreeSet<String>) {
     }
 }
 
-/// The view as Rust writes it has the keys the screen reads (`types.ts`).
-/// The keys this unit added are listed apart until the screen's unit adds
-/// them to `types.ts`.
+/// The view as Rust writes it has the keys the screen reads (`types.ts`),
+/// and the other way round.
 #[test]
 fn the_view_has_the_shape_of_types_ts() {
-    // `git` and its keys come with the git updates (P5c); the screen's
-    // unit adds them to `types.ts`.
-    const NOT_YET_IN_TS: [&str; 9] = [
-        "keptMore", "git", "toplevel", "branch", "remote", "config", "hooks", "scope", "name",
-    ];
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::from_home(tmp.path());
     let mut plan = lock_plan(&paths, "pdf", display::MAX_FOLDER_PATHS + 1);
@@ -886,17 +880,11 @@ fn the_view_has_the_shape_of_types_ts() {
     let mut rust = BTreeSet::new();
     json_keys(&v["update"], &mut rust);
     let ts = ts_keys();
-    let missing: Vec<&String> = rust
-        .iter()
-        .filter(|k| !ts.contains(*k) && !NOT_YET_IN_TS.contains(&k.as_str()))
-        .collect();
+    let missing: Vec<&String> = rust.iter().filter(|k| !ts.contains(*k)).collect();
     assert!(
         missing.is_empty(),
         "not in types.ts: {missing:?} (types.ts has {ts:?})"
     );
-    for k in NOT_YET_IN_TS {
-        assert!(rust.contains(k), "{k}");
-    }
     // And every key of types.ts is written by Rust.
     let unwritten: Vec<&String> = ts
         .iter()

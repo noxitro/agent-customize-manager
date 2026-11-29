@@ -1099,7 +1099,8 @@ async fn a_git_skill_is_checked_updated_and_undone() {
     assert_eq!(u["git"]["branch"], "main", "{plan}");
     assert_eq!(u["folder"]["added"], 1, "{plan}");
     assert_eq!(u["folder"]["modified"], 1, "{plan}");
-    assert_eq!(u["affectedAssets"], j!(["a"]), "{plan}");
+    // b's files do not change: no other asset is reached.
+    assert!(u.get("affectedAssets").is_none(), "{plan}");
     // A remote on this PC: git asks no host.
     assert_eq!(u["network"], j!([]), "{plan}");
     assert!(plan["files"].as_array().unwrap().is_empty(), "{plan}");
@@ -1156,6 +1157,12 @@ async fn a_git_skill_is_checked_updated_and_undone() {
     assert_eq!(b["restorable"], true, "{b}");
     assert_eq!(b["title"]["en"], "Update the repository of “a” with git");
     assert_eq!(b["files"], j!([]), "{b}");
+    // Where the update moved `HEAD` instead (the screen's row of the record).
+    assert_eq!(
+        b["git"],
+        j!({"toplevel": "~/src/work", "branch": "main", "from": short(&from), "to": short(&to)}),
+        "{b}"
+    );
     let names: Vec<String> = std::fs::read_dir(
         g.paths
             .backups_dir()
@@ -1183,7 +1190,11 @@ async fn a_git_skill_is_checked_updated_and_undone() {
     let res = c.apply(&undo).await;
     assert_eq!(res.status, 200, "{}", res.text());
     let undone = json(&res);
-    assert!(undone.get("outcome").is_none(), "{undone}");
+    assert_eq!(
+        undone["outcome"],
+        j!({"kind": "updated", "from": short(&to), "to": short(&from)}),
+        "{undone}"
+    );
     assert_eq!(g.head(&r.work), from);
     assert!(!r.work.join("skills/a/more.md").exists());
     assert_eq!(read(&r.work.join("skills/a/SKILL.md")), skill_md("a", "v1"));
@@ -1197,6 +1208,9 @@ async fn a_git_skill_is_checked_updated_and_undone() {
     assert_eq!(b2["kind"], "restore", "{b2}");
     assert_eq!(b2["restorable"], true, "{b2}");
     assert_eq!(b2["title"]["en"], "Undo the git update of “a”");
+    // The undo moved it back.
+    assert_eq!(b2["git"]["from"], short(&to), "{b2}");
+    assert_eq!(b2["git"]["to"], short(&from), "{b2}");
     let res = c.restore_plan(&b2["id"]).await;
     assert_eq!(res.status, 200, "{}", res.text());
     let redo = json(&res);

@@ -184,6 +184,35 @@ fn roots_of(paths: &Paths, u: &UpdateSubject) -> Result<Vec<PathBuf>, WriteError
     Ok(u.dir_roots.clone())
 }
 
+/// Where the change a git backup records moved `HEAD` (for the backups
+/// list): the working tree, its branch, and the commits before and after.
+pub struct GitMoved<'a> {
+    pub toplevel: &'a std::path::Path,
+    pub branch: &'a str,
+    pub from: &'a str,
+    pub to: &'a str,
+}
+
+/// [`GitMoved`] of the backup `m`. The update's own backup (or one an even
+/// number of restores deep) moved `HEAD` forward; the backup of an undo,
+/// back. `None` for any other backup, and for a record not in the shape
+/// acm writes.
+pub fn git_moved(m: &Manifest) -> Option<GitMoved<'_>> {
+    let u = update_subject(m).filter(|u| u.method == UpdateMethod::Git)?;
+    let g = git_record(u)?;
+    let (from, to) = if puts_back(m) {
+        (g.to.as_str(), g.from.as_str())
+    } else {
+        (g.from.as_str(), g.to.as_str())
+    };
+    Some(GitMoved {
+        toplevel: &g.toplevel,
+        branch: &g.branch,
+        from,
+        to,
+    })
+}
+
 /// `true` when restoring `m` puts its git update back: `m` is the backup of
 /// an undo, or of a restore an odd number deep. The update's own backup,
 /// and one an even number deep, undo it.

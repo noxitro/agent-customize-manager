@@ -1808,7 +1808,12 @@ pub fn plan_with(
         commits: Some(Commits { count, list }),
         network,
         cautions,
-        affected_assets: affected.iter().map(|l| l.asset.name.clone()).collect(),
+        // The others (by id; the screen names them from its list).
+        affected_assets: affected
+            .iter()
+            .filter(|l| l.asset.id != asset.id)
+            .map(|l| l.asset.id.clone())
+            .collect(),
         other_files: Some(u32::try_from(other_files).unwrap_or(u32::MAX)),
         git: Some(GitPlanInfo {
             toplevel: top.to_path_buf(),
@@ -2319,9 +2324,11 @@ pub fn verify(
         short(g.from),
         short(g.to)
     );
+    // Where `HEAD` went, for the result's "what changed" (an undo too:
+    // from the update's commit back to the one before it).
     Ok(Verified {
         notes,
-        outcome: g.forward.then(|| UpdateOutcome {
+        outcome: Some(UpdateOutcome {
             kind: OutcomeKind::Updated,
             from: Some(short(g.from)),
             to: Some(short(g.to)),

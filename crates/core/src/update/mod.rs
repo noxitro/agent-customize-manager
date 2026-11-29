@@ -254,7 +254,8 @@ pub struct UpdatePlanInfo {
     pub commits: Option<Commits>,
     pub network: Vec<NetworkUse>,
     pub cautions: Vec<Text>,
-    /// Other assets the same update changes (a git working tree).
+    /// Other assets the same update changes (a git working tree), by id;
+    /// the asset updated is not among them.
     pub affected_assets: Vec<String>,
     /// Files that change besides those of the assets acm lists (git).
     pub other_files: Option<u32>,

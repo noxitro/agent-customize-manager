@@ -935,10 +935,14 @@ fn a_git_update_is_undone_with_reset_keep() {
     let undone = e.apply(&plan).unwrap();
     assert_eq!(e.head(&r.work), u.from);
     assert_eq!(e.branch(&r.work), "main");
-    assert!(
-        undone.outcome.is_none() && undone.notes.is_empty(),
+    // Where `HEAD` went (the result's "what changed").
+    let o = undone.outcome.clone().unwrap();
+    assert_eq!(
+        (o.from.as_deref(), o.to.as_deref()),
+        (Some(to7.as_str()), Some(from7.as_str())),
         "{undone:?}"
     );
+    assert!(undone.notes.is_empty(), "{undone:?}");
     assert_eq!(
         fs::read_to_string(r.work.join("skills/a/SKILL.md")).unwrap(),
         skill_md("a")

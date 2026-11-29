@@ -123,31 +123,34 @@
   const u = $derived(plan?.update);
   /** 実行するコマンドがすべて git(git の更新と、その取り消し) */
   const git = $derived(gitOnly(plan?.commands));
-  /** git の更新を取り消す計画(reset --keep。バックアップからと、適用の直後の「元に戻す」) */
+  /**
+   * 写しの場所の文。外部のコマンドの失敗のサーバーの文は「書き換える前の設定は {dir} にあります」だが、
+   * git はファイルを写さず、元のコミットの記録だけを残すので、そのことを言う
+   */
+  const errBackup = $derived(
+    errView?.backup && errView.backupDir && git ? t('cf.doneGit', { dir: errView.backupDir }) : (errView?.backup ?? ''),
+  );
+  /**
+   * バックアップから git の更新を戻す計画(reset --keep の取り消しと、取り消しの記録から戻すときの、同じ早送りの
+   * やり直し)。サーバーは更新の中身(update)を付けない。作業ツリーはコマンドの作業フォルダー(cwd)で分かる
+   */
   const gitUndo = $derived(git && plan?.kind !== 'update');
+  /** そのうち reset --keep で取り消すもの(やり直しは merge --ff-only) */
+  const gitReset = $derived(gitUndo && !!plan?.commands?.some((c) => c.args.includes('reset')));
   /** git の作業ツリーの更新の計画(計画を作るときに、git がコミットを取得してある) */
   const gitUpdate = $derived(u?.method === 'git' && plan?.kind === 'update');
-  /** git の作業ツリー・枝・フック・設定(段 2 のサーバーが送る。無ければその段を出さない) */
+  /** git の作業ツリーと枝(フックと設定は、サーバーが中身の注意の文にして送る) */
   const g = $derived(u?.git);
+  /** git のコマンドが動く作業ツリー(~ 形式) */
+  const gitTree = $derived(g?.toplevel ?? plan?.commands?.find((c) => c.cwd)?.cwd);
   /** 見出しはサーバーの題名(計画を読むまでは、開いた側が渡した同じ形の題名) */
   const title = $derived((u || gitUndo) && plan ? tx(plan.title) || heading : heading);
-  /** 同じ作業ツリーで変わる、ほかの資産(名前を引けないものは数だけ) */
+  /** 同じ作業ツリーで変わる、ほかの資産(サーバーが id で送る。更新する資産は除く。名前を引けないものは数だけ) */
   const affected = $derived.by(() => {
-    const ids = u?.affectedAssets ?? [];
+    const ids = (u?.affectedAssets ?? []).filter((id) => id !== plan?.assetId);
     const names = ids.map((id) => assetName?.(id)).filter((n): n is string => !!n);
     return { names, more: ids.length - names.length };
   });
-  /** 実行できる印が変わるファイル(実行できるようになる・できなくなる) */
-  const gained = $derived(g?.modes?.filter((m) => m.executable).map((m) => m.path) ?? []);
-  const lost = $derived(g?.modes?.filter((m) => !m.executable).map((m) => m.path) ?? []);
-  /** git の設定の範囲(git の語は括弧に残す。知らない範囲はそのまま) */
-  const SCOPE: Record<string, Key> = {
-    system: 'cf.upd.scope.system',
-    global: 'cf.upd.scope.global',
-    local: 'cf.upd.scope.local',
-    worktree: 'cf.upd.scope.worktree',
-  };
-  const scopeLabel = (s: string) => (Object.hasOwn(SCOPE, s) ? `${t(SCOPE[s])} (${s})` : s);
   /** skill のフォルダーのファイルの一覧を開いている(中でスクロールする箱は作らず、その場で伸ばす) */
   let listOpen = $state(false);
   const METHOD: Record<UpdateMethod, Key> = {
@@ -274,7 +277,7 @@
           <p class="detail">{t('cf.err.left')}</p>
           <ul class="left" translate="no">{#each errView.left as p, i (i)}<li>{p}</li>{/each}</ul>
         {/if}
-        {#if errView.backup}<p class="detail">{errView.backup}</p>{/if}
+        {#if errBackup}<p class="detail">{errBackup}</p>{/if}
         {#if errView.out}
           <p class="detail out-title">{t(git ? 'cf.gitOutput' : 'cf.cliOutput')}</p>
           <code class="out" translate="no">{errView.out}</code>
@@ -342,17 +345,12 @@
             {#if u.commits.count > u.commits.list.length}<p class="note">{t('cf.upd.more', { n: u.commits.count - u.commits.list.length })}</p>{/if}
           {/if}
         </dd>
-        {#if u.readers.length || gitUpdate}
+        {#if u.readers.length}
+          <!-- git がリンク先の実体を書き換え、同じ実体を読むハーネスすべてに及ぶことは、サーバーの中身の注意が言う -->
           <dt>{t('cf.effects')}</dt>
           <dd>
-            {#if u.readers.length}<p class="hn">{u.readers.map((h) => HARNESS_NAME[h]).join(t('sep.list'))}</p>{/if}
+            <p class="hn">{u.readers.map((h) => HARNESS_NAME[h]).join(t('sep.list'))}</p>
             {#if u.restart}<p class="note">{t('cf.doneRestart')}</p>{/if}
-            {#if gitUpdate}
-              <!-- リンク越しに実体を書き換えない原則の例外(早送りだけ)。同じ実体を読むハーネスすべてに及ぶことを言う -->
-              <p class="disclose">
-                <Icon name="info" size={13} /><span>{g?.toplevel ? t('cf.upd.gitWrites', { path: g.toplevel }) : t('cf.upd.gitWritesNoPath')}</span>
-              </p>
-            {/if}
           </dd>
         {/if}
       {/if}
@@ -388,9 +386,8 @@
           <p class="note">{t('cf.commandsNote')}</p>
           {#if gitUpdate}<p class="note">{t('cf.upd.ffOnly')}</p>{/if}
           {#if git}
-            <!-- フックと fsmonitor は止める。フックがある作業ツリーでは、手で git を使うと動くことも言う -->
+            <!-- フックと fsmonitor は止める(作業ツリーにあるフックの名前は、サーバーの中身の注意が言う) -->
             <p class="note">{t('cf.upd.hooksOff')}</p>
-            {#if g?.hooks}<p class="note">{t('cf.upd.hooksHere')}</p>{/if}
           {/if}
         </dd>
       {/if}
@@ -485,53 +482,34 @@
         {#if u?.otherFiles}
           <p class="note">{u.otherFiles === 1 ? t('cf.upd.otherFilesOne') : t('cf.upd.otherFiles', { n: u.otherFiles })}</p>
         {/if}
-        {#if gained.length}
-          <!-- 実行できる印(mode 100755)の増減。acm は実行しないが、ハーネスやスクリプトが動かしうる -->
-          <p class="note">{t('cf.upd.becomeExec')}</p>
-          <ul class="plist" translate="no">{#each gained as p, i (i)}<li>{p}</li>{/each}</ul>
-        {/if}
-        {#if lost.length}
-          <p class="note">{t('cf.upd.loseExec')}</p>
-          <ul class="plist" translate="no">{#each lost as p, i (i)}<li>{p}</li>{/each}</ul>
-        {/if}
-        {#if gitUndo && !plan.files.length}
-          <!-- git の取り消し: 書き換えるファイルは git が決める(reset --keep は手元の変更があれば止まる) -->
-          <p class="note">{g?.toplevel ? t('cf.gitReset', { path: g.toplevel }) : t('cf.gitResetNoPath')}</p>
+        {#if gitReset && !plan.files.length}
+          <!-- git の取り消し: 書き換えるファイルは git が決める(reset --keep は手元の変更があれば止まる)。
+               git の更新の実行できる印の増減は、サーバーの中身の注意が言う -->
+          <p class="note">{gitTree ? t('cf.gitReset', { path: gitTree }) : t('cf.gitResetNoPath')}</p>
         {/if}
         {#if masked}<p class="note">{t('cf.masked')}</p>{/if}
       </dd>
 
-      {#if u?.network.length || gitUpdate}
-        <!-- 通信: どこへ・何を・何回(git と CLI は acm の許可リストの外へ接続する) -->
+      {#if u?.network.length}
+        <!-- 通信: どこへ・何を・何回(git と CLI は acm の許可リストの外へ接続する)。git が計画を作るときに取得済みで、
+             .git にオブジェクトだけを書いたことは、サーバーの文(what と中身の注意)が言う。この PC の上のリモートでは、
+             サーバーは通信の段を送らない -->
         <dt>{t('cf.upd.network')}</dt>
         <dd>
-          {#if u?.network.length}
-            <ul class="net">
-              {#each u.network as n, i (i)}
-                <li>
-                  <span class="path strong" translate="no">{n.host}</span><span>{tx(n.what)}</span>{#if n.count != null}<span class="note num"
-                      >{n.count === 1 ? t('cf.upd.once') : t('cf.upd.times', { n: n.count })}</span
-                    >{/if}
-                </li>
-              {/each}
-            </ul>
-          {/if}
-          <!-- git は、この画面を開く前(計画を作るとき)にコミットを取得し、.git にオブジェクトだけを書いてある -->
-          {#if gitUpdate}<p class="note">{t('cf.upd.fetched')}</p>{/if}
+          <ul class="net">
+            {#each u.network as n, i (i)}
+              <li>
+                <span class="path strong" translate="no">{n.host}</span><span>{tx(n.what)}</span>{#if n.count != null}<span class="note num"
+                    >{n.count === 1 ? t('cf.upd.once') : t('cf.upd.times', { n: n.count })}</span
+                  >{/if}
+              </li>
+            {/each}
+          </ul>
           {#if outside}<p class="note">{t('cf.upd.outside')}</p>{/if}
         </dd>
       {/if}
 
-      {#if g?.config?.length}
-        <!-- git がプログラムを動かす・接続先を変える設定(名前と範囲だけ。値は出さない。acm は止めない) -->
-        <dt>{t('cf.upd.gitConfig')}</dt>
-        <dd>
-          <ul class="cfg">
-            {#each g.config as c, i (i)}<li><code translate="no">{c.name}</code><span class="note">{scopeLabel(c.scope)}</span></li>{/each}
-          </ul>
-          <p class="note">{t('cf.upd.gitConfigNote')}</p>
-        </dd>
-      {/if}
+      <!-- git の設定(名前と範囲)とフックの名前は、サーバーが中身の注意の文にして送る(値は出さない) -->
 
       {#if u?.cautions.length}
         <dt>{t('cf.upd.cautions')}</dt>
@@ -548,8 +526,17 @@
         <span class="path" translate="no">{plan.backupDir}</span>
         <!-- CLI の計画は自動では戻さず、戻すときも CLI を使わない。その限界をここ 1 か所で言う -->
         <!-- 更新は、戻せる範囲(full / git / none)を方法ごとにここ 1 か所で言う。git の取り消しはファイルを写さない -->
+        <!-- やり直し(取り消しの記録から戻す早送り)は、git の更新と同じく reset --keep でまた取り消せる -->
         <p class="note">
-          {gitUndo ? t('cf.gitRestoreBackup') : u ? undoNote : plan.commands?.length ? t('cf.backupNoteCli') : t('cf.backupNote')}
+          {gitReset
+            ? t('cf.gitRestoreBackup')
+            : gitUndo
+              ? t('cf.upd.undoGit')
+              : u
+                ? undoNote
+                : plan.commands?.length
+                  ? t('cf.backupNoteCli')
+                  : t('cf.backupNote')}
         </p>
       </dd>
     </dl>
@@ -962,48 +949,12 @@
     color: var(--ink);
     font-weight: 700;
   }
-  /* リンク先の実体を git が書き換えることの明示(失敗でも警告でもないので、錆色にせず墨の文字と info の記号) */
-  .disclose {
-    display: flex;
-    gap: 6px;
-    align-items: flex-start;
-    margin-top: 4px;
-    font-size: var(--fs-1);
-    overflow-wrap: anywhere;
-  }
-  .disclose :global(svg) {
-    flex: none;
-    margin-top: 2px;
-  }
-  .disclose span {
-    min-width: 0;
-  }
   .plist.names {
     font-family: var(--font);
     font-weight: 700;
   }
   .plist.names .note {
     font-weight: 400;
-    margin-top: 0;
-  }
-  .cfg {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .cfg li {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0 8px;
-    padding: 1px 0;
-  }
-  .cfg code {
-    font: var(--fs-1) / 1.6 var(--mono);
-    overflow-wrap: anywhere;
-    min-width: 0;
-  }
-  .cfg .note {
     margin-top: 0;
   }
   .actions {

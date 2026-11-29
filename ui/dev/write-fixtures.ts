@@ -12,7 +12,8 @@
 // ?mode=gitdirty: git の作業ツリーに未コミットの変更がある(確認の理由に出る。計画は git_dirty と該当するファイル)/
 // ?mode=updatefail: 更新の計画を作れない(取得の間に上流が変わった)
 // git の作業ツリーの更新(P5 段 2。commit-style・review-style の ~/dotfiles):
-// (mode なし): 早送りの計画(3 件のコミット・同じ作業ツリーの資産・実行できる印の増減・設定の名前・フック)→ 適用 →
+// (mode なし): 早送りの計画(3 件のコミット・変わるファイル・同じ作業ツリーの資産。実行できる印の増減・設定の名前・
+//   フックはサーバーと同じく中身の注意の文)→ 適用 →
 //   「元に戻す」で git reset --keep の計画 / バックアップの一覧の git の記録から戻す(HEAD が動いていれば断る)
 // 確認: ?mode=gitahead(手元が先)/ ?mode=gitauth(認証を求めた)/ ?mode=gitgone(追跡先の枝が消えた)/ ?mode=offline
 // 計画を作れない: ?mode=gitdirty / gitdiverged / gitlocked / gitauth / gitshallow / gitlfs / gitgitlink /
@@ -780,7 +781,7 @@ const gitCommand = (top: string, rest: string[]): CliCommand => ({
 const readersOf = (tree: GitTree): HarnessId[] => [...new Set(tree.assets.flatMap((id) => assetOf(id)?.readers.map((r) => r.harness) ?? []))];
 /** 外部のコマンドの失敗の state(engine.rs の WriteError::Cli と同じ文) */
 const NOT_UNDONE = text('acm は元に戻していません。', 'acm has not undone anything.');
-/** engine.rs の WriteError::Cli の写しの文(git でも同じ文で届く。git はファイルを写さないので、PLAN に持ち越す) */
+/** engine.rs の WriteError::Cli の写しの文(git でも同じ文で届く。画面は git のときだけ、元のコミットの記録の文に言い換える) */
 const cliBackup = (dir: string) => ({ dir, text: text(`書き換える前の設定は ${dir} にあります。`, `The settings from before the change are in ${dir}.`) });
 /** remote_moved は 1 回おきに起こす(「確かめ直す」で作り直すと通る) */
 let movedTries = 0;
@@ -845,6 +846,41 @@ function gitPlan(a: Asset, from: string, to: string, mode: string | null): { sta
         { sha: '9f8e7d6', subject: 'Add install.ps1 and make the check script runnable' },
       ];
   const title = text(`「${a.name}」のリポジトリを git で更新する`, `Update the repository of “${a.name}” with git`);
+  const host = tree.origin.split('/')[0];
+  // サーバー(update/git.rs の plan_with)と同じ並び: リンク先の実体の書き換え・取得済み・名前の変更・実行できる印・フック・設定
+  const cautions: Text[] = [
+    text(
+      `リンク先の実体がある作業ツリー(${tree.toplevel})を git が書き換えます。同じ実体を読むハーネスすべてに及びます`,
+      `git rewrites the working tree that the links point into (${tree.toplevel}). This reaches every harness that reads it`,
+    ),
+    text(
+      'この計画を作るために、git が新しいコミットをすでに取得しました(.git/objects に書いただけで、枝・ファイル・ほかの ref は変わっていません)',
+      'To make this plan, git already fetched the new commits (it wrote to .git/objects only; no branch, file or other ref changed)',
+    ),
+    text(
+      'skills/review-style/SKILL.md の name が「review-style」から「review-guide」に変わります(元の名前で無効にしている設定は効かなくなります)',
+      'The name in skills/review-style/SKILL.md changes from “review-style” to “review-guide” (settings that switch it off by its old name stop working)',
+    ),
+    text('実行できる印が付くファイル: install.ps1、skills/commit-style/scripts/check.sh', 'Files that become executable: install.ps1, skills/commit-style/scripts/check.sh'),
+    text('実行できる印が外れるファイル: bin/old-sync', 'Files that stop being executable: bin/old-sync'),
+    text(
+      'このリポジトリにはフック(post-merge)がありますが、acm は動かしません(手で git pull をすると動きます)',
+      'This repository has hooks (post-merge); acm does not run them (a git pull of your own would)',
+    ),
+    text(
+      'git は次の設定に従って、プログラムを起動したり、ほかの場所につないだりします: credential.helper (global)、core.sshcommand (global)、filter.age.clean (local)(値は出しません)',
+      'git follows these settings, which can start programs or send it elsewhere: credential.helper (global), core.sshcommand (global), filter.age.clean (local) (their values are not shown)',
+    ),
+  ];
+  const paths: { path: string; action: 'create' | 'edit' | 'delete' }[] = [
+    { path: 'install.ps1', action: 'create' },
+    { path: 'skills/commit-style/SKILL.md', action: 'edit' },
+    { path: 'skills/commit-style/scripts/check.sh', action: 'edit' },
+    { path: 'skills/review-style/SKILL.md', action: 'edit' },
+    { path: 'bin/old-sync', action: 'edit' },
+    { path: 'README.md', action: 'edit' },
+    { path: 'zsh/old-aliases.zsh', action: 'delete' },
+  ];
   const update: UpdatePlanView = {
     method: 'git',
     from,
@@ -853,17 +889,22 @@ function gitPlan(a: Asset, from: string, to: string, mode: string | null): { sta
     readers: readersOf(tree),
     undo: 'git',
     commits: { count: many ? 64 : 3, list },
-    network: [{ host: tree.origin.split('/')[0], what: text('新しいコミット(この画面を開いたときに取得しました)', 'The new commits (fetched when this screen opened)'), count: 1 }],
-    cautions: [
-      text(
-        'この更新で、skill「review-style」の SKILL.md の name が「review-guide」に変わります。名前で付けた無効の印は、新しい名前には効きません',
-        'This update changes the name in the SKILL.md of the skill “review-style” to “review-guide”. A mark that disables it by name does not apply to the new name',
-      ),
-      text(
-        'サードパーティのコードです。acm は中身を実行しませんが、ハーネスは次に読み込むときから新しい版を使います',
-        'This is third-party code. acm does not run it, but the harnesses use the new version the next time they load it',
-      ),
+    network: [
+      { host, what: text('新しいコミット(この計画を作るときに取得済み。適用では通信しません)', 'The new commits (already fetched while making this plan; applying it uses no network)') },
     ],
+    cautions,
+    // 作業ツリーの変わるファイル(サーバーの git_folder_view と同じ形。root は作業ツリー)
+    folder: {
+      root: tree.toplevel,
+      added: 1,
+      modified: 5,
+      removed: 1,
+      paths,
+      more: 0,
+      kept: [],
+      overwrittenLocal: [],
+      executables: ['install.ps1', 'skills/commit-style/scripts/check.sh'],
+    },
     affectedAssets: tree.assets.filter((id) => id !== a.id),
     otherFiles: 4,
   };
@@ -871,17 +912,14 @@ function gitPlan(a: Asset, from: string, to: string, mode: string | null): { sta
     update.git = {
       toplevel: tree.toplevel,
       branch: tree.branch,
-      hooks: true,
+      remote: 'origin',
+      host,
       config: [
         { scope: 'global', name: 'credential.helper' },
         { scope: 'global', name: 'core.sshcommand' },
         { scope: 'local', name: 'filter.age.clean' },
       ],
-      modes: [
-        { path: 'install.ps1', executable: true },
-        { path: 'skills/commit-style/scripts/check.sh', executable: true },
-        { path: 'bin/old-sync', executable: false },
-      ],
+      hooks: ['post-merge'],
     };
   }
   const plan = newPlan({
@@ -897,7 +935,9 @@ function gitPlan(a: Asset, from: string, to: string, mode: string | null): { sta
         'If HEAD, the branch or the tracked files changed after the plan was made, acm stops without starting git',
       ),
     ],
-    commands: [gitCommand(tree.toplevel, ['-c', 'merge.autoStash=false', 'merge', '--ff-only', '--no-overwrite-ignore', '--no-edit', '--no-stat', fullSha(to)])],
+    commands: [
+      { ...gitCommand(tree.toplevel, ['-c', 'merge.autoStash=false', 'merge', '--ff-only', '--no-overwrite-ignore', '--no-edit', '--no-stat', fullSha(to)]), cwd: tree.toplevel },
+    ],
     update,
   });
   plans.set(plan.id, { plan, title, update: { assetId: a.id, from, to, toplevel: tree.toplevel } });
@@ -1015,29 +1055,25 @@ function gitResetPlan(b: DevBackup, mode: string | null): { status: number; body
   }
   const name = assetOf(b.update?.assetId ?? tree.assets[0])?.name ?? '';
   const title = text(`「${name}」の git の更新を取り消す`, `Undo the git update of “${name}”`);
+  // サーバー(update/restore.rs の git_tree)と同じく、更新の中身(update)は付けず、補足の文で言う
   const plan = newPlan({
     kind: 'restore',
     title,
     effects: [],
     skipped: [],
     files: [],
-    notes: [text('同じ作業ツリーにある資産も、一緒に元のコミットへ戻ります', 'The other items in the same working tree go back to the previous commit too')],
-    commands: [gitCommand(tree.toplevel, ['reset', '--keep', fullSha(g.from)])],
-    update:
-      mode === 'gitbare'
-        ? undefined
-        : {
-            method: 'git',
-            from: g.to,
-            to: g.from,
-            origin: tree.origin,
-            readers: readersOf(tree),
-            undo: 'git',
-            network: [],
-            cautions: [],
-            affectedAssets: tree.assets.filter((id) => id !== (b.update?.assetId ?? tree.assets[0])),
-            git: { toplevel: tree.toplevel, branch: tree.branch },
-          },
+    notes: [
+      text(
+        `リンク先の実体がある作業ツリー(${tree.toplevel})を git が書き換えます。同じ実体を読むハーネスすべてに及びます`,
+        `git rewrites the working tree that the links point into (${tree.toplevel}). This reaches every harness that reads it`,
+      ),
+      text(
+        `git reset --keep で、枝「${tree.branch}」の HEAD を ${g.to} から ${g.from} へ戻します。更新のコミットは枝から外れますが、git の reflog に残ります`,
+        `git reset --keep moves HEAD of the branch “${tree.branch}” back from ${g.to} to ${g.from}. The commits of the update leave the branch; git’s reflog keeps them`,
+      ),
+      text('変わるファイル: skills/commit-style/SKILL.md、README.md', 'Files that change: skills/commit-style/SKILL.md, README.md'),
+    ],
+    commands: [{ ...gitCommand(tree.toplevel, ['reset', '--keep', fullSha(g.from)]), cwd: tree.toplevel }],
   });
   plans.set(plan.id, { plan, title, restore: b.id, gitReset: { tree, from: g.to, to: g.from } });
   return { status: 200, body: plan };

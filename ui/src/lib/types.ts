@@ -130,35 +130,38 @@ export interface UpdatePlanView {
   /** git のコミット(最大 50 件。題は訳さない)。count が list より多ければ、残りは「ほかに n 件」 */
   commits?: { count: number; list: { sha: string; subject: string }[] };
   network: { host: string; what: Text; count?: number }[];
-  /** 中身の注意(git では、SKILL.md の name が変わる skill もここに入る) */
+  /**
+   * 中身の注意。git では、リンク先の実体を git が書き換えること、計画を作るときに取得したこと、
+   * SKILL.md の name の変更、実行できる印の増減、フック、プログラムを動かす設定も、サーバーの文でここに入る
+   */
   cautions: Text[];
-  /** 同じ更新で変わる、ほかの資産の id(git の作業ツリーの下で acm が一覧に出しているもの) */
+  /** 同じ更新で変わる、ほかの資産の id(git の作業ツリーの下で acm が一覧に出しているもの。更新する資産は除く) */
   affectedAssets?: string[];
   /** acm が一覧に出していないファイルで、ほかに変わる数(git) */
   otherFiles?: number;
   /**
-   * git の作業ツリーの更新(method が git のとき。段 2 のサーバーが送る)。
-   * 段 1 のサーバーは送らないので、画面は無くても描ける(無い欄の段は出さない)
+   * git の作業ツリーの更新(method が git のとき)。変わるファイルは folder に、作業ツリーからの相対パスで入る。
+   * toplevel は ~ 形式。設定は名前と範囲だけで、値(URL・コマンド)は送らない。
+   * フックと設定は、サーバーが中身の注意の文にもする(画面はそちらを出す)
    */
-  git?: GitPlanView;
+  git?: {
+    /** 作業ツリー(toplevel)。git が書き換えるリンク先の実体 */
+    toplevel: string;
+    /** 早送りする枝(訳さない) */
+    branch: string;
+    /** リモートの名前(origin など) */
+    remote: string;
+    /** リモートのホストだけ(この PC の上のリモートでは無い) */
+    host?: string;
+    /** git がプログラムを動かす・接続先を変える設定の名前と範囲(system・global・local・worktree) */
+    config: { scope: string; name: string }[];
+    /** 作業ツリーにあるフックの名前(.sample でないもの。acm は動かさない) */
+    hooks: string[];
+  };
 }
 
-/**
- * git の更新の計画の中身(UpdatePlanView.git)。パスは作業ツリーからの相対パス(/ 区切り)、toplevel は ~ 形式。
- * 値(URL・コマンド)は送らない
- */
-export interface GitPlanView {
-  /** 作業ツリー(toplevel)。git が書き換えるリンク先の実体 */
-  toplevel: string;
-  /** 早送りする枝 */
-  branch: string;
-  /** 作業ツリーにフック(.sample でないファイル)がある。acm は動かさない */
-  hooks?: boolean;
-  /** git がプログラムを動かす・読む先を変える設定(core.sshCommand・credential.*・filter.* など)の名前と範囲。値は出さない */
-  config?: { scope: string; name: string }[];
-  /** 実行できる印(mode 100755)が変わるファイル。executable: 実行できるようになる(足されるものも含む) */
-  modes?: { path: string; executable: boolean }[];
-}
+/** git の更新の計画の中身(UpdatePlanView.git) */
+export type GitPlanView = NonNullable<UpdatePlanView['git']>;
 
 export interface Reader {
   harness: HarnessId;

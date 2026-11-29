@@ -1163,8 +1163,8 @@ fn a_fast_forward_and_its_undo() {
         (g.branch.as_str(), g.remote.as_str(), g.host.clone()),
         ("main", "origin", None)
     );
-    // b's files do not change: a is the asset it reaches; README is another file.
-    assert_eq!(u.affected_assets, ["a"]);
+    // b's files do not change: no other asset is reached; README is another file.
+    assert!(u.affected_assets.is_empty(), "{:?}", u.affected_assets);
     assert_eq!(u.other_files, Some(1));
     // A remote on this PC: no network.
     assert!(u.network.is_empty());
@@ -1260,7 +1260,16 @@ fn a_fast_forward_and_its_undo() {
     assert_eq!(tail, ["reset", "--keep", from.as_str()]);
     let undone = e.apply(&back).unwrap();
     assert_eq!(e.head(&r.work), from);
-    assert!(undone.outcome.is_none() && undone.notes.is_empty());
+    // Where `HEAD` went: from the update's commit back to the one before.
+    let o = undone.outcome.clone().unwrap();
+    assert_eq!(
+        (o.from.as_deref(), o.to.as_deref()),
+        (
+            Some(git::short(&to).as_str()),
+            Some(git::short(&from).as_str())
+        )
+    );
+    assert!(undone.notes.is_empty());
     assert!(!r.work.join("skills/a/run.sh").exists());
     assert!(!ran.exists(), "a hook ran");
 
@@ -1554,7 +1563,7 @@ fn what_the_confirmation_names() {
     let Some(e) = env() else { return };
     let r = e.repos();
     e.skill("a", &r.work.join("skills/a"), &r.work);
-    e.skill("b", &r.work.join("skills/b"), &r.work);
+    let b = e.skill("b", &r.work.join("skills/b"), &r.work);
     e.commit(&r.other, "tools/plain.txt", "plain\n");
     e.commit(&r.other, "tools/keep.sh", "echo keep\n");
     e.git(&r.other, &["update-index", "--chmod=+x", "tools/keep.sh"]);
@@ -1600,10 +1609,8 @@ fn what_the_confirmation_names() {
         }]
     );
     assert!(g.executables.contains(&"tools/plain.txt".to_string()));
-    // Both skills change.
-    let mut affected = u.affected_assets.clone();
-    affected.sort();
-    assert_eq!(affected, ["a", "b"]);
+    // Both skills change: the other one is named by its id.
+    assert_eq!(u.affected_assets, std::slice::from_ref(&b.id));
     let json = serde_json::to_string(&display::view(&e.paths, &plan)).unwrap();
     assert!(!json.contains("SECRET"), "{json}");
 }

@@ -1395,6 +1395,15 @@ async fn backups(State(state): State<Arc<AppState>>) -> Response {
             if let Err(why) = restorable {
                 v["reason"] = json!(why);
             }
+            // A git update copies no file: where it moved `HEAD` instead.
+            if let Some(g) = update::restore::git_moved(m) {
+                v["git"] = json!({
+                    "toplevel": acm_core::scan::util::mask_user_dirs(&home.path(g.toplevel)),
+                    "branch": g.branch,
+                    "from": update::git::short(g.from),
+                    "to": update::git::short(g.to),
+                });
+            }
             v
         })
         .collect();
