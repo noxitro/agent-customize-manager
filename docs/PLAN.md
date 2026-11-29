@@ -90,7 +90,7 @@ skills / agents / MCP を、1 つのブラウザ画面で一覧・有効/無効�
 3. **外部の説明文と README は信頼できない入力**。Markdown をサニタイズし、外部画像は読み込まない(CSP)。
 4. **MCP Registry API は版が変わりうる**(preview 扱い)。取得部分はアダプタで分けて、失敗したら掲載元ごとに「取得できませんでした」と出す。
 5. 外部への通信は掲載元の取得だけに限り、個人の情報は送らない。
-   - P5 の例外(段 1 から): acm 自身の通信は 3 つのホストのまま(更新の確認と計画でも `api.github.com` と `raw.githubusercontent.com` だけ)。ただし、acm が起動するプログラム(git・claude・copilot)は、それぞれのリモートへ通信する(acm の許可リストとプロキシの決まりは効かない)。段 1 では「更新を確認」の `git ls-remote` と、P4b からのプラグインの切り替えの CLI。段 2 で、git の更新の確認の画面を開いたとき(計画を作るとき)の `git fetch` が加わった(適用の早送りと取り消しは通信しない)。README の「どこへ通信するか」に別の表として書いた。段 3 で `claude plugin update`・`copilot plugin update` が加わる。
+   - P5 の例外(段 1 から): acm 自身の通信は 3 つのホストのまま(更新の確認と計画でも `api.github.com` と `raw.githubusercontent.com` だけ)。ただし、acm が起動するプログラム(git・claude・copilot)は、それぞれのリモートへ通信する(acm の許可リストとプロキシの決まりは効かない)。段 1 では「更新を確認」の `git ls-remote` と、P4b からのプラグインの切り替えの CLI。段 2 で、git の更新の確認の画面を開いたとき(計画を作るとき)の `git fetch` が加わった(適用の早送りと取り消しは通信しない)。README の「どこへ通信するか」に別の表として書いた。段 3 で `claude plugin update`・`copilot plugin update` が加わった(どこへ接続したかの実測は「P5: 更新(段 3)」)。
 
 ## 有効/無効と更新
 
@@ -104,7 +104,7 @@ skills / agents / MCP を、1 つのブラウザ画面で一覧・有効/無効�
   - 確かめるのは「更新を確認」を押したときだけ(全体と 1 件ずつ)。起動したときも定期的にも確かめない。結果は `~/.acm/cache/updates.json` に残す。
   - `~/.agents/.skill-lock.json` 由来の skill は、GitHub の trees の一覧のフォルダーの tree の sha を、ロックファイルの `skillFolderHash` と比べて検出する。適用は自前で行う(段 1 で実装): 変わるファイルだけをコミットに固定して取得し、既存の書き込みのエンジン(バックアップ・読み直し・巻き戻し)でファイル単位に差し替え、ロックファイルは `skillFolderHash`・`updatedAt` を書き換えて `commit` を消す。フォルダーの丸ごとの差し替えと npx はしない。
   - リンク越しに読まれる skill の実体が git の作業ツリーなら、確認では `git ls-remote` だけをする(段 1)。適用は段 2 で実装した: `git pull` ではなく、計画を作るときの `fetch --refmap=`(オブジェクトだけ)と、適用の `merge --ff-only --no-overwrite-ignore <sha>` に分ける。追跡しているファイルに未コミットの変更があれば更新しない。取り消しは `reset --keep`(下の「P5: 更新(段 2)」)。
-  - プラグインは、確認では手元の marketplace の写しと比べる(通信も CLI もなし。段 1)。適用は段 3 で公式 CLI に任せ(`claude plugin update`・`copilot plugin update`)、失敗しても巻き戻さない(P4b の方針)。
+  - プラグインは、確認では手元の marketplace の写しと比べる(通信も CLI もなし。段 1)。適用は段 3 で公式 CLI に任せた(`claude plugin update`・`copilot plugin update`)。失敗しても巻き戻さない(P4b の方針)。
   - 更新元が分からない資産は「更新元不明」と表示する(推測で決めない)。
 
 ## P4a での方針の変更
@@ -252,7 +252,7 @@ P0 と P1 は互いに依存しないので並行して進める。
 4. **P2b 一覧(OpenCode + Codex + Strata)**: 残りのアダプタ。
 5. **P3 マーケット閲覧**: 掲載元アダプタ、キャッシュ、Browse 画面、導入済みとの照合(「導入済み」バッジ)。
 6. **P4 有効/無効**: 計画・差分・確認・適用・退避・復元、バックアップ一覧。偽 HOME に対する Playwright の e2e(差分確認 → 適用 → 復元)をゲートに加える。P4a(印と退避、Strata とプラグインを除く)と P4b(Claude・Copilot のプラグインを公式 CLI で)に分けた。
-7. **P5 更新**: 更新の検出、適用、結果の表示。段 1(検出と、ロックの skill の適用)→ 段 2(git の作業ツリーの適用と取り消し)→ 段 3(公式の CLI でのプラグインの更新)→ 段 M(marketplace の表示・追加・削除)の順に進め、段ごとにゲートと独立の審査を置く。段 1 と段 2 は実装した(「P5: 更新」と「P5: 更新(段 2)」)。
+7. **P5 更新**: 更新の検出、適用、結果の表示。段 1(検出と、ロックの skill の適用)→ 段 2(git の作業ツリーの適用と取り消し)→ 段 3(公式の CLI でのプラグインの更新)→ 段 M(marketplace の表示・追加・削除)の順に進め、段ごとにゲートと独立の審査を置く。段 1・2・3 は実装した(「P5: 更新」「P5: 更新(段 2)」「P5: 更新(段 3)」)。
 8. **納品**: README(日本語と英語。目的・起動・使い方)、LICENSE、`acm.exe` の release ビルド、性能の実測値を記録する。
 
 ## P1 の審査から持ち越す項目
@@ -383,11 +383,11 @@ P0 と P1 は互いに依存しないので並行して進める。
 
 2 回目の見直し(同じ 2026-11。画面だけ): 読めなかった設定の通知を 1 行にたたむ、数字キー(自分のものは 1–5、探索は 1–3)と R の近道、上部の帯の「見方」、確認の画面の主ボタンに操作の名前(「無効にする」「CLI で無効にする」「戻す」「元に戻す」など)、詳細の操作の欄を下端に貼り付ける、記号の下の線(そのハーネスで無効・状態不明)と凡例、狭い幅の頭文字、Plugins の出所の表記、MCP Registry の取得範囲の注意、URL をホスト名の途中で折らない、探索の長い名前を 1 行で省く、CLI の計画の注意の重複をなくす、広い幅の状態の欄から「有効」を外す、行を詰めて 1440×900 で 20 行以上を見せる。どれも `DESIGN.md` と README に書いた。
 
-持ち越す項目(解決したものは消し線と、どこで対応したか。残るのは P5 の更新(段 3 のプラグイン)・行の Space / Enter・狭い幅の一覧のスイッチ・375px の種類タブの帯・既定の並び順の 5 つ):
+持ち越す項目(解決したものは消し線と、どこで対応したか。残るのは行の Space / Enter・狭い幅の一覧のスイッチ・375px の種類タブの帯・既定の並び順の 4 つ。P5 の更新は段 3 のプラグインまで対応した):
 
 - ~~サーバーが返す文(切り替えられない理由、注意、エラー、バックアップの題名)は日本語だけ。英語の画面にも日本語のまま出る(P4a からの持ち越しと同じ)。~~ 「サーバーの文の 2 言語化と設定の保存」で対応(サーバーは文を日本語と英語の両方で返す)。
 - ~~言語の選択は `localStorage` に保存しているが、ポートが起動のたびに変わるので、次の起動には引き継がれない(オリジンが変わるため。実測ではなく、仕組みからの推測)。種類タブ・並べ替えも同じ理由で保存していない。引き継ぐなら `~/.acm/` に設定を持つ。~~ 同じ節で対応(`~/.acm/prefs.json`。起動し直して最初の描画から戻ることを e2e で確かめた)。
-- ~~「更新あり」は P5 まで画面から片付けられない。それまでの出口は、詳細の「更新元」のリンク(GitHub のリポジトリと分かるものだけ)。手元の版と新しい版は、資産のモデルに無いので出していない。~~ P5 の段 1 で一部対応: 「更新を確認」で確かめ、skills ツールの skill は詳細の「更新する」で片付けられる。手元の版と新しい版は `updateInfo.current`・`latest` で詳細と札の説明に出す。git の作業ツリーは段 2 で「git で更新する」で片付けられるようになった。プラグインは、段 3 までは手で実行するコマンドが出口。
+- ~~「更新あり」は P5 まで画面から片付けられない。それまでの出口は、詳細の「更新元」のリンク(GitHub のリポジトリと分かるものだけ)。手元の版と新しい版は、資産のモデルに無いので出していない。~~ P5 の段 1 で一部対応: 「更新を確認」で確かめ、skills ツールの skill は詳細の「更新する」で片付けられる。手元の版と新しい版は `updateInfo.current`・`latest` で詳細と札の説明に出す。git の作業ツリーは段 2 で「git で更新する」で片付けられるようになった。プラグインは段 3 で「CLI で更新する」で片付けられるようになった(CLI が見つからないときなどは、手で実行するコマンドが出口)。
 - 行の Space / Enter は、広い幅では詳細を選ぶだけ(切り替えにはしていない)。
 - ~~種類タブの数字キーなどの近道は無い。~~ 2 回目の見直しで対応(数字キーと R。一覧・絞り込み・詳細・種類タブに焦点があるときだけ効く)。WCAG 2.1.4 は、効く範囲を絞るだけでは例外に当たらないので、審査の後に「見方」のスイッチで `/`・数字・R をまとめて止められるようにした(利用者の判断。設定の `shortcuts` に保存し、止めている間は `aria-keyshortcuts` も付けない)。
 - 狭い幅(1023px 以下)の一覧には、スイッチが無い(詳細で切り替える)。出すかどうかは製品の判断として残す。
@@ -536,9 +536,9 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
 
 - **段 1(実装した)**: P5a 検出(3 種類の更新元の方法の判定・押したときだけの確認・`~/.acm/cache/updates.json`・一覧と詳細への重ね合わせ)と、P5b ロックの skill の適用(GitHub の木と raw のファイルで計画を作り、既存の書き込みのエンジンで適用・確かめ・巻き戻し・戻す)。
 - **段 2(実装した。下の「P5: 更新(段 2)」)**: P5c git の作業ツリーの適用(計画の `fetch --refmap=` → 適用の直前の読み直し → `merge --ff-only --no-overwrite-ignore <sha>` → HEAD の確かめ)と、`reset --keep` での取り消し。
-- **段 3**: P5d 公式の CLI でのプラグインの更新(`claude plugin update <名前@mkt> --scope user --json` と `copilot plugin update <名前@mkt>`。実行の後に確かめ、巻き戻さない)。
+- **段 3(実装した。下の「P5: 更新(段 3)」)**: P5d 公式の CLI でのプラグインの更新(`claude plugin update <名前@mkt> --scope user --json` と `copilot plugin update <名前@mkt>`。実行の後に確かめ、巻き戻さない)。
 - **段 M**: marketplace の表示と、公式の CLI での追加・削除(別の仕様で扱う)。
-- 段 1 だけでも出せる形にした。段 1 では、git とプラグインは確かめるだけで、詳細に「この方法の更新には、acm はまだ対応していません」と手で実行するコマンドを出した。段 2 で git を、サーバーの `GIT_APPLY_READY`(`update/method.rs`)と画面の `APPLY_METHODS`(`ui/src/lib/labels.ts`)に足した。プラグインは段 3 で足す。型(`Expect::GitFastForward`・`GitResetKeep`・`PluginUpdate`、`UpdateCode` の git と CLI のコード、`Subject::Update` の `git`)は段 1 で先に入れてある。
+- 段 1 だけでも出せる形にした。段 1 では、git とプラグインは確かめるだけで、詳細に「この方法の更新には、acm はまだ対応していません」と手で実行するコマンドを出した。段 2 で git を、サーバーの `GIT_APPLY_READY`(`update/method.rs`)と画面の `APPLY_METHODS`(`ui/src/lib/labels.ts`)に足した。プラグインは段 3 で足した(`PLUGIN_APPLY_READY` と、画面の `APPLY_METHODS` の `claudePlugin`・`copilotPlugin`)。型(`Expect::GitFastForward`・`GitResetKeep`・`PluginUpdate`、`UpdateCode` の git と CLI のコード、`Subject::Update` の `git`)は段 1 で先に入れてある。
 
 ### 確かめた事実
 
@@ -553,7 +553,7 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
 - git の trace2 の行き先(`trace2.normalTarget`)は、`GIT_CONFIG_GLOBAL` が指す設定からも読まれる(実測。e2e は、acm が偽 HOME で起動した git をこれで数える)。
 - Codex の公式の CLI には、プラグインを 1 件ずつ更新するコマンドが無い(公式: developer-commands)。この PC の PATH に codex は無い(実測)。
 - Claude Code のプラグインの版は、manifest の `version` が最優先(公式: loading.md「How Claude Code computes the version」)。`plugin list --json` に更新の印は無い(実測)。
-- Copilot の CLI は、どのコマンドでも directory の marketplace のプラグインの写しを片付ける(実測。下の「残る弱点」)。
+- Copilot の CLI は、どのコマンドでも directory の marketplace のプラグインの写しを片付ける(段 1 の実測。段 3 の実測(Copilot 1.0.114・偽 HOME・手で置いた写し)では再現しなかったので、文は「片付けることがあります」に弱めた。「P5: 更新(段 3)」)。
 - 推測のまま残したもの: `/` を含む ref の trees と raw の URL(acm は `[A-Za-z0-9._-]` 以外の ref を確かめない)、raw の未認証の上限の数値(GitHub は公表していない。既報: changelog 2025-05-08)、`check-attr --source` の最低の版(git 2.40 以上を求める理由)、`git status` が stat の変わったファイルに clean filter(LFS など)を走らせうること、`GCM_INTERACTIVE=never` のときに `CREATE_NO_WINDOW` の下で GCM が画面を出さないこと、ロックの skill の更新の後の `skills check -g` が最新と判定すること(tree の sha を書くので、そうなるはず)。
 
 ### ユーザーの判断(2026-11-28〜29)
@@ -655,7 +655,7 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
 | 共有違反 | ハーネスやインデクサーがファイルを開いていて置き換えが 1 つでも失敗すると、全部を戻して失敗にする。どのくらいの頻度で起きるかは測っていない |
 | 戻した後の空のフォルダー | 初版では消さない(更新で増えたフォルダーは空のまま残る。補足に出す) |
 | `commit` を消すこと | acm で更新した後のロックには `commit` が無い。skills ツールの `check` が tree の sha で最新と判定するのは推測(公式のソースの読み) |
-| Copilot の CLI と directory の marketplace | Copilot の CLI は、どのコマンドでも directory の marketplace のプラグインの写しを片付ける(実測)。P4b のプラグインの切り替え(`copilot plugin disable|enable`)でも、ほかの directory の marketplace のプラグインが消えうる。段 3 の更新では、実行の後の走査で気づいたら成功のうえで注意を出す予定(失敗にはしない) |
+| Copilot の CLI と directory の marketplace | Copilot の CLI は、どのコマンドでも directory の marketplace のプラグインの写しを片付ける(段 1 の実測)。P4b のプラグインの切り替え(`copilot plugin disable|enable`)でも、ほかの directory の marketplace のプラグインが消えうる。段 3 の更新では、確認の画面で片付けうる写しを錆色で予告し、実行の後に消えていれば成功のうえで注意を出す(失敗にはしない)。段 3 の実測では再現しなかった(「P5: 更新(段 3)」) |
 | GitHub の枠 | 未認証の 60 回/時を探索・更新の確認・skills ツールで分け合う。304 でも減る。残りの回数は、最後の確認で 10 回以下になったときと尽きたときだけ出す |
 | 確認を止める | 止めるのは読み取りの合間。答えを待っている 1 件は、答えか時間切れまで待つ(e2e では 4 秒の遅い答えの後に止まった) |
 | 手元の marketplace の写し | 写しが古いと、プラグインの「違う版」も「同じ版」も外れうる。だから「最新」とは言わない |
@@ -769,6 +769,86 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
 | 実 HOME の git の更新 | 実 HOME での「更新を確認」と git の更新のカナリアは、通信して利用者のリポジトリを書き換えるので、利用者の許可を得てから別に行う(まだしていない) |
 | 画面の点検 | `/impeccable audit` と web-design-guidelines の照合は、段 2 の審査で行う |
 
+## P5: 更新(段 3、2026-11)
+
+段 3(P5d)は、Claude Code と Copilot のプラグインを公式の CLI の `plugin update` に更新させる。acm は設定ファイルを書かない。計画では、CLI が書き換えると予想するもの・新しい版が持ち込みうるもの・接続先・acm では戻せないことを見せ、実行の後に記録を確かめ、巻き戻さない(段 1 の「ユーザーの判断」の表の、プラグインの更新の行)。確度の書き方は段 1 と同じ。
+
+### 実装の要点
+
+- **計画**(`update/plugins.rs` の `plan`。ファイルを読むだけで、通信も CLI の起動もしない): 条件は、CLI が見つかり書く場所が acm の読む場所であること(`CliState::Ready`。`CLAUDE_CONFIG_DIR`・`COPILOT_HOME` で動いていれば断る)・user の範囲・marketplace から入れた(Copilot は直接導入と directory の marketplace を除く)・キーが `valid_plugin_key` に通る・入っている版が分かる(無ければ新しい理由 `reason::plugin_no_version`)。`Plan.commands = [plugin update]`、`changes = []`、`kept` は Claude Code が `installed_plugins.json` と `settings.json`、Copilot が `settings.json` とそのプラグインの `plugin.json`。`Expect::PluginUpdate` は計画のときの記録の指紋(`record`。Claude Code は user の項目の JSON、Copilot は `plugin.json` のバイト列の SHA-256)を持つ。引数は `claude plugin update <名前@mkt> --scope user --json` と `copilot plugin update <名前@mkt>` で、`-y` も `--accept-command` も付けない(段 1 の「ユーザーの判断」で推奨を採ったもの)。作業フォルダーは `~/.acm/run`、時間切れは 300 秒。
+- **確認の画面の形**(`UpdatePlanView.plugin`): `{harness, key, predicted: Text[], brings: {known, hooks, mcpServers, mcpUnnamed?, lspServers, lspUnnamed?, dependencies, bin}, cleanup: string[], cleanupMore?}`。`brings` は手元の marketplace の写しの中のプラグインのフォルダー(manifest の `hooks`・`mcpServers`・`lspServers`・`dependencies`・`bin` と、既定の置き場所のファイル)から読み、写しに無ければ `known: false`。`cleanup` は Copilot の `installed-plugins` の、directory の marketplace の写し(フォルダーの事実から作る)。`to` は写しの版が手元と違うときだけ入れ、それ以外は空(画面は「CLI が決めます」)。`network` は marketplace の取得元のホスト(npm の取得元なら registry)、Claude Code は `api.anthropic.com`、Copilot は `github.com`。読めない取得元は、中身の注意に「acm はその接続先を読めませんでした」と出す。
+- **直前の確かめ**(`precheck`): コマンドが acm の作った形のままか(プログラム・引数・作業フォルダー・設定ファイルの場所)、CLI の書く場所が変わっていないか、`~/.acm/run` が acm の空のフォルダーか(無ければ作る。リンクだったり中身があったりすれば CLI を起動しない)、記録の指紋が計画のときと同じか(違えば `stale`)。Copilot では、その marketplace が directory になっていないかも見る。
+- **実行の後**(`verify`): Claude Code は出力の最後の行の JSON を読む。`shownCommand` があれば `cli_refused_command`(422)、`outcome: failed` は `failureCode` を文に入れた `cli_failed`、JSON が無い・知らない答えは `cli_unexpected`。`updated` は `installed_plugins.json` のその項目の版が答えの新しい版になり、`installPath` のフォルダーがあることを確かめ、ほかの項目・ほかの範囲の記録・`enabledPlugins` が変わっていれば `cli_unexpected`。`up_to_date` と `skipped`(理由は補足。URL とユーザーのフォルダーは伏せる)は成功。Copilot は JSON で答えないので、終了コード 0・`plugin.json` の版・`enabledPlugins`(directory の marketplace の項目が外れたのは注意)を確かめ、「already at latest」の文で「すでに最新」を見分ける。directory の marketplace の写しが消えていれば注意、ほかのプラグインの写しが消えていても注意。どれも巻き戻さない。`~/.acm/run` にファイルが残っていれば注意。
+- **環境**: acm が起動する `claude` には `DISABLE_TELEMETRY=1` を付ける(切り替えにも。`update::env_for` と `CLAUDE_NO_TELEMETRY`)。偽 HOME では `GH_CONFIG_DIR` も偽 HOME に向ける(Copilot が `gh` を起動するため)。
+- **サーバー**: ほかの更新と同じ経路を通る(更新の計画の保持は 2 件・書き込みのロック・接続が切れても最後まで動く・成功したら `updates.json` に CLI の答えの記録)。`GET /api/backups` に `kept`(記録のためだけの写し。`files` は空)を足した。CLI の更新のバックアップは `restorable: false` と理由で、戻す計画は 422 `not_restorable`。
+- **画面**: 詳細は、CLI に更新させられるプラグインなら最初から「CLI で更新する」(普通のボタン)と、「確認の画面で、実行するコマンドと、持ち込まれうるもの・接続先を先に見せます。」(確かめていなければ「すでに最新なら、CLI は何も変えません。」も)。確認の画面の CLI の段は DESIGN.md のとおり。結果は「更新した(版の前 → 後)」「すでに最新でした」「CLI は更新しませんでした(理由は補足)」を描き分け、「元に戻す」は出さない。失敗の写しの場所と結果の状態の文は「CLI が書き換える前のファイルの写しは {dir} にあります(acm ではこの更新を戻せません)。」。`cli_refused_command` には「acm はそのコマンドを承認しません。中身を確かめてから、ターミナルで自分で更新してください。」を足す。バックアップの一覧は `kept` を見出し付きで並べ、「この変更の前に戻す」を押せない形にして理由を出す。
+
+### 確かめた事実(Claude Code 2.1.310、Copilot CLI 1.0.114(npm のローダーは 1.0.18)。`crates/core/tests/cli_real.rs` を `ACM_TEST_REAL_CLI=1` で、偽 HOME とこの PC のフォルダーの marketplace で動かした実測。測ったのは段 3 の P2 の単位)
+
+- 測り方: テストのプロセスの木(親のプロセス ID)の TCP の表を約 15ms ごとに読む道具で、cli_real の通しの 3 回と単体の実行の間を見た。偽 HOME はどれも新しい一時フォルダーの下。gh は「呼ばれたことを記録して何も返さない」代役を `PATH` の先頭に置き、本物の gh のフォルダーは `PATH` から外した(外せなければテストを飛ばす)。偽 HOME 全体のハッシュを前後で取った。
+- Claude Code の `plugin update --scope user --json` は、何も付けない・`DISABLE_TELEMETRY=1`・`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` の 3 通りで 3 回ずつ、どれも終了コード 0 で通った。`plugin disable`・`plugin enable`(`--json`)も 3 通りとも通り、`enabledPlugins` が変わった。1 つのコマンドは 0.2〜0.5 秒、acm の計画・直前の確かめ・CLI・確かめ・記録の全体は 0.3 秒。
+- Claude Code の答え(代役に写した): 更新したときは `{"command":"update","outcome":"ok","plugin":…,"pluginId":…,"scope":"user","message":…,"updateOutcome":"updated","oldVersion":"1.0.0","newVersion":"1.1.0"}` と終了コード 0。すでに最新のときは同じ形で `oldVersion` と `newVersion` が同じで終了コード 0。入っていないプラグインは `"outcome":"failed","failureCode":"not_found"` と終了コード 1、標準エラーに `× Failed to update plugin …`。
+- Claude Code の通信: `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` を付けない `claude` の 50 回中 49 回(`DISABLE_TELEMETRY=1` を付けた回はすべて)で、160.79.104.10:443 か [2607:6bc0::10]:443 への TCP が見えた。付けた 9 回では 0 回。DNS のキャッシュにこのアドレスの名前は無かった(`api.anthropic.com` のアドレスと見ているのは推測)。`claude.exe` は `reg.exe` も起動した(最後の通しで 11 回。CLI がレジストリを読むもの)。
+- Claude Code が書いたもの: 更新は `plugins/cache/<mkt>/<name>/<新しい版>/**`・前の版の `.orphaned_at`・`installed_plugins.json` だけ。`disable` は `settings.json`、`enable` は `settings.json` と `~/.claude/.claude.json`。準備の `marketplace add` は `.claude.json`・`backups/.claude.json.backup.<日時>`・`known_marketplaces.json`・`marketplaces/`・`settings.json`(「user の設定で宣言した」の記録)、`install` は `cache/**`・`installed_plugins.json`・`.claude.json`・`settings.json`。どの変更も `~/.claude` の下(と acm 自身の `~/.acm/backups`)で、`~/.acm/run` は空のままだった。偽 HOME を git の作業ツリーにしても、記録の範囲は user のままで、`.claude/settings.local.json` はできなかった。
+- Copilot: 最初の起動で、自分のパッケージ(367 個のパス)を偽 HOME の `%LOCALAPPDATA%/copilot/pkg/win32-x64/1.0.114` に展開した(1.1〜2.8 秒。TCP は見えなかった)。その後のコマンドは 0.5〜0.9 秒、acm の更新は 1.0〜1.2 秒。`plugin marketplace add file:///…` は通らない(作業フォルダーの下のパスとして読む)。手で書いた git の marketplace の記録(`{"source":"git","url":"file:///…"}`)では、入れることも更新もできた。
+- Copilot の出力: `Plugin "probe-plugin@gitmkt" updated successfully (v0.1.0 → v0.2.0).` と終了コード 0、すでに最新は `(v0.2.0, already at latest).` と終了コード 0、入っていないものは終了コード 1 と標準エラーの `Failed to update plugin: Plugin "nope@gitmkt" is not installed`。directory の marketplace から入れると「その場で読み込み、何も写さない」と言い、`settings.json` だけを書いた。
+- Copilot の更新が書いたもの: `installed-plugins/<m>/<p>/plugin.json`、`~/.copilot/config.json`、偽 HOME の `%LOCALAPPDATA%/copilot/marketplaces/url+gitmkt-<ハッシュ>/**` への git の取得(objects・FETCH_HEAD・HEAD・index・logs・marketplace のファイル)、`marketplaces/freshness.json`、`~/.copilot/logs/**`、`TEMP` の `node-compile-cache/**`。切り替えは `config.json` と `settings.json`。どの変更も `~/.copilot`・偽 HOME の `%LOCALAPPDATA%/copilot`・テストの `TEMP`・gh の代役の記録の中だった。
+- Copilot が起動したもの: `git.exe`・`sh.exe`・`git-upload-pack.exe`(file:// のため)と、`gh auth token --hostname github.com`(本体のテストで 31 回、git の作業ツリーのテストで 12 回)。gh にトークンの変数は届かず、`GH_CONFIG_DIR` は偽 HOME の中だった。GitHub にサインインしていない偽 HOME では、copilot・node・gh・git のどのプロセスからも TCP は見えなかった(3 回)。サインインしているときは測っていない。
+- Copilot の片付け: `installed-plugins/dirmkt/dplug` に手で置いた写し(`config.json` に記録の無いもの)は、`copilot plugin list --json`・`plugin update`・acm の更新・切り替えのどれでも消えなかった(1.0.114)。段 1 の報告(どのコマンドでも片付ける)は、この条件では再現しなかった。acm は確認の画面の予告を「片付けることがあります」にし、消えたときの注意は残した。
+
+### 決めたこと
+
+- **遠隔計測**(親が決めたこと): acm が起動する `claude` には、P4b の切り替えと段 3 の更新の両方で `DISABLE_TELEMETRY=1` を付けた(段 M も同じ関数を通す)。cli_real で、切り替えと更新のどのコマンドも付けたまま通ったので、外したコマンドは無い。段 M の `marketplace add`・`remove` は段 M で測る。付けても Anthropic への接続は止まらなかった(上の実測)。
+- **`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`**(段 1 の「ユーザーの判断」で「測ってから決める」としたもの): 測った。更新・`enable`・`disable` はどれも通り、9 回とも接続が見えなかった。コードではまだ付けない(既定は付けない、のまま)。既定で付けるかは利用者の判断を待つ(未決)。本物の HOME では acm の環境を CLI に渡すので、利用者が自分の環境に設定すれば効く(README に書いた)。
+- **画面とサーバーの形のつなぎ**(段 3 の取り込み):
+  - 持ち込みうるもの(`brings`)と Copilot が片付けうる写し(`cleanup`)は、画面が `plugin` から言う。サーバーの中身の注意からは同じ内容の文(写しで読んだ持ち込むもの・前もって分からない・持ち込むものが無い・片付けうる写し・片付けうる写しが無い、とその部品)を外した(二重に出ていた)。中身の注意に残るのは、承認を求められたら止めること(Claude Code)と、取得元を読めなかったこと。
+  - 画面の「-y も --accept-command も付けず、承認しない」の注記(実行するコマンドの段)は外し、サーバーの中身の注意の 1 文にまとめた。
+  - CLI の失敗のコード: サーバーは `failureCode` を行の文に入れる(「claude が更新に失敗しました(failureCode: not_found)」)。画面が別の欄として読む案(U3 が先に作った `Problem.failureCode` とその辞書の項目)は、サーバーが送らないので外した。
+  - サーバーが `plugin` や `network` を送らないときの画面の一般の文(予備)は外した(段 3 のサーバーは必ず送る)。開発サーバーの `?mode=pluginbare` も外した。
+  - バックアップの一覧は、サーバーの `kept` を並べる(U3 は `files` を読んでいた)。
+  - `reason::copilot_directory` を「片付けることがあります」/ “may clear” に弱めた(段 3 の実測で再現しなかったため)。
+
+### 互換(変わった文)
+
+- 新しい理由(計画を断るときと一覧の詳細): 「入っているプラグインの版が分からず、更新の結果を確かめられないため、acm では更新できません」/ “acm cannot update it because the installed plugin has no version, so acm could not check the result”(`reason::plugin_no_version`)。
+- 一覧の詳細(プラグイン): 段 1 の「この方法の更新には、acm はまだ対応していません」/ “acm does not support updates of this kind yet” の代わりに、本当の理由を出す。fixture では「acm cannot update it because the Claude Code CLI (claude) was not found」/「… the Copilot CLI (copilot) was not found」。CLI が見つかれば、理由も手で実行するコマンドも出さない。
+- 一覧の詳細(Copilot の directory の marketplace のプラグイン)の理由: 「(Copilot の CLI は、どのコマンドでもこの種のプラグインの写しを片付けます)」/ “(Copilot’s CLI clears the copies of such plugins on every command)” → 「(… 片付けることがあります)」/ “(Copilot’s CLI may clear the copies of such plugins on any command)”。
+- 新しいサーバーの文(`text::update::plugin_plan`。日本語と英語):
+  - 計画を断る: 記録が無い(`no_record`)・ほかのハーネス(`other_harness`)・記録を読めない(`record_unreadable`)・user の範囲の記録が無い(`record_missing`)・`~/.acm/run` が acm の空のフォルダーでない(`run_dir_unusable`)。
+  - 中身の注意: 承認を求められたら止める(`stops_for_command`)・取得元を読めない(`source_unknown`)。
+  - CLI が書き換えると予想するもの: Claude Code の記録(`claude_record`)・キャッシュのフォルダーと `.orphaned_at`(`claude_cache`)・marketplace の写し(`claude_copy`)、Copilot のプラグインのファイル(`copilot_files`)・git で取り直す marketplace の写し(`copilot_copy`)・`config.json`(`copilot_config`)。
+  - 接続先(`NetworkUse.what`): 取得する(`fetches`)・npm のパッケージ(`npm`)・Anthropic(`anthropic`)・gh で GitHub(`copilot_github`)。
+  - 実行の後: JSON が読めない(`no_answer`)・知らない答え(`unknown_answer`)・承認が要る(`refused_command`。仕様の文のまま)・失敗(`failed` と `failed_no_code`)・終了コード(`exit_code` と `exit_none`)・版が記録されていない(`not_recorded`)・`installPath` が無い(`install_path_missing`)・ほかの記録が変わった(`others_changed`)・`enabledPlugins` が変わった(`enabled_changed`)・`plugin.json` を読めない(`manifest_gone`)・版が無い(`no_version_after`)・見送った(`skipped` と `skipped_no_reason`)・Copilot が写しを片付けた(`cleared_directory`)・`enabledPlugins` の項目を外した(`cleared_enabled`)・ほかの写しが消えた(`copies_gone`)・`~/.acm/run` にファイルが残った(`run_dir_left`)。
+- 線の上の形: `UpdatePlanView` に省略可能な `plugin` を足した(上の「実装の要点」)。`GET /api/backups` に省略可能な `kept` を足した。
+- 画面の辞書(`ui/src/lib/i18n.svelte.ts`。日本語と英語を同時に直した):
+  - `help.upd.undoBody`: 「プラグインは、acm ではまだ更新しません(詳細に、手で実行するコマンドを出します)」/ “acm does not update plugins yet; the details show a command to run yourself.” → 「公式の CLI で更新したプラグインは、acm では戻せません(CLI が自分の記録を持つため。バックアップの一覧に、戻せない理由を出します)」/ “acm cannot restore a plugin updated by its official CLI (the CLI keeps its own records); Backups says why.”
+  - `help.upd.netBody`: 末尾に「プラグインを CLI で更新するときは、CLI が marketplace とプラグインの取得元などへ接続します(これも許可リストの外です)」/ “When a plugin is updated with the CLI, the CLI connects to where the marketplace and the plugin come from, among others (also outside the allow list).” を足した。
+  - `cf.upd.undoNone`: 「…ここへは、CLI が書き換える設定ファイルを写すだけです。」/ “… Only the settings files the CLI changes are copied here.” → 「…ここへは、CLI が書き換えるファイルの写しを記録のために残すだけです。」/ “… Only copies of the files the CLI rewrites are kept here, for the record.”(Copilot の `plugin.json` は設定ファイルではないため)
+  - 新しい項目(30 個): `detail.updateNoteCli`・`detail.cliNoop`・`cf.loadingCliUpdate`・`cf.runningCliUpdate`・`cf.doneCli`・`cf.upd.toFromCopy`・`cf.upd.toUnknown`・`cf.upd.toCli`・`cf.upd.cwdRun`・`cf.upd.cliWrites`・`cf.upd.cleanup`・`cf.upd.netCli`・`cf.upd.bringsHead`・`cf.upd.bringsCopy`・`cf.upd.bringsNone`・`cf.upd.bringsUnknown`・`cf.upd.bHooks`・`cf.upd.bMcp`・`cf.upd.bLsp`・`cf.upd.bDeps`・`cf.upd.bBin`・`cf.upd.bringsStart`・`cf.upd.bringsUnchecked`・`cf.err.cliRefusedHint`・`cf.err.cliFailed`・`cf.err.cliUnexpected`・`cf.err.cliTimeout`・`bk.copiesOnly`・`help.upd.cli`・`help.upd.cliBody`。辞書は 495 → 525 項目。
+- 画面の振る舞い: CLI に更新させられるプラグインの詳細のボタンが、「更新を確認」から最初から「CLI で更新する」に変わった(そのプラグインだけを確かめるボタンは無い。全体の「更新を確認」で写しと比べる)。「見方」の「更新」の段は 6 項目から 7 項目(「CLI で更新するとき」)になった。
+
+### 測った数字(2026-11-29、この PC、実測)
+
+- 段 3 の P2・A3 の単位: `update_api.rs` は 23 passed・1 ignored(手で走らせる常駐メモリの計測)、`english.rs` は 9 件で約 29 秒(プラグインの 1 件は単体で 2.6 秒)。`the_record_of_an_update_waits_for_the_check` は、時間を測るテストを CLI を動かす適用と同時に走らせると 3 回中 3 回落ちた(適用が 4.003・4.011・4.007 秒で、上限は 3 秒)。単体では通った(4.23 秒)。`TIMED` の守りを入れた後は、`update_api` を 3 回とも通した(30.1・33.3・32.4 秒)。
+- 取り込みの後: `cargo test --workspace` は 38 個のテスト結果で 631 passed・0 failed・3 ignored。e2e は 32 件(プラグインの更新の 4 件を含む)が 1.9 分で通った。プラグインの日本語の 3 件は 5.8 秒、英語の 1 件は 3.1 秒。`npm --prefix ui run check` は test-problem 28 件・check-i18n の合成データの文 157 個。UI のビルドは `index-*.js` 252.07 kB(gzip 76.08 kB)。
+
+### 残る弱点
+
+| 弱点 | 状態 |
+|---|---|
+| 承認の要るコマンド | `shownCommand` のある更新は acm ではしない(2 段の承認は後の版)。出口はターミナルで自分で更新すること |
+| Claude Code の Anthropic への接続 | `DISABLE_TELEMETRY=1` を付けても、`plugin` のコマンドはほぼ毎回接続する(実測)。`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` で見えなくなったが、既定で付けるかは利用者の判断を待つ |
+| 持ち込みうるものの読み方 | 手元の marketplace の写しで読む。CLI が取ってくる版は写しと違いうる(画面に書いた)。写しに無いもの(GitHub・npm などの取得元)は前もって分からない |
+| Copilot の「すでに最新」 | Copilot は JSON で答えないので、「already at latest」の文で見分ける。文が変われば、版の変わらない更新を「更新した」と出しうる(版の前と後は `plugin.json` から出すので、同じ版が並ぶ) |
+| Copilot の片付け | 段 3 の実測では再現しなかった。予告(確認の画面)と注意(結果)は残した |
+| サインインした Copilot の通信 | 測っていない(偽 HOME は GitHub にサインインしていない) |
+| 失敗の全文 | 画面は写しの場所の文を言い換えるが、サーバーの `message`(全文)は「書き換える前の設定は {dir} にあります」のまま |
+| 見送った理由の括弧 | 補足の文で、URL の直後の `)` が URL の一部として伏せられ、閉じ括弧が欠ける(既存の `mask_urls_in`。見た目だけ) |
+| P4b の切り替えの作業フォルダー | 切り替えの CLI は、まだ acm の作業フォルダーで起動する(`toggle.rs` が `cwd` を付けない)。更新と同じく `~/.acm/run` にすると、範囲の自動判定と「信頼したフォルダー」の判定を避けられる(後の単位で。`engine.rs` は `update::env_for` を通して `cwd` を渡せる) |
+| 適用のロック | エンジンの `APPLY_LOCK` はプロセスで 1 つなので、同じテストのバイナリの中の適用は 1 件ずつになる。`crates/app/tests` に時間を測るテストを足すときは、`update_api.rs` の `TIMED` の形にする |
+| 実 HOME のカナリア | 実 HOME での CLI の更新は、利用者の許可を得てから行う(まだしていない) |
+| 画面の点検 | `/impeccable audit` と web-design-guidelines の照合は、段 3 の審査で行う(取り込みの後の `impeccable detect --json ui/src` は 0 件) |
+
 ## 検証
 
 - `cargo test`:
@@ -794,11 +874,16 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
   - `update_restore.rs`: 取り消しとやり直し(×2・×3)、断る理由(その後のコミット・ほかへの移動・枝の違い・コミットが無い・履歴の書き換え・未コミット・触られた・追跡していないファイル・LFS と filter)。
   - app の `update_api.rs`: 確認 → 計画 → 早送り → 記録 → バックアップの一覧(`git` の欄)→ 取り消し(`outcome`)→ やり直し、計画と適用と取り消しを断るコードと HTTP の状態。`english.rs`: git の更新の確認・一覧・計画・適用・失敗・バックアップ・取り消しに日本語が出ないこと。
   - e2e の `update.spec.ts`: 1 件の確認(`ls-remote` だけで `.git` に書かない)→ 詳細 → 確認の画面(計画の fetch は `.git/objects` の外を変えない。枝・範囲・コミット・作業ツリーのファイル・同じ作業ツリーの資産・中身の注意)→ 早送り(フックと fsmonitor に置いた印が書かれない)→ バックアップの一覧の git の記録 → `reset --keep` で取り消す → 手で git を使えば印が書かれる。未コミットの変更で断ってファイルを並べること、無視したファイルを上書きする早送りを git が止めること。`english.spec.ts` で同じ流れに日本語が出ないこと。
+- 更新(P5 の段 3。`cargo test` と e2e は代役の CLI。本物の CLI は `ACM_TEST_REAL_CLI=1` のときの `cli_real.rs` だけ):
+  - `cli_update.rs`(代役の CLI): 計画(書かない・CLI を起動しない・コマンドと作業フォルダー・`kept`・予想・持ち込みうるもの・接続先・Copilot の片付けうる写し)、断るもの、直前の確かめ(記録の変化・起動先の変化・`~/.acm/run` の中身)、CLI の答えごとの結果(更新した・すでに最新・見送った・失敗・承認が要る・JSON が無い・何も書かない・ほかの記録や `enabledPlugins` も変えた・版の無い `plugin.json`・片付け)、時間切れ、巻き戻さないこと。
+  - `cli_real.rs`(選んだときだけ): 偽 HOME・`~/.acm/run`・gh の代役(呼ばれたこと、トークンが届かないこと)・偽 HOME 全体のハッシュの前後で、本物の CLI の更新と切り替え(偽 HOME を git の作業ツリーにした版も)。
+  - app の `update_api.rs`: Claude Code と Copilot の通しの流れ(一覧と確認は CLI を起動しない → 計画 → 適用 → 記録 → バックアップの `kept` と `restorable: false` → 戻す計画は 422)、CLI の答えごとのコードと HTTP の状態、起動の前に止まるもの、接続が切れても最後まで動くこと、保持する計画の数。`english.rs`: プラグインの更新の計画・適用・失敗・バックアップ・戻す計画の英文。`i18n_update.rs`: `UpdatePlanView.plugin` の鍵が types.ts と両向きで一致すること。
+  - e2e の `update.spec.ts`: 全体の確認 → 写しの違う版 → 詳細 → 確認の画面の段(コマンドと作業フォルダー・予想・通信・持ち込みうるもの・戻せないこと)→ キーボードで適用 → 更新した(代役は 1 回だけ、`~/.acm/run` で、`DISABLE_TELEMETRY=1` で起動された)→ バックアップの一覧の戻せない記録。すでに最新・承認の要るコマンド(acm は承認せず、出口を言う)・CLI の失敗と出力。Copilot の片付けうる写しの注意と、片付けた写しの注意。一覧・詳細・確認の画面を開いただけでは CLI を 1 回も起動しない。`english.spec.ts` で同じ流れに日本語が出ないこと。
 - Playwright e2e(偽 HOME):
   - 更新(`update.spec.ts`。GitHub は 127.0.0.1 の代役で、acm には `ACM_TEST_GITHUB_BASE` で向ける。git の作業ツリーは偽 HOME の中の file:// の bare リポジトリで、準備の git は空にした環境・一時の HOME・`GIT_CONFIG_NOSYSTEM=1`・一時の `GIT_CONFIG_GLOBAL` で動かす。acm が起動した git は、偽 HOME の `.gitconfig` の trace2 で数える): 起動して一覧・詳細・「見方」・確認の画面・バックアップを開いただけでは GitHub にも git にも問い合わせず、CLI も起動せず、`updates.json` も作らない。全体の確認 → 黄色の札と説明 → 詳細の表 → 確認の画面(手元で書き換えたファイルの錆色の注意・残すファイル・ロックの 3 つのキー)→ 適用 → ファイルとロックの中身 → バックアップから戻す(バイト単位)→ 戻す操作を戻す(×2 の題名)。git の作業ツリーの skill の確認(`ls-remote`、`.git` が変わらない、出所の「git: …」、手で実行するコマンド)。1 件の確認(焦点がボタンに残る、Enter と Esc)と、全体の確認を止める。回数の上限(通知・戻る時刻・その時刻まで問い合わせない)。接続できないとき(確認と計画)と、計画のときの上限。acm の子が受け取った `PATH` が「代役・node・Git の cmd」だけで、本物の claude と copilot が見つからないこと(代役が子の環境を書き出す)。
   - 英語の画面(`english.spec.ts`)にも、同じ更新の流れと、上限・接続の失敗を足した(どの段階でも日本語が出ない)。
   - 日本語の画面(`toggle.spec.ts`): 一覧の表示、無効化の差分確認 → 適用 → 復元、元に戻す、検索で種類を移る、キー操作(数字・R・検索欄と確認の画面では効かない・「見方」、重ねた画面の見出しからの Shift+Tab、背景を押した後の Esc)、代役の CLI の失敗(見出し・サーバーの行・state・写しの場所・CLI の出力・「バックアップを開く」・設定が変わらない)、広い幅(1100px・1280px)で長い名前を 1 行で省き、行の高さが 1 種類であること。
-  - 英語の画面(`english.spec.ts`): ASCII だけの偽 HOME で、切り替え・元に戻す・バックアップから戻す・計画の後の変更・代役の CLI のプラグイン(成功と失敗)を通し、`body` の下の文字すべてと title・aria-label・placeholder・alt の値に日本語が出ないこと。読み取りエラーの通知と「How to read」も描かせる。通知のために壊すのは `~/.codex/config.toml`(`~/.copilot` を作ると Copilot が検出されて `~/.claude/skills` を共有として読み、計画とバックアップの題名が変わるので、Copilot のファイルは使わない)。
+  - 英語の画面(`english.spec.ts`): ASCII だけの偽 HOME で、切り替え・元に戻す・バックアップから戻す・計画の後の変更・代役の CLI のプラグイン(成功と失敗)を通し、`body` の下の文字すべてと title・aria-label・placeholder・alt の値に日本語が出ないこと。読み取りエラーの通知と「How to read」も描かせる。通知のために壊すのは `~/.codex/config.toml`(`~/.copilot` を作ると Copilot が検出されて `~/.claude/skills` を共有として読み、計画とバックアップの題名が変わるので、Copilot のファイルは使わない。段 3 のプラグインの更新の 1 件だけは、そのテストの中で Copilot のプラグインを置く)。
   - 設定(`prefs.spec.ts`): EN・種類タブ・並べ替えが終了と起動し直しの後も最初の描画から戻る、PATCH の本文は変えたキーだけ、2 つのページで別のキーを消し合わない、変えた直後の終了と再読み込みでも保存される、起動しただけでは PATCH も `prefs.json` も無い、狭い幅(375px)で選んだ種類タブが帯の見える位置に出る(手で送った帯は検索の入力と読み直しで戻らない)、「見方」のスイッチで 1 文字キーの近道を止めると `/`・2・r が何もせず再読み込みの後も止まったまま(入れ直すと効く)、CSP の違反が無い。
 - UI の目視: built-in browser で起動し、各画面を操作して確かめる。mobile 幅、ダーク/ライト、キーボード操作も見る。
 - 実 HOME カナリア: 読み取り系の API を全部叩き、`~/.claude.json` などのハッシュが変わらないことを確認する。
