@@ -562,6 +562,193 @@ impl GitHome {
     }
 }
 
+// ---- plugins updated by the official CLIs (P5d) -------------------------------------
+
+/// The Claude Code plugins of [`PluginHome`] (`<name>@market`, 1.0.0): the
+/// names choose the stand-in's answer (see `cli_stub/stub.js`).
+pub const CLAUDE_PLUGINS: [&str; 10] = [
+    "demo", "uptodate", "skipped", "failed", "shown", "nojson", "liar", "extra", "enabled",
+    "leaves",
+];
+
+/// The Copilot plugins (`<name>@cmarket`, 0.1.0), named apart from Claude
+/// Code's (the stand-in reads the start of the name only).
+pub const COPILOT_PLUGINS: [&str; 6] = [
+    "cplug",
+    "uptodate-c",
+    "failed-c",
+    "broken-c",
+    "purge-c",
+    "enabled-c",
+];
+
+/// A fake home with plugins of Claude Code and Copilot, under cargo's
+/// folder for test files (outside the profile), and the stand-in CLIs on
+/// its CLI path (a folder in the fake home, then node's; installed by the
+/// test's `cli_stub::install`, a module each test loads once). Claude Code's
+/// marketplace has a local copy where `demo` is at 1.1.0 (with hooks, an
+/// MCP server, a dependency and a `bin` folder); Copilot has a directory
+/// marketplace whose plugin's copy its CLI may clear (`dplug@dirmkt`).
+/// Nothing here starts a real CLI or reaches the network.
+pub struct PluginHome {
+    _tmp: tempfile::TempDir,
+    pub home: PathBuf,
+    pub paths: Paths,
+    /// The stand-ins' folder.
+    pub stub: PathBuf,
+}
+
+fn write_json(path: &Path, v: &Value) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serde_json::to_string_pretty(v).unwrap()).unwrap();
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+impl PluginHome {
+    /// `install` puts the stand-ins in a folder and returns the test `PATH`
+    /// (`cli_stub::install`).
+    pub fn new(prefix: &str, install: fn(&Path) -> std::ffi::OsString) -> PluginHome {
+        let tmp = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .unwrap();
+        let home = tmp.path().join("home");
+        let stub = home.join("stub-bin");
+        let path = install(&stub);
+        let paths = Paths::from_home(&home).with_cli_path(path);
+        let h = PluginHome {
+            _tmp: tmp,
+            home,
+            paths,
+            stub,
+        };
+
+        // ---- Claude Code ----
+        let mut installed = json!({"version": 2, "plugins": {}});
+        let mut enabled = json!({});
+        for name in CLAUDE_PLUGINS {
+            let key = format!("{name}@market");
+            let dir = h.h(&format!(".claude/plugins/cache/market/{name}/1.0.0"));
+            write_json(
+                &dir.join(".claude-plugin/plugin.json"),
+                &json!({"name": name, "version": "1.0.0", "description": format!("The {name} plugin")}),
+            );
+            installed["plugins"][&key] = json!([{
+                "scope": "user", "installPath": dir, "version": "1.0.0",
+                "installedAt": "2026-01-01T00:00:00.000Z", "lastUpdated": "2026-01-01T00:00:00.000Z",
+                "gitCommitSha": "0123456789abcdef0123456789abcdef01234567"
+            }]);
+            enabled[&key] = json!(true);
+        }
+        write_json(&h.paths.claude_installed_plugins(), &installed);
+        write_json(
+            &h.paths.claude_settings(),
+            &json!({"enabledPlugins": enabled}),
+        );
+        let copy = h.h(".claude/plugins/marketplaces/market");
+        write_json(
+            &copy.join(".claude-plugin/marketplace.json"),
+            &json!({"name": "market", "plugins": [{"name": "demo", "source": "./plugins/demo"}]}),
+        );
+        let demo = copy.join("plugins/demo");
+        write_json(
+            &demo.join(".claude-plugin/plugin.json"),
+            &json!({"name": "demo", "version": "1.1.0", "dependencies": ["left-pad"]}),
+        );
+        write_json(&demo.join("hooks/hooks.json"), &json!({"hooks": {}}));
+        write_json(
+            &demo.join(".mcp.json"),
+            &json!({"mcpServers": {"demo-server": {"command": "node"}}}),
+        );
+        std::fs::create_dir_all(demo.join("bin")).unwrap();
+        std::fs::write(demo.join("bin/demo-tool"), "#!/bin/sh\n").unwrap();
+        write_json(
+            &h.paths.claude_known_marketplaces(),
+            &json!({"market": {"source": {"source": "github", "repo": "owner/market"},
+                               "installLocation": copy, "lastUpdated": "2026-11-20T10:00:00.000Z"}}),
+        );
+
+        // ---- Copilot ----
+        let mut enabled = json!({"dplug@dirmkt": true});
+        for name in COPILOT_PLUGINS {
+            write_json(
+                &h.h(&format!(
+                    ".copilot/installed-plugins/cmarket/{name}/plugin.json"
+                )),
+                &json!({"name": name, "version": "0.1.0", "description": format!("The {name} plugin")}),
+            );
+            enabled[format!("{name}@cmarket")] = json!(true);
+        }
+        write_json(
+            &h.h(".copilot/installed-plugins/dirmkt/dplug/plugin.json"),
+            &json!({"name": "dplug", "version": "0.1.0"}),
+        );
+        write_json(
+            &h.paths.copilot_settings(),
+            &json!({
+                "enabledPlugins": enabled,
+                "extraKnownMarketplaces": {
+                    "cmarket": {"source": {"source": "github", "repo": "owner/cmarket"}},
+                    "dirmkt": {"source": {"source": "directory", "path": h.h("dirmkt")}}
+                }
+            }),
+        );
+        h
+    }
+
+    pub fn h(&self, rel: &str) -> PathBuf {
+        self.home.join(rel)
+    }
+
+    /// A log the stand-ins write next to their scripts.
+    pub fn log(&self, name: &str) -> String {
+        std::fs::read_to_string(self.stub.join("node_modules/stub").join(name)).unwrap_or_default()
+    }
+
+    /// How many times a stand-in was started.
+    pub fn calls(&self) -> usize {
+        self.log("calls.log").lines().count()
+    }
+
+    /// The runs the stand-ins recorded: folder, arguments and the variables
+    /// acm sets.
+    pub fn runs(&self) -> Vec<Value> {
+        self.log("runs.log")
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// The version in Claude Code's user record of `key`.
+    pub fn claude_version(&self, key: &str) -> Value {
+        read_json(&self.paths.claude_installed_plugins())["plugins"][key][0]["version"].clone()
+    }
+
+    /// The version in Copilot's manifest of `name@cmarket`.
+    pub fn copilot_version(&self, name: &str) -> Value {
+        read_json(&self.h(&format!(
+            ".copilot/installed-plugins/cmarket/{name}/plugin.json"
+        )))["version"]
+            .clone()
+    }
+
+    /// Makes the stand-in `claude` wait `ms` milliseconds before it does
+    /// anything (a slow CLI): its script loads the stand-in's after that
+    /// time, under the same name and in the same folder.
+    pub fn slow_claude(&self, ms: u64) {
+        let pkg = self.stub.join("node_modules/stub");
+        std::fs::rename(pkg.join("claude.js"), pkg.join("claude-now.js")).unwrap();
+        std::fs::write(
+            pkg.join("claude.js"),
+            format!("'use strict';\nsetTimeout(() => require('./claude-now.js'), {ms});\n"),
+        )
+        .unwrap();
+    }
+}
+
 /// Every file under `dir` with its size and time of change.
 pub fn listing(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
     let mut out = Vec::new();

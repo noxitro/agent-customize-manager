@@ -1,9 +1,9 @@
 //! The update API (P5) over HTTP: checking (one asset or all, and stopping
-//! a check), the update plans of the lock-file skills and of the git
-//! working trees, their application (the guarded writes, or the
-//! fast-forward), the backups and the restore plans of updates (the undo
-//! of a git update with `reset --keep`), the plans held, and
-//! `updates.json`.
+//! a check), the update plans of the lock-file skills, of the git working
+//! trees and of the plugins (by their official CLIs), their application
+//! (the guarded writes, the fast-forward, or the CLI), the backups and the
+//! restore plans of updates (the undo of a git update with `reset --keep`,
+//! the refusal of a CLI's), the plans held, and `updates.json`.
 //!
 //! GitHub is a local stand-in (`common::GithubStandIn`), reached through
 //! the server's own network client with a policy of that port only; the
@@ -11,9 +11,13 @@
 //! real ones in a fake home under cargo's folder for test files
 //! (`common::GitHome`), their remotes bare repositories in the same home,
 //! and every git (the tests' and acm's) runs in an emptied environment with
-//! that home's settings only. Nothing reaches another host, nothing reads
-//! the real home or its git settings, and no official CLI is started.
+//! that home's settings only. The plugins are updated by the stand-in CLIs
+//! of `crates/core/tests/cli_stub` (`common::PluginHome`). Nothing reaches
+//! another host, nothing reads the real home or its git settings, and no
+//! real official CLI is started.
 
+#[path = "../../core/tests/cli_stub/mod.rs"]
+mod cli_stub;
 mod common;
 #[path = "../../core/tests/fixture/mod.rs"]
 mod fixture;
@@ -33,8 +37,8 @@ use acm_core::update::gitobj;
 use acm_core::write::engine::{Hooks, Manifest, PlanKind};
 use acm_core::write::subject::{GitUndo, Subject, UpdateSubject};
 use common::{
-    Answer, GitHome, GithubStandIn, Repo, install, json, listing, lock_entry, login, send,
-    skill_md, start_with_github, tree_of, tree_path, without_objects, write_lock,
+    Answer, GitHome, GithubStandIn, PluginHome, Repo, install, json, listing, lock_entry, login,
+    send, skill_md, start_with_github, tree_of, tree_path, without_objects, write_lock,
 };
 use serde_json::{Value, json as j};
 use tokio::io::AsyncWriteExt;
@@ -563,6 +567,13 @@ async fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
+/// The servers of these tests share one process, so one application at a
+/// time among all of them (`engine::apply`). A test that times an
+/// application holds this alone (`write`); the tests whose applications
+/// run a program for a while (git, the stand-in CLIs) hold it together
+/// (`read`), so that none of theirs holds the timed one up.
+static TIMED: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 /// A check can be stopped between two reads: what is left is not asked.
 #[tokio::test]
 async fn a_check_can_be_stopped() {
@@ -600,6 +611,7 @@ async fn a_check_can_be_stopped() {
 /// for the end of the check instead of being written over by it.
 #[tokio::test]
 async fn the_record_of_an_update_waits_for_the_check() {
+    let _alone = TIMED.write().await;
     let s = scenario().await;
     add_slow(&s, Duration::from_secs(4));
     let (_srv, c) = serve(&s).await;
@@ -1032,6 +1044,7 @@ fn read(p: &Path) -> String {
 /// back.
 #[tokio::test]
 async fn a_git_skill_is_checked_updated_and_undone() {
+    let _programs = TIMED.read().await;
     let Some(g) = GitHome::new("update_api-") else {
         return;
     };
@@ -1246,6 +1259,7 @@ async fn a_git_skill_is_checked_updated_and_undone() {
 /// after the update).
 #[tokio::test]
 async fn git_refusals_and_failures_have_their_codes() {
+    let _programs = TIMED.read().await;
     let Some(g) = GitHome::new("update_api-") else {
         return;
     };
@@ -1382,6 +1396,7 @@ async fn git_refusals_and_failures_have_their_codes() {
 /// moved `HEAD` is stale.
 #[tokio::test]
 async fn git_plans_count_among_the_held_update_plans() {
+    let _programs = TIMED.read().await;
     let Some(g) = GitHome::new("update_api-") else {
         return;
     };
@@ -1423,6 +1438,7 @@ const SLOW_FILTER: &str = "s=$SECONDS; while [ $((SECONDS - s)) -lt 2 ]; do :; d
 /// to its end, and is recorded.
 #[tokio::test]
 async fn a_git_update_runs_to_its_end_when_the_client_hangs_up() {
+    let _programs = TIMED.read().await;
     let Some(g) = GitHome::new("update_api-") else {
         return;
     };
@@ -1453,6 +1469,537 @@ async fn a_git_update_runs_to_its_end_when_the_client_hangs_up() {
     wait_until("the fast-forward", || g.head(&r.work) == to).await;
     assert_eq!(read(&r.work.join("skills/a/SKILL.md")), skill_md("a", "v2"));
     c.until_state("a", "latest").await;
+}
+
+// ---- plugins by their official CLIs (P5d) ----------------------------------------------------
+
+/// A server on the fake home of `h`: the stand-in CLIs on its CLI path,
+/// and the marketplace and GitHub reaching no host.
+async fn serve_plugins(h: &PluginHome) -> (RunningServer, Client) {
+    let srv = common::start_with_home(LONG, h.paths.clone()).await;
+    let c = Client::new(&srv).await;
+    (srv, c)
+}
+
+impl Client {
+    /// The user's plugin `name` that `harness` reads.
+    async fn plugin(&self, name: &str, harness: &str) -> Value {
+        self.assets().await["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| {
+                a["kind"] == "plugin"
+                    && a["name"] == name
+                    && a["scope"] == "user"
+                    && a["readers"]
+                        .as_array()
+                        .is_some_and(|r| r.iter().any(|r| r["harness"] == harness))
+            })
+            .unwrap_or_else(|| panic!("plugin {name} of {harness}"))
+            .clone()
+    }
+
+    async fn plugin_plan_of(&self, name: &str, harness: &str) -> Response {
+        let id = self.plugin(name, harness).await["id"].clone();
+        self.post("/api/update-plans", &j!({"assetId": id})).await
+    }
+
+    async fn plugin_plan(&self, name: &str, harness: &str) -> Value {
+        let res = self.plugin_plan_of(name, harness).await;
+        assert_eq!(res.status, 200, "{name}: {}", res.text());
+        json(&res)
+    }
+
+    /// Waits until the plugin is in `state` (the record of an applied
+    /// update may follow its answer).
+    async fn until_plugin_state(&self, name: &str, harness: &str, state: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let p = self.plugin(name, harness).await;
+            if p["update"] == state {
+                return p;
+            }
+            assert!(Instant::now() < deadline, "{name} is not {state}: {p}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// The hosts of a plan's `update.network`.
+fn hosts(plan: &Value) -> Vec<String> {
+    plan["update"]["network"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["host"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The backup `id` as the list shows it.
+async fn backup_of(c: &Client, id: &Value) -> Value {
+    c.backups()
+        .await
+        .into_iter()
+        .find(|b| b["id"] == *id)
+        .unwrap_or_else(|| panic!("backup {id}"))
+}
+
+/// The whole way of a Claude Code plugin: the list and a check start no
+/// CLI; the plan reads files only and says what the CLI is expected to
+/// rewrite, what the new version brings and where the CLI connects; the
+/// application runs `claude plugin update` in `~/.acm/run` without
+/// telemetry, answers with the versions, and is recorded (the list says up
+/// to date); the backup keeps the two files the CLI rewrote, for the
+/// record, and is not restorable.
+#[tokio::test]
+async fn a_claude_code_plugin_is_updated_by_its_cli() {
+    let _programs = TIMED.read().await;
+    let h = PluginHome::new("update_api-", cli_stub::install);
+    let installed = std::fs::read(h.paths.claude_installed_plugins()).unwrap();
+    let settings = std::fs::read(h.paths.claude_settings()).unwrap();
+    let (_srv, c) = serve_plugins(&h).await;
+
+    // The list: the method, without starting the CLI.
+    let demo = c.plugin("demo", "claude").await;
+    assert_eq!(demo["update"], "unchecked", "{demo}");
+    let info = &demo["updateInfo"];
+    assert_eq!(info["method"], "claudePlugin", "{demo}");
+    assert_eq!(info["canCheck"], true, "{demo}");
+    assert_eq!(info["canApply"], true, "{demo}");
+    assert_eq!(info["current"], "1.0.0", "{demo}");
+    // A check compares it with the local copy of the marketplace.
+    let report = c.check(&j!({"assetIds": [demo["id"]]})).await;
+    assert_eq!(report["available"], 1, "{report}");
+    let demo = c.plugin("demo", "claude").await;
+    assert_eq!(demo["update"], "available", "{demo}");
+    assert_eq!(demo["updateInfo"]["latest"], "1.1.0", "{demo}");
+    assert_eq!(h.calls(), 0, "the list or the check started a CLI");
+
+    // The plan: files are read, nothing is written or started.
+    let before = tree_of(&h.home);
+    let plan = c.plugin_plan("demo", "claude").await;
+    assert_eq!(tree_of(&h.home), before, "the plan wrote");
+    assert_eq!(h.calls(), 0, "the plan started a CLI");
+    assert_eq!(plan["kind"], "update", "{plan}");
+    assert_eq!(plan["title"]["en"], "Update “demo”");
+    assert_eq!(plan["title"]["ja"], "「demo」を更新する");
+    assert_eq!(plan["files"], j!([]), "{plan}");
+    let cmd = &plan["commands"][0];
+    assert_eq!(cmd["program"], "claude", "{plan}");
+    assert_eq!(
+        cmd["args"],
+        j!([
+            "plugin",
+            "update",
+            "demo@market",
+            "--scope",
+            "user",
+            "--json"
+        ])
+    );
+    assert_eq!(cmd["cwd"], "~/.acm/run", "{plan}");
+    let u = &plan["update"];
+    assert_eq!(u["method"], "claudePlugin", "{plan}");
+    assert_eq!(u["undo"], "none", "{plan}");
+    assert_eq!(u["restart"], true, "{plan}");
+    assert_eq!((&u["from"], &u["to"]), (&j!("1.0.0"), &j!("1.1.0")));
+    assert_eq!(u["origin"], "demo@market", "{plan}");
+    assert_eq!(hosts(&plan), ["github.com", "api.anthropic.com"]);
+    let p = &u["plugin"];
+    assert_eq!(p["harness"], "claude", "{plan}");
+    assert_eq!(p["key"], "demo@market", "{plan}");
+    assert_eq!(p["brings"]["known"], true, "{plan}");
+    assert_eq!(p["brings"]["hooks"], true, "{plan}");
+    assert_eq!(p["brings"]["mcpServers"], j!(["demo-server"]), "{plan}");
+    assert_eq!(p["brings"]["dependencies"], j!(["left-pad"]), "{plan}");
+    assert_eq!(p["brings"]["bin"], true, "{plan}");
+    let predicted = p["predicted"].to_string();
+    assert!(
+        predicted.contains("~/.claude/plugins/installed_plugins.json"),
+        "{predicted}"
+    );
+    let cautions = u["cautions"].to_string();
+    assert!(cautions.contains("approval"), "{cautions}");
+    let home = h.home.to_string_lossy().replace('\\', "\\\\");
+    assert!(!plan.to_string().contains(&home), "a full path: {plan}");
+
+    // Applied: the CLI's answer, its run.
+    let res = c.apply(&plan).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let done = json(&res);
+    assert_eq!(
+        done["outcome"],
+        j!({"kind": "updated", "from": "1.0.0", "to": "1.1.0"}),
+        "{done}"
+    );
+    assert!(done.get("notes").is_none(), "{done}");
+    assert!(
+        done["backupDir"]
+            .as_str()
+            .unwrap()
+            .starts_with("~/.acm/backups/"),
+        "{done}"
+    );
+    assert_eq!(h.claude_version("demo@market"), "1.1.0");
+    let runs = h.runs();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = &runs[0];
+    assert_eq!(run["args"], cmd["args"], "{run}");
+    assert_eq!(
+        PathBuf::from(run["cwd"].as_str().unwrap()),
+        h.paths.run_dir()
+    );
+    assert_eq!(run["env"]["DISABLE_TELEMETRY"], "1", "{run}");
+    assert_eq!(run["env"]["DISABLE_AUTOUPDATER"], "1", "{run}");
+    assert_eq!(
+        run["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
+        Value::Null,
+        "{run}"
+    );
+    assert_eq!(std::fs::read_dir(h.paths.run_dir()).unwrap().count(), 0);
+
+    // Recorded: up to date, by the CLI's word.
+    let demo = c.until_plugin_state("demo", "claude", "latest").await;
+    let store: Value =
+        serde_json::from_slice(&std::fs::read(h.paths.updates_state()).unwrap()).unwrap();
+    let rec = &store["plugins"][demo["id"].as_str().unwrap()];
+    assert_eq!(rec["latest"], "1.1.0", "{store}");
+    assert_eq!(rec["basis"], "cli", "{store}");
+
+    // The backup: an update acm cannot restore, with the copies it keeps.
+    let b = backup_of(&c, &done["backupId"]).await;
+    assert_eq!(b["kind"], "update", "{b}");
+    assert_eq!(b["status"], "applied", "{b}");
+    assert_eq!(b["restorable"], false, "{b}");
+    assert!(
+        b["reason"]["en"]
+            .as_str()
+            .unwrap()
+            .starts_with("acm cannot restore an update made by the official CLI"),
+        "{b}"
+    );
+    assert_eq!(b["title"]["en"], "Update “demo”");
+    assert_eq!(b["files"], j!([]), "{b}");
+    assert_eq!(
+        b["kept"],
+        j!([
+            "~/.claude/plugins/installed_plugins.json",
+            "~/.claude/settings.json"
+        ]),
+        "{b}"
+    );
+    let dir = h
+        .paths
+        .backups_dir()
+        .join(done["backupId"].as_str().unwrap());
+    assert_eq!(std::fs::read(dir.join("k0.bin")).unwrap(), installed);
+    assert_eq!(std::fs::read(dir.join("k1.bin")).unwrap(), settings);
+    let v = refused(&c.restore_plan(&b["id"]).await, 422, "not_restorable");
+    assert!(
+        v["message"]["en"]
+            .as_str()
+            .unwrap()
+            .contains("official CLI"),
+        "{v}"
+    );
+
+    // Again: the copy offers nothing newer, so the CLI decides.
+    let again = c.plugin_plan("demo", "claude").await;
+    assert_eq!(again["update"]["from"], "1.1.0", "{again}");
+    assert_eq!(again["update"]["to"], "", "{again}");
+}
+
+/// Every answer of Claude Code's CLI over HTTP: up to date and skipped
+/// succeed (the skip's reason masked in a note); an approval the CLI asks
+/// for is refused (422 `cli_refused_command`); a failure, a missing answer,
+/// an answer the records do not bear out and changes to other records or
+/// to `enabledPlugins` are 502 with the backup's place and the CLI's
+/// output. Nothing is undone, and a failure is not recorded.
+#[tokio::test]
+async fn claude_code_answers_have_their_codes() {
+    let _programs = TIMED.read().await;
+    let h = PluginHome::new("update_api-", cli_stub::install);
+    let (_srv, c) = serve_plugins(&h).await;
+
+    let res = c.apply(&c.plugin_plan("uptodate", "claude").await).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let done = json(&res);
+    assert_eq!(done["outcome"]["kind"], "upToDate", "{done}");
+    c.until_plugin_state("uptodate", "claude", "latest").await;
+
+    let res = c.apply(&c.plugin_plan("skipped", "claude").await).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let done = json(&res);
+    assert_eq!(done["outcome"]["kind"], "skipped", "{done}");
+    let notes = done["notes"].to_string();
+    assert!(notes.contains("skipped the update"), "{notes}");
+    for hidden in ["someone", "u:p", "SECRET"] {
+        assert!(!res.text().contains(hidden), "{hidden}: {}", res.text());
+    }
+
+    for (name, status, code, says) in [
+        ("shown", 422, "cli_refused_command", "needs your approval"),
+        ("failed", 502, "cli_failed", "failureCode: not_found"),
+        ("nojson", 502, "cli_unexpected", "answer (JSON)"),
+        ("liar", 502, "cli_failed", "is not 1.1.0"),
+        ("enabled", 502, "cli_unexpected", "enabledPlugins"),
+        // Last: it changes every other record.
+        ("extra", 502, "cli_unexpected", "other records"),
+    ] {
+        let plan = c.plugin_plan(name, "claude").await;
+        let v = refused(&c.apply(&plan).await, status, code);
+        let en = v["message"]["en"].as_str().unwrap();
+        assert!(en.contains(says), "{name}: {en}");
+        assert_eq!(v["state"]["en"], "acm has not undone anything.", "{v}");
+        assert!(v["cliOutput"].is_string(), "{name}: {v}");
+        let dir = v["backupDir"].as_str().unwrap();
+        assert!(dir.starts_with("~/.acm/backups/"), "{v}");
+        let id = dir.trim_start_matches("~/.acm/backups/");
+        let b = backup_of(&c, &j!(id)).await;
+        assert_eq!(b["status"], "failed", "{name}: {b}");
+        assert_eq!(b["restorable"], false, "{name}: {b}");
+        // Not recorded as up to date.
+        assert_ne!(c.plugin(name, "claude").await["update"], "latest", "{name}");
+    }
+    // Not undone: what the CLI wrote stays.
+    assert_eq!(h.claude_version("demo@market"), "changed-by-the-cli");
+    assert_eq!(h.claude_version("extra@market"), "1.1.0");
+}
+
+/// What stops an update by a CLI before it starts: the installed record
+/// changed after the plan, another program answers to the CLI's name (both
+/// 409 `stale`: no CLI started, no backup made), and a file the CLI left
+/// in `~/.acm/run` (a caution on the update that left it, then 422
+/// `not_updatable` until the folder is empty). Without the CLI on the path
+/// the plan is refused.
+#[tokio::test]
+async fn what_stops_a_cli_update_before_it_starts() {
+    let _programs = TIMED.read().await;
+    let h = PluginHome::new("update_api-", cli_stub::install);
+    let (_srv, c) = serve_plugins(&h).await;
+
+    // The record changed (an update outside acm).
+    let plan = c.plugin_plan("demo", "claude").await;
+    let file = h.paths.claude_installed_plugins();
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    v["plugins"]["demo@market"][0]["lastUpdated"] = j!("2026-11-29T00:00:00.000Z");
+    std::fs::write(&file, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    let v = refused(&c.apply(&plan).await, 409, "stale");
+    assert!(
+        v["message"]["en"]
+            .as_str()
+            .unwrap()
+            .contains("~/.claude/plugins/installed_plugins.json"),
+        "{v}"
+    );
+    assert_eq!(h.calls(), 0, "the CLI was started");
+    assert!(c.backups().await.is_empty());
+
+    // Another `claude` comes first on the path now.
+    let plan = c.plugin_plan("demo", "claude").await;
+    let pkg = h.stub.join("node_modules/stub");
+    std::fs::copy(pkg.join("claude.js"), pkg.join("other.js")).unwrap();
+    let shim = std::fs::read_to_string(h.stub.join("claude.cmd")).unwrap();
+    std::fs::write(
+        h.stub.join("claude.cmd"),
+        shim.replace("stub\\claude.js", "stub\\other.js"),
+    )
+    .unwrap();
+    refused(&c.apply(&plan).await, 409, "stale");
+    assert_eq!(h.calls(), 0, "the CLI was started");
+    assert!(c.backups().await.is_empty());
+    std::fs::write(h.stub.join("claude.cmd"), shim).unwrap();
+
+    // A file left in `~/.acm/run`.
+    let res = c.apply(&c.plugin_plan("leaves", "claude").await).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let done = json(&res);
+    assert!(done["notes"].to_string().contains("~/.acm/run"), "{done}");
+    let calls = h.calls();
+    let plan = c.plugin_plan("demo", "claude").await;
+    let v = refused(&c.apply(&plan).await, 422, "not_updatable");
+    assert!(
+        v["message"]["en"].as_str().unwrap().contains("~/.acm/run"),
+        "{v}"
+    );
+    assert_eq!(h.calls(), calls, "the CLI was started");
+    std::fs::remove_file(h.paths.run_dir().join("left-behind.txt")).unwrap();
+    let res = c.apply(&c.plugin_plan("demo", "claude").await).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+
+    // Without the CLI.
+    let bare = h.paths.clone().with_cli_path("");
+    let srv = common::start_with_home(LONG, bare).await;
+    let c = Client::new(&srv).await;
+    let demo = c.plugin("demo", "claude").await;
+    assert_eq!(demo["updateInfo"]["canApply"], false, "{demo}");
+    let v = refused(
+        &c.plugin_plan_of("demo", "claude").await,
+        422,
+        "not_updatable",
+    );
+    assert!(
+        v["message"]["en"].as_str().unwrap().contains("claude"),
+        "{v}"
+    );
+}
+
+/// Copilot: the plan runs `copilot plugin update` in `~/.acm/run` and
+/// names the copies of directory marketplaces' plugins its CLI may clear;
+/// the update is recorded; its answers (up to date, failed, a manifest
+/// without a version, `enabledPlugins` changed) have their codes, and the
+/// copies it clears are cautions of a success. A directory marketplace's
+/// plugin is not updated.
+#[tokio::test]
+async fn a_copilot_plugin_is_updated_by_its_cli() {
+    let _programs = TIMED.read().await;
+    let h = PluginHome::new("update_api-", cli_stub::install);
+    let (_srv, c) = serve_plugins(&h).await;
+
+    let d = c.plugin("dplug", "copilot").await;
+    assert_eq!(d["updateInfo"]["canApply"], false, "{d}");
+    let v = refused(
+        &c.plugin_plan_of("dplug", "copilot").await,
+        422,
+        "not_updatable",
+    );
+    assert!(
+        v["message"]["en"].as_str().unwrap().contains("directory"),
+        "{v}"
+    );
+
+    let plan = c.plugin_plan("cplug", "copilot").await;
+    assert_eq!(plan["title"]["en"], "Update “cplug”");
+    let cmd = &plan["commands"][0];
+    assert_eq!(cmd["program"], "copilot", "{plan}");
+    assert_eq!(cmd["args"], j!(["plugin", "update", "cplug@cmarket"]));
+    assert_eq!(cmd["cwd"], "~/.acm/run", "{plan}");
+    let u = &plan["update"];
+    assert_eq!(u["method"], "copilotPlugin", "{plan}");
+    assert_eq!(u["undo"], "none", "{plan}");
+    assert_eq!(u["from"], "0.1.0", "{plan}");
+    assert_eq!(hosts(&plan), ["github.com"]);
+    assert_eq!(
+        u["plugin"]["cleanup"],
+        j!(["~/.copilot/installed-plugins/dirmkt/dplug"]),
+        "{plan}"
+    );
+    let res = c.apply(&plan).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let done = json(&res);
+    assert_eq!(
+        done["outcome"],
+        j!({"kind": "updated", "from": "0.1.0", "to": "0.2.0"}),
+        "{done}"
+    );
+    assert_eq!(h.copilot_version("cplug"), "0.2.0");
+    let run = h.runs().pop().unwrap();
+    assert_eq!(
+        PathBuf::from(run["cwd"].as_str().unwrap()),
+        h.paths.run_dir()
+    );
+    assert_eq!(run["env"]["DISABLE_TELEMETRY"], Value::Null, "{run}");
+    assert_eq!(run["env"]["COPILOT_AUTO_UPDATE"], "false", "{run}");
+    c.until_plugin_state("cplug", "copilot", "latest").await;
+    let b = backup_of(&c, &done["backupId"]).await;
+    assert_eq!(b["restorable"], false, "{b}");
+    assert_eq!(
+        b["kept"],
+        j!([
+            "~/.copilot/settings.json",
+            "~/.copilot/installed-plugins/cmarket/cplug/plugin.json"
+        ]),
+        "{b}"
+    );
+
+    let res = c.apply(&c.plugin_plan("uptodate-c", "copilot").await).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    assert_eq!(json(&res)["outcome"]["kind"], "upToDate");
+    for (name, code, says) in [
+        ("failed-c", "cli_failed", "exit code 1"),
+        ("broken-c", "cli_unexpected", "has no version"),
+        ("enabled-c", "cli_unexpected", "enabledPlugins"),
+    ] {
+        let v = refused(
+            &c.apply(&c.plugin_plan(name, "copilot").await).await,
+            502,
+            code,
+        );
+        let en = v["message"]["en"].as_str().unwrap();
+        assert!(en.contains(says), "{name}: {en}");
+    }
+    // It clears the directory marketplace's copy: a caution of a success.
+    let res = c.apply(&c.plugin_plan("purge-c", "copilot").await).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let done = json(&res);
+    assert_eq!(done["outcome"]["kind"], "updated", "{done}");
+    let notes = done["notes"].to_string();
+    assert!(
+        notes.contains("~/.copilot/installed-plugins/dirmkt/dplug"),
+        "{notes}"
+    );
+    assert!(notes.contains("dplug@dirmkt"), "{notes}");
+}
+
+/// An update by a CLI whose client hangs up while the CLI runs (a slow
+/// stand-in) runs to its end and is recorded; stopping the checks does not
+/// stop it.
+#[tokio::test]
+async fn a_cli_update_runs_to_its_end_when_the_client_hangs_up() {
+    let _programs = TIMED.read().await;
+    let h = PluginHome::new("update_api-", cli_stub::install);
+    h.slow_claude(2_000);
+    let (_srv, c) = serve_plugins(&h).await;
+    let plan = c.plugin_plan("demo", "claude").await;
+    let body = serde_json::to_vec(&j!({"digest": plan["digest"]})).unwrap();
+    let path = format!("/api/plans/{}/apply", plan["id"].as_str().unwrap());
+    let mut sock = raw_post(&c, &path, &body).await;
+    // The backup is made right before the CLI starts.
+    let backups = h.paths.backups_dir();
+    wait_until("the backup", || {
+        std::fs::read_dir(&backups).is_ok_and(|mut d| d.next().is_some())
+    })
+    .await;
+    sock.shutdown().await.unwrap();
+    drop(sock);
+    let res = c.post_empty("/api/updates/cancel").await;
+    assert_eq!(json(&res), j!({"ok": true, "running": false}));
+    assert_eq!(
+        h.claude_version("demo@market"),
+        "1.0.0",
+        "the CLI ended before the client left"
+    );
+    // Read while the CLI may be writing it: what does not parse yet waits.
+    let file = h.paths.claude_installed_plugins();
+    wait_until("the update", || {
+        std::fs::read(&file).ok().is_some_and(|b| {
+            serde_json::from_slice::<Value>(&b)
+                .is_ok_and(|v| v["plugins"]["demo@market"][0]["version"] == "1.1.0")
+        })
+    })
+    .await;
+    c.until_plugin_state("demo", "claude", "latest").await;
+    let b = &c.backups().await[0];
+    assert_eq!(b["status"], "applied", "{b}");
+}
+
+/// The plans of CLI updates count among the two plans of updates held,
+/// the oldest going first.
+#[tokio::test]
+async fn cli_plans_count_among_the_held_update_plans() {
+    let _programs = TIMED.read().await;
+    let h = PluginHome::new("update_api-", cli_stub::install);
+    let (_srv, c) = serve_plugins(&h).await;
+    let p1 = c.plugin_plan("demo", "claude").await;
+    let p2 = c.plugin_plan("uptodate", "claude").await;
+    let p3 = c.plugin_plan("cplug", "copilot").await;
+    refused(&c.apply(&p1).await, 404, "plan_not_found");
+    let res = c.apply(&p3).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let res = c.apply(&p2).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    assert_eq!(h.calls(), 2);
 }
 
 // ---- the stand-in in the real binary --------------------------------------------------------

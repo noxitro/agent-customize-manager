@@ -23,7 +23,11 @@
 //!   on a fake home under cargo's folder for test files (`common::GitHome`,
 //!   bare remotes in that home): every state a check finds, every refusal
 //!   of a plan, the plan, what stops its application, the fast-forward, its
-//!   backup, the undo and its refusals, and putting the update back.
+//!   backup, the undo and its refusals, and putting the update back;
+//! - the updates of plugins by their official CLIs (P5d), with the stand-in
+//!   CLIs (`common::PluginHome`): every plan, every answer of the CLIs,
+//!   what stops one before it starts, the backups and their refused
+//!   restore plans, and the plans without the CLI.
 //!
 //! Every sentence (`{"ja": "…", "en": "…"}`) is walked: when the Japanese
 //! holds Japanese, the English is there, holds none and is not the
@@ -53,8 +57,8 @@ use acm_core::text::has_japanese;
 use acm_core::write::engine::{Hooks, Manifest, PlanKind, Snap};
 use acm_core::write::subject::{GitUndo, Subject, UpdateSubject};
 use common::{
-    Answer, GitHome, GithubStandIn, RELAUNCH_SECRET, Repo, install, json, lock_entry, login, send,
-    skill_md, start_with_github, start_with_home, tree_path, write_lock,
+    Answer, GitHome, GithubStandIn, PluginHome, RELAUNCH_SECRET, Repo, install, json, lock_entry,
+    login, send, skill_md, start_with_github, start_with_home, tree_path, write_lock,
 };
 use serde_json::{Map, Value, json as j};
 use tokio::net::TcpListener;
@@ -1235,6 +1239,126 @@ async fn git_updates_read_in_english() {
         "cli_failed",
         "not_restorable",
         "unsupported",
+    ] {
+        assert!(e.codes.contains(code), "{code} not seen: {:?}", e.codes);
+    }
+    assert!(e.sentences > 60, "{} sentences", e.sentences);
+}
+
+/// The updates of plugins by their official CLIs (stand-ins whose answers
+/// the plugins' names choose): the list and a check, every update plan
+/// (a directory marketplace's plugin refused among them), every answer of
+/// the CLIs (updated, up to date, skipped, an approval asked for, a
+/// failure, no answer, answers the records do not bear out, changes to
+/// other records or to `enabledPlugins`, copies cleared), a file left in
+/// `~/.acm/run`, a record changed after the plan, another program under the
+/// CLI's name, the backups and their refused restore plans, and the list
+/// and the plans without the CLI.
+#[tokio::test]
+async fn plugin_updates_read_in_english() {
+    let h = PluginHome::new("english-", cli_stub::install);
+    let srv = start_with_home(LONG, h.paths.clone()).await;
+    let c = Client::new(&srv).await;
+    let mut e = English::default();
+
+    e.check("plugins before a check", &c.assets().await, &[]);
+    let res = c.post("/api/updates/check", &j!({})).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    e.check("check of the plugins", &json(&res), &[]);
+    e.check("plugins after the check", &c.assets().await, &[]);
+    walk_update_plans(&c, &mut e, "plugins").await;
+
+    let plan_of = async |name: &str| -> Value {
+        let id = c.id_of("plugin", name).await;
+        let res = c.post("/api/update-plans", &j!({"assetId": id})).await;
+        assert_eq!(res.status, 200, "{name}: {}", res.text());
+        json(&res)
+    };
+    // Every answer (`extra` last: it changes every other record).
+    for name in [
+        "demo",
+        "uptodate",
+        "skipped",
+        "shown",
+        "failed",
+        "nojson",
+        "liar",
+        "enabled",
+        "cplug",
+        "uptodate-c",
+        "failed-c",
+        "broken-c",
+        "enabled-c",
+        "purge-c",
+        "leaves",
+        "extra",
+    ] {
+        let plan = plan_of(name).await;
+        e.check(&format!("update plan of {name}"), &plan, &[]);
+        let res = c.apply(&plan).await;
+        let v = json(&res);
+        e.check(&format!("update of {name}"), &v, &[]);
+        if res.status != 200 {
+            names_the_backup(&mut e, name, &v);
+        }
+        if name == "leaves" {
+            // Not again until `~/.acm/run` is empty.
+            let res = c.apply(&plan_of("cplug").await).await;
+            assert_eq!(res.status, 422, "{}", res.text());
+            e.check("a file left in the run folder", &json(&res), &[]);
+            fs::remove_file(h.paths.run_dir().join("left-behind.txt")).unwrap();
+        }
+    }
+
+    // A record changed after the plan, another program under the name.
+    let plan = plan_of("cplug").await;
+    let manifest = h.h(".copilot/installed-plugins/cmarket/cplug/plugin.json");
+    fs::write(&manifest, r#"{"name":"cplug","version":"9.0.0"}"#).unwrap();
+    let res = c.apply(&plan).await;
+    assert_eq!(res.status, 409, "{}", res.text());
+    e.check("a record changed after the plan", &json(&res), &[]);
+    let plan = plan_of("demo").await;
+    let pkg = h.stub.join("node_modules/stub");
+    fs::copy(pkg.join("claude.js"), pkg.join("other.js")).unwrap();
+    let shim = fs::read_to_string(h.stub.join("claude.cmd")).unwrap();
+    fs::write(
+        h.stub.join("claude.cmd"),
+        shim.replace("stub\\claude.js", "stub\\other.js"),
+    )
+    .unwrap();
+    let res = c.apply(&plan).await;
+    assert_eq!(res.status, 409, "{}", res.text());
+    e.check("another program under the CLI's name", &json(&res), &[]);
+    fs::write(h.stub.join("claude.cmd"), shim).unwrap();
+
+    // The backups, and their restore plans (refused).
+    let list = json(&c.get("/api/backups").await);
+    e.check("backups of CLI updates", &list, &[]);
+    let backups = list["backups"].as_array().unwrap();
+    assert!(backups.len() >= 10, "{list}");
+    for b in backups {
+        let id = b["id"].as_str().unwrap();
+        let res = c
+            .post_empty(&format!("/api/backups/{id}/restore-plan"))
+            .await;
+        assert_eq!(res.status, 422, "{id}: {}", res.text());
+        e.check(&format!("restore plan of {id}"), &json(&res), &[]);
+    }
+
+    // Without the CLI (another server on the same home).
+    let srv = start_with_home(LONG, h.paths.clone().with_cli_path("")).await;
+    let c = Client::new(&srv).await;
+    e.check("plugins without the CLI", &c.assets().await, &[]);
+    walk_update_plans(&c, &mut e, "without the CLI").await;
+
+    e.assert_clean();
+    for code in [
+        "cli_refused_command",
+        "cli_failed",
+        "cli_unexpected",
+        "not_updatable",
+        "not_restorable",
+        "stale",
     ] {
         assert!(e.codes.contains(code), "{code} not seen: {:?}", e.codes);
     }

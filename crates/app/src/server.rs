@@ -20,7 +20,14 @@
 //!   it starts for a working tree asks that tree's remote, outside acm's
 //!   allow list (`ls-remote` for a check; for a plan also `fetch`, which
 //!   writes the new commits' objects into the tree's `.git` and no ref).
-//!   The plugins are compared with local copies (no network).
+//!   The plugins are compared with local copies (no network), and their
+//!   plans read files only;
+//! - the writes that start an official CLI (`claude` or `copilot`): a
+//!   plugin's switch (P4b, `plugin enable|disable`) and its update (P5d,
+//!   `plugin update`, in `~/.acm/run`). The CLI may ask its own services,
+//!   and an update fetches the new version from the plugin's source, all
+//!   outside acm's allow list; the update's plan names those hosts before
+//!   the person approves it.
 //!
 //! `GET /api/assets` only lays the stored results of the checks over the
 //! list (`~/.acm/cache/updates.json`); it starts no program and asks no one.
@@ -35,7 +42,10 @@
 //! server stops only after a write in progress has finished. An update of a
 //! git working tree is a plan of one command (`git merge --ff-only`, its
 //! undo `git reset --keep`) that holds no file; it is applied, kept and
-//! counted among the plans of updates like the others.
+//! counted among the plans of updates like the others. So is the update of
+//! a plugin by its official CLI: the backup only keeps copies of the files
+//! the CLI rewrites, for the record (acm does not restore it), and nothing
+//! is undone when the CLI fails.
 //!
 //! What the screen remembers between runs (`~/.acm/prefs.json`, see
 //! [`crate::prefs`]) is read once at start-up and kept in memory:
@@ -1323,9 +1333,11 @@ async fn apply_plan(
 /// the scan as old and the server as active. Runs as a task of its own
 /// ([`apply_plan`]), so the lock, the write and what follows it are one
 /// step that a client hanging up does not cut short: the next write and
-/// the shutdown wait for the end of this one. An applied update is then
-/// recorded in `updates.json` ([`record_update`]), after the write lock is
-/// let go. `None` when the write stopped (a panic).
+/// the shutdown wait for the end of this one. Nothing stops it on the way
+/// (`POST /api/updates/cancel` stops checks only): an update by an official
+/// CLI holds the lock until the CLI ends or reaches its own time limit.
+/// An applied update is then recorded in `updates.json` ([`record_update`]),
+/// after the write lock is let go. `None` when the write stopped (a panic).
 async fn apply_locked(
     state: Arc<AppState>,
     plan: Arc<Plan>,
@@ -1368,7 +1380,9 @@ async fn record_update(state: Arc<AppState>, plan: Arc<Plan>, done: engine::Appl
     state.forget_scan();
 }
 
-/// `GET /api/backups`: newest first.
+/// `GET /api/backups`: newest first. `files` are what a restore puts back;
+/// `kept` the files copied for the record only (an update by an official
+/// CLI: the files it rewrites, which acm does not restore).
 async fn backups(State(state): State<Arc<AppState>>) -> Response {
     let paths = state.paths.clone();
     let Ok(list) = tokio::task::spawn_blocking(move || engine::list_backups(&paths)).await else {
@@ -1394,6 +1408,16 @@ async fn backups(State(state): State<Arc<AppState>>) -> Response {
             });
             if let Err(why) = restorable {
                 v["reason"] = json!(why);
+            }
+            // The copies a CLI update keeps (none when the file was absent).
+            let kept: Vec<String> = m
+                .kept
+                .iter()
+                .filter(|k| k.blob.is_some())
+                .map(|k| home.path(&k.path))
+                .collect();
+            if !kept.is_empty() {
+                v["kept"] = json!(kept);
             }
             // A git update copies no file: where it moved `HEAD` instead.
             if let Some(g) = update::restore::git_moved(m) {
@@ -2162,6 +2186,52 @@ mod tests {
                 c.as_str()
             );
         }
+    }
+
+    /// The codes an update by an official CLI (P5d) can answer with, from
+    /// its plan, the checks right before the CLI starts, the CLI's run and
+    /// the check of what it left, and the restore of its backup: the
+    /// refusals are 422 (an approval the CLI asks for among them), a record
+    /// or a program that changed after the plan is 409 (a new plan gets
+    /// through), what the CLI did or answered is 502.
+    #[test]
+    fn the_codes_of_plugin_updates_have_their_statuses() {
+        for code in [
+            // The plan, `~/.acm/run` unusable, the CLI writes elsewhere.
+            "not_updatable",
+            // The CLI cannot be started as planned, a command acm does not
+            // make, settings that do not parse.
+            "cli_not_found",
+            "cli_unsupported",
+            "unsupported",
+            "parse",
+            // The CLI asks to approve a command the marketplace declares.
+            "cli_refused_command",
+            // Its backup.
+            "not_restorable",
+        ] {
+            assert_eq!(
+                write_status(code),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{code}"
+            );
+        }
+        // The installed record changed, or another program answers to the
+        // CLI's name (`StaleLaunch`).
+        assert_eq!(write_status("stale"), StatusCode::CONFLICT);
+        for code in ["cli_failed", "cli_unexpected", "cli_timeout"] {
+            assert_eq!(write_status(code), StatusCode::BAD_GATEWAY, "{code}");
+        }
+        assert_eq!(
+            UpdateCode::parse("cli_refused_command"),
+            Some(UpdateCode::CliRefusedCommand)
+        );
+        assert!(!UpdateCode::CliRefusedCommand.retryable());
+        assert_eq!(
+            WriteError::StaleLaunch("claude".into()).code(),
+            "stale",
+            "a program that changed is stale"
+        );
     }
 
     /// The refusal of a plan too large to keep, in both languages.
