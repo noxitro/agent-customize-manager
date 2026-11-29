@@ -373,6 +373,7 @@ fn the_digest_covers_roots_kept_and_commands() {
             installed: h.paths.claude_installed_plugins(),
             settings: h.paths.claude_settings(),
             record: "r".into(),
+            cleanup: Vec::new(),
         },
     );
     let with =
@@ -388,6 +389,7 @@ fn the_digest_covers_roots_kept_and_commands() {
         installed: h.paths.claude_installed_plugins(),
         settings: h.paths.claude_settings(),
         record: "r".into(),
+        cleanup: Vec::new(),
     };
     assert_ne!(with(other), one);
     let mut other = cmd.clone();
@@ -397,6 +399,18 @@ fn the_digest_covers_roots_kept_and_commands() {
         installed: h.paths.claude_installed_plugins(),
         settings: h.paths.claude_settings(),
         record: "another record".into(),
+        cleanup: Vec::new(),
+    };
+    assert_ne!(with(other), one);
+    // The entries the confirmation named as ones Copilot may take out.
+    let mut other = cmd.clone();
+    other.expect = Expect::PluginUpdate {
+        harness: HarnessId::Claude,
+        key: "demo@market".into(),
+        installed: h.paths.claude_installed_plugins(),
+        settings: h.paths.claude_settings(),
+        record: "r".into(),
+        cleanup: vec!["dplug@dirmkt".into()],
     };
     assert_ne!(with(other), one);
     // Without roots and kept files, the digest is the one of P4.
@@ -442,6 +456,7 @@ fn plugin_expect(h: &Home) -> Expect {
         installed: h.paths.claude_installed_plugins(),
         settings: h.paths.claude_settings(),
         record: "r".into(),
+        cleanup: Vec::new(),
     }
 }
 

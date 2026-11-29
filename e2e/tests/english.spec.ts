@@ -217,7 +217,8 @@ test('英語の画面: 切り替え・元に戻す・バックアップ・計画
   const plugin = page.getByRole('row', { name: /demo/ });
   await plugin.getByRole('switch').click();
   await expect(dialog.locator('.cmds code')).toHaveText('claude plugin disable demo@market --scope user --json');
-  await expect(dialog.locator('.cmds .resolved')).toHaveText(/~\/stub-bin\/node_modules\/stub\/claude\.js \(run by .+node\.exe\)$/);
+  await expect(dialog.locator('.cmds .resolved').first()).toHaveText(/~\/stub-bin\/node_modules\/stub\/claude\.js \(run by .+node\.exe\)$/);
+  await expect(dialog.locator('.cmds .resolved').filter({ hasText: 'Working folder' }).locator('.path')).toHaveText('~/.acm/run');
   await noJapanese(page, 'cli plan');
   await dialog.getByRole('button', { name: 'Disable with the CLI', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: 'Applied' })).toBeVisible({ timeout: 60_000 });
@@ -559,7 +560,7 @@ test('英語の画面: プラグインの CLI での更新(確認の画面・更
   await expect(dialog.getByRole('heading', { name: 'Applied' })).toBeVisible({ timeout: 60_000 });
   await expect(dialog.locator('.vline')).toHaveText('1.0.0→1.1.0');
   await expect(dialog.locator('.msg.ok')).toHaveText(
-    /^Copies of the files from before the CLI rewrote them are in ~\/\.acm\/backups\/\d{8}-\d{6}-[0-9a-f]{6} \(acm cannot restore this update\)\.$/,
+    /^Copies of the files the CLI may rewrite, taken before it ran, are in ~\/\.acm\/backups\/\d{8}-\d{6}-[0-9a-f]{6} \(acm cannot restore this update\)\.$/,
   );
   await noJapanese(page, 'CLI update applied');
   await dialog.getByRole('button', { name: 'Close' }).click();
@@ -569,7 +570,7 @@ test('英語の画面: プラグインの CLI での更新(確認の画面・更
   await cliButton(detail).click();
   await expect(dialog.locator('.vline').first()).toHaveText('1.0.0→decided by the CLI');
   await expect(cfRow('About the contents').locator('li.lead')).toHaveText(
-    'acm cannot know in advance whether the new version brings hooks, MCP servers, dependencies or programs in bin, because the local copy of the marketplace does not hold this plugin.',
+    'acm cannot know in advance whether the new version brings hooks, MCP servers, LSP servers, dependencies or programs in bin, because the local copy of the marketplace does not hold this plugin.',
   );
   await noJapanese(page, 'CLI update plan without a known version');
   await cliButton(dialog).click();
@@ -584,7 +585,7 @@ test('英語の画面: プラグインの CLI での更新(確認の画面・更
   await expect(dialog.getByRole('heading', { name: 'Could not apply' })).toBeVisible({ timeout: 60_000 });
   await expect(alert.locator('p').first()).toHaveText('acm does not update it because the marketplace declares a command that needs your approval.');
   await expect(alert.getByText('acm does not approve that command. Look at what it does, then update it yourself in a terminal.', { exact: true })).toBeVisible();
-  await expect(alert.getByText(/^Copies of the files from before the CLI rewrote them are in ~\/\.acm\/backups\/.+ \(acm cannot restore this update\)\.$/)).toBeVisible();
+  await expect(alert.getByText(/^Copies of the files the CLI may rewrite, taken before it ran, are in ~\/\.acm\/backups\/.+ \(acm cannot restore this update\)\.$/)).toBeVisible();
   await noJapanese(page, 'CLI update refused for a command');
   await dialog.getByRole('button', { name: 'Close' }).click();
 
@@ -596,8 +597,10 @@ test('英語の画面: プラグインの CLI での更新(確認の画面・更
   await cliButton(detail).click();
   await expect(dialog.getByRole('heading', { name: 'Update “cplug”' })).toBeVisible();
   await expect(cfRow('What changes').locator('.warn p').first()).toHaveText(
-    'Copilot’s CLI may clear the copies of plugins installed from a directory marketplace. Copies it could clear:',
+    'Copilot’s CLI may clear the copies and the enabledPlugins entries of plugins installed from a directory marketplace (dirmkt); acm cannot put them back.',
   );
+  await expect(cfRow('What changes').locator('.warn')).toContainText('Entries it could take out of enabledPlugins in ~/.copilot/settings.json:');
+  await expect(cfRow('Version')).toContainText('Even at the same version, Copilot’s CLI may replace the plugin’s files');
   await noJapanese(page, 'Copilot CLI update plan');
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toBeHidden();
@@ -606,7 +609,7 @@ test('英語の画面: プラグインの CLI での更新(確認の画面・更
   await page.getByRole('button', { name: 'Backups' }).click();
   const list = page.getByRole('dialog', { name: 'Backups' });
   const entry = list.locator('ol.list > li').filter({ has: page.getByText('Update “upd”', { exact: true }) });
-  await expect(entry.getByText('Copies of the files from before the CLI rewrote them (kept for the record; acm does not restore from them):', { exact: true })).toBeVisible();
+  await expect(entry.getByText('Copies taken before the CLI ran (kept for the record; acm does not restore from them):', { exact: true })).toBeVisible();
   await expect(entry.getByRole('button', { name: 'Restore to before this change' })).toBeDisabled();
   await expect(entry.locator('.why')).toHaveText('acm cannot restore an update made by the official CLI (it would disagree with the CLI’s own records)');
   await noJapanese(page, 'backups with a CLI update');

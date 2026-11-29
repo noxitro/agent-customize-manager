@@ -29,15 +29,17 @@
 //! `copilot plugin update <name@mkt>`, never with `-y` or
 //! `--accept-command`. The confirmation says what the CLI is expected to
 //! rewrite, what the new version may bring (read from the plugin's folder
-//! in the local copy, when it is there), where the CLI connects, and for
-//! Copilot which copies of plugins from a directory marketplace it may
-//! clear. Right before the run, [`precheck`] finds the installed record as
-//! planned; afterwards [`verify`] reads the CLI's answer (Claude Code: the
-//! JSON on the last line of its output; Copilot: its exit code and the
-//! plugin's `plugin.json`) and the files. Nothing is undone by acm, and the
-//! backup only keeps copies of the files the CLI rewrites.
+//! in the local copy, when it holds another version), where the CLI
+//! connects, and for Copilot which copies and `enabledPlugins` entries of
+//! plugins from a directory marketplace it may clear. Right before the
+//! run, [`precheck`] finds the installed record as planned; afterwards
+//! [`verify`] reads the CLI's answer (Claude Code: the JSON on the last
+//! line of its output; Copilot: its exit code, the plugin's `plugin.json`
+//! and, when it says it was at the latest version, the plugin's folder
+//! compared with what it held before) and the files. Nothing is undone by
+//! acm, and the backup only keeps copies of the files the CLI rewrites.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -81,6 +83,86 @@ pub struct PluginBefore {
     copies: BTreeSet<String>,
     /// Copilot: the directory marketplaces of its `settings.json`.
     directory_markets: Vec<String>,
+    /// Copilot: what the plugin's folder holds ([`folder_contents`]):
+    /// `None` when acm could not read all of it. Its CLI may replace the
+    /// files and keep the version (measured), so the check after the run
+    /// compares them.
+    contents: Option<BTreeMap<String, String>>,
+}
+
+/// Limits of [`folder_contents`]: files and folders met, bytes read, and
+/// how deep it goes.
+#[derive(Debug, Clone, Copy)]
+struct FolderLimits {
+    entries: usize,
+    bytes: u64,
+    depth: usize,
+}
+
+const FOLDER_LIMITS: FolderLimits = FolderLimits {
+    entries: 4000,
+    bytes: 64 * 1024 * 1024,
+    depth: 16,
+};
+
+/// What a plugin's folder `dir` holds: each path from `dir` (with `/`) and
+/// the SHA-256 of a file (`dir` for a folder, `link` for a link, which is
+/// not followed). `None` when it holds more than `limits` allow, or a file
+/// acm does not read (a `.env`, a credential file) or cannot read.
+fn folder_contents(
+    fs: &SafeFs,
+    dir: &Path,
+    limits: FolderLimits,
+) -> Option<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let mut todo: Vec<(PathBuf, String, usize)> = vec![(dir.to_path_buf(), String::new(), 1)];
+    let mut bytes = 0u64;
+    while let Some((d, prefix, depth)) = todo.pop() {
+        for e in std::fs::read_dir(&d).ok()? {
+            let e = e.ok()?;
+            if out.len() >= limits.entries {
+                return None;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let ft = e.file_type().ok()?;
+            if ft.is_symlink() {
+                out.insert(rel, "link".into());
+            } else if ft.is_dir() {
+                if depth >= limits.depth {
+                    return None;
+                }
+                out.insert(rel.clone(), "dir".into());
+                todo.push((e.path(), rel, depth + 1));
+            } else {
+                let left = limits.bytes.checked_sub(bytes)?;
+                let b = fs.read_all(&e.path(), left).ok()?;
+                bytes += b.len() as u64;
+                out.insert(rel, sha256(&b));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The paths that differ between two [`folder_contents`]: added, changed
+/// or gone, in order.
+fn contents_changed(
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for (k, v) in after {
+        if before.get(k) != Some(v) {
+            out.insert(k.clone());
+        }
+    }
+    out.extend(before.keys().filter(|k| !after.contains_key(*k)).cloned());
+    out.into_iter().collect()
 }
 
 /// The time limit of a CLI's update: it may install the plugin's
@@ -648,10 +730,25 @@ pub struct PluginPlanInfo {
     pub key: String,
     /// What the CLI is expected to rewrite, one sentence each.
     pub predicted: Vec<Text>,
+    /// What the version in the local copy holds; `known` is false when the
+    /// copy does not hold the plugin, or holds the installed version
+    /// (`copy_same`).
     pub brings: PluginBrings,
-    /// Copilot: the copies of plugins from directory marketplaces its CLI
-    /// may clear (`~` form, from the files).
+    /// The local copy offers the installed version (it may be out of
+    /// date): the CLI decides, and acm does not know what comes in.
+    pub copy_same: bool,
+    /// The settings file of the CLI (`~` form).
+    pub settings: String,
+    /// Copilot: the directory marketplaces of its settings, whose plugins'
+    /// copies and `enabledPlugins` entries its CLI may clear on any command.
+    pub cleanup_markets: Vec<String>,
+    /// Copilot: the copies of plugins from those marketplaces (`~` form,
+    /// from the files).
     pub cleanup: Vec<String>,
+    /// Copilot: the `enabledPlugins` entries of their plugins
+    /// (`name@marketplace`, from the settings read). The check after the
+    /// run lets only these go.
+    pub cleanup_entries: Vec<String>,
 }
 
 /// The command of `harness`'s CLI (Claude Code and Copilot only).
@@ -838,6 +935,26 @@ fn directory_markets(settings: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// `name@m` names a plugin of one of the directory marketplaces `markets`.
+fn entry_of_directory(key: &str, markets: &[String]) -> bool {
+    key.rsplit_once('@')
+        .is_some_and(|(_, m)| markets.iter().any(|d| d.eq_ignore_ascii_case(m)))
+}
+
+/// The keys of `enabled` (an `enabledPlugins` object) that name plugins of
+/// the directory marketplaces `markets`, in their order.
+fn directory_entries(enabled: Option<&Value>, markets: &[String]) -> Vec<String> {
+    enabled
+        .and_then(Value::as_object)
+        .map(|o| {
+            o.keys()
+                .filter(|k| entry_of_directory(k, markets))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Names of a manifest's field: the keys of an object, the strings (or the
 /// `name`s) of an array; and whether the field names a file.
 fn field_names(v: &Value) -> (Vec<String>, bool) {
@@ -964,6 +1081,25 @@ fn source_host(source: &Value) -> Result<Option<String>, ()> {
     }
 }
 
+/// The server of a folder or file `source` (`directory`, `local`, `file`)
+/// kept on another computer: a UNC path, a `file://server/...` URL or a
+/// drive letter mapped to a share (`Z:`), as git's remotes are read
+/// ([`super::git::remote_host`]). `None` for one on this computer, or one
+/// without a path.
+fn share_of(source: &Value) -> Option<String> {
+    let kind = source.get("source").and_then(Value::as_str)?;
+    if !matches!(kind, "directory" | "local" | "file") {
+        return None;
+    }
+    let p = source
+        .get("path")
+        .or_else(|| source.get("url"))
+        .and_then(Value::as_str)?;
+    super::git::is_local_url(p)
+        .then(|| super::git::remote_host(p))
+        .flatten()
+}
+
 /// The `source` of the marketplace `mkt` as `harness` records it (Claude
 /// Code: `known_marketplaces.json`; Copilot: `extraKnownMarketplaces` of
 /// its `settings.json`).
@@ -992,19 +1128,27 @@ fn market_source(
 }
 
 /// Where the CLI connects for the update of `name@mkt` (`source`: the
-/// marketplace's), and whether a source acm cannot read is left out (a
-/// caution says so).
+/// marketplace's; `brings`: what the version in the local copy names), and
+/// whether a place acm cannot read is left out (a caution says so): a
+/// source acm does not read, or no entry of the plugin in a local copy acm
+/// reads (its own source is then not known). One row per host and reason:
+/// a host met for two reasons is listed twice, so that neither reason is
+/// lost (Copilot's `gh` and a GitHub marketplace, say).
 fn network_of(
     harness: HarnessId,
     source: Option<&Value>,
     name: &str,
     copy: Option<&MarketCopy>,
+    brings: &PluginBrings,
 ) -> (Vec<NetworkUse>, bool) {
     let mut uses: Vec<NetworkUse> = Vec::new();
     let mut unknown = false;
     let add = |host: String, what: Text, uses: &mut Vec<NetworkUse>| {
         let host = line(&host, MAX_NAME);
-        if !uses.iter().any(|u| u.host.eq_ignore_ascii_case(&host)) {
+        if !uses
+            .iter()
+            .any(|u| u.host.eq_ignore_ascii_case(&host) && u.what == what)
+        {
             uses.push(NetworkUse {
                 host,
                 what,
@@ -1012,30 +1156,53 @@ fn network_of(
             });
         }
     };
-    // The marketplace's own source, as the harness records it.
+    // The marketplace's own source, as the harness records it (a folder
+    // on a share is read from its server).
     match source.map(source_host) {
         Some(Ok(Some(host))) => add(host, pp::fetches(), &mut uses),
-        Some(Ok(None)) => {}
+        Some(Ok(None)) => {
+            if let Some(host) = source.and_then(share_of) {
+                add(host, pp::share(), &mut uses);
+            }
+        }
         Some(Err(())) | None => unknown = true,
     }
-    // A plugin of the marketplace kept elsewhere.
-    if let Some(src) = copy
+    // The plugin's own source, from its entry in the local copy: a folder
+    // of the marketplace (a relative path) or a place of its own.
+    match copy
         .and_then(|c| entry_of(c, name))
         .and_then(|e| e.get("source"))
-        .filter(|s| s.is_object())
     {
-        let npm = src.get("source").and_then(Value::as_str) == Some("npm");
-        match source_host(src) {
-            Ok(Some(host)) => add(host, if npm { pp::npm() } else { pp::fetches() }, &mut uses),
-            Ok(None) => {}
-            Err(()) => unknown = true,
+        Some(src) if src.is_object() => {
+            let npm = src.get("source").and_then(Value::as_str) == Some("npm");
+            match source_host(src) {
+                Ok(Some(host)) => add(host, if npm { pp::npm() } else { pp::fetches() }, &mut uses),
+                Ok(None) => {
+                    if let Some(host) = share_of(src) {
+                        add(host, pp::share(), &mut uses);
+                    }
+                }
+                Err(()) => unknown = true,
+            }
         }
+        Some(Value::String(_)) => {}
+        // No copy acm reads, no entry of the plugin, or a source of
+        // another shape: where the plugin comes from is not known.
+        _ => unknown = true,
+    }
+    // The dependencies the version in the copy names (Claude Code installs
+    // them with npm or Bun, whose default registry is npm's).
+    if !brings.dependencies.is_empty() {
+        add("registry.npmjs.org".into(), pp::dependencies(), &mut uses);
     }
     match harness {
         // Measured with a folder marketplace (tests/cli_real.rs, Claude Code
         // 2.1.310): every `claude plugin` command connected to Anthropic
         // (160.79.104.10:443 and 2607:6bc0::10:443), with
-        // `DISABLE_TELEMETRY=1` too.
+        // `DISABLE_TELEMETRY=1` too; with
+        // `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (which acm sets,
+        // `super::CLAUDE_ENV`) none was seen. The CLI decides: the row says
+        // it may.
         HarnessId::Claude => add("api.anthropic.com".into(), pp::anthropic(), &mut uses),
         // Copilot 1.0.114 asked `gh auth token --hostname github.com` on
         // every command; with no sign-in it connected nowhere (measured).
@@ -1137,13 +1304,20 @@ pub fn plan(ctx: &CheckCtx<'_>, scan: &AssetsResponse, asset: &Asset) -> Result<
         return Err(refused(reason::copilot_directory()));
     }
 
-    // What the new version may bring, from the local copy.
+    let from = f.version.clone().unwrap_or_default();
+    // What the new version may bring, from the local copy. A copy that
+    // offers the installed version tells nothing about the next one (it
+    // may be out of date): what it holds is installed already.
     let copy = marketplace_copy(paths, &fs, f.harness, mkt);
     let offered = copy
         .as_ref()
         .and_then(|c| offered_plugin(&fs, &display, c, f.harness, name));
+    let copy_same = offered
+        .as_ref()
+        .is_some_and(|o| o.version.as_deref() == Some(from.as_str()));
     let brings = offered
         .as_ref()
+        .filter(|_| !copy_same)
         .map(|o| brings_of(&fs, &display, f.harness, o))
         .unwrap_or_default();
     // What the new version may bring (`brings`) and the copies Copilot may
@@ -1154,14 +1328,19 @@ pub fn plan(ctx: &CheckCtx<'_>, scan: &AssetsResponse, asset: &Asset) -> Result<
         cautions.push(pp::stops_for_command());
     }
     let source = market_source(paths, &fs, &display, f.harness, mkt);
-    let (network, unknown_source) = network_of(f.harness, source.as_ref(), name, copy.as_ref());
+    let (network, unknown_source) =
+        network_of(f.harness, source.as_ref(), name, copy.as_ref(), &brings);
     if unknown_source {
         cautions.push(pp::source_unknown());
+    }
+    if f.harness == HarnessId::Claude && !brings.known {
+        cautions.push(pp::dependencies_unknown());
     }
 
     // What the CLI is expected to rewrite.
     let mut predicted = Vec::new();
     let mut cleanup = Vec::new();
+    let mut cleanup_entries = Vec::new();
     let kept = match f.harness {
         HarnessId::Claude => {
             let file = shown(paths, &installed);
@@ -1194,17 +1373,23 @@ pub fn plan(ctx: &CheckCtx<'_>, scan: &AssetsResponse, asset: &Asset) -> Result<
                 &paths.copilot_marketplaces(),
             )));
             predicted.push(pp::copilot_config(&shown(paths, &paths.copilot_config())));
+            // Copilot clears the plugins of directory marketplaces on any
+            // command (measured with 1.0.114: their `enabledPlugins`
+            // entries, as it keeps no copy of them): both are named here,
+            // and the check after the run lets only these entries go.
             cleanup = copilot_copies_on_disk(paths)
                 .into_iter()
                 .filter(|c| of_directory(c, &dir_markets))
                 .map(|c| shown(paths, &paths.copilot_installed_plugins().join(c)))
                 .collect();
+            cleanup_entries =
+                directory_entries(enabled_of(settings_now.as_ref()).as_ref(), &dir_markets);
             vec![settings.clone(), installed.clone()]
         }
     };
 
-    let from = f.version.clone().unwrap_or_default();
     // The version the copy offers, when it differs (else the CLI decides).
+    // It may be older than the installed one: "a different version".
     let to = offered
         .as_ref()
         .and_then(|o| o.version.clone())
@@ -1247,7 +1432,11 @@ pub fn plan(ctx: &CheckCtx<'_>, scan: &AssetsResponse, asset: &Asset) -> Result<
             key: f.key.clone(),
             predicted,
             brings,
+            copy_same,
+            settings: shown(paths, &settings),
+            cleanup_markets: dir_markets.clone(),
             cleanup,
+            cleanup_entries: cleanup_entries.clone(),
         }),
     };
     let expect = Expect::PluginUpdate {
@@ -1256,6 +1445,7 @@ pub fn plan(ctx: &CheckCtx<'_>, scan: &AssetsResponse, asset: &Asset) -> Result<
         installed,
         settings,
         record: record.digest,
+        cleanup: cleanup_entries,
     };
     let cmd = command(paths, expect, &asset.id)?;
     let plan = Plan::new(
@@ -1293,6 +1483,8 @@ struct Checked<'a> {
     installed: &'a Path,
     settings: &'a Path,
     record: &'a str,
+    /// The entries the confirmation named as ones Copilot may take out.
+    cleanup: &'a [String],
 }
 
 /// The command is one [`command`] makes: the CLI of its harness, the
@@ -1305,6 +1497,7 @@ fn checked<'a>(paths: &Paths, cmd: &'a CliCommand) -> Result<Checked<'a>, WriteE
         installed,
         settings,
         record,
+        cleanup,
     } = &cmd.expect
     else {
         return Err(broken());
@@ -1319,7 +1512,8 @@ fn checked<'a>(paths: &Paths, cmd: &'a CliCommand) -> Result<Checked<'a>, WriteE
             .as_ref()
             .is_some_and(|c| names::same(c, &paths.run_dir()))
         && *settings == settings_of(paths, *harness)
-        && installed.is_absolute();
+        && installed.is_absolute()
+        && (*harness == HarnessId::Copilot || cleanup.is_empty());
     if !ok {
         return Err(broken());
     }
@@ -1330,19 +1524,26 @@ fn checked<'a>(paths: &Paths, cmd: &'a CliCommand) -> Result<Checked<'a>, WriteE
         installed,
         settings,
         record,
+        cleanup,
     })
 }
 
 /// `~/.acm/run`, made when it is missing: a real, empty folder of acm's
 /// own (no link on the way from `~/.acm`). Otherwise the CLI is not
-/// started there.
+/// started there (`not_updatable` for an update).
 fn ensure_run_dir(paths: &Paths) -> Result<(), WriteError> {
-    let dir = paths.run_dir();
-    let refused = || WriteError::Refused {
+    run_dir_ready(paths).map_err(|reason| WriteError::Refused {
         code: UpdateCode::NotUpdatable.as_str(),
-        reason: pp::run_dir_unusable(&shown(paths, &dir)),
+        reason,
         paths: Vec::new(),
-    };
+    })
+}
+
+/// [`ensure_run_dir`] for any command acm starts in `~/.acm/run` (the P4b
+/// switches too): why the CLI is not started there.
+pub fn run_dir_ready(paths: &Paths) -> Result<(), Text> {
+    let dir = paths.run_dir();
+    let refused = || pp::run_dir_unusable(&shown(paths, &dir));
     let real_dir = |p: &Path| {
         std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
     };
@@ -1414,7 +1615,16 @@ pub fn precheck(paths: &Paths, cmd: &CliCommand) -> Result<PluginBefore, WriteEr
                 paths: Vec::new(),
             });
         }
+        // An entry of a directory marketplace's plugin that the
+        // confirmation did not name (installed since): plan again.
+        let entries = directory_entries(before.enabled.as_ref(), &before.directory_markets);
+        if entries.iter().any(|e| !c.cleanup.contains(e)) {
+            log::info!("directory の marketplace のプラグインの項目が計画の後に増えました");
+            return Err(WriteError::Stale(shown(paths, c.settings)));
+        }
         before.copies = copilot_copies_on_disk(paths);
+        before.contents =
+            copilot_dir(paths, c.key).and_then(|d| folder_contents(&fs, &d, FOLDER_LIMITS));
     }
     Ok(before)
 }
@@ -1484,10 +1694,14 @@ fn other_scopes(v: Option<&Value>, key: &str) -> Vec<Value> {
 
 /// What is left in `~/.acm/run` after the run: a caution.
 fn run_dir_note(paths: &Paths, notes: &mut Vec<Text>) {
+    notes.extend(run_dir_left(paths));
+}
+
+/// The caution when a CLI left something in `~/.acm/run` (after an update
+/// or a switch started there).
+pub fn run_dir_left(paths: &Paths) -> Option<Text> {
     let left = std::fs::read_dir(paths.run_dir()).is_ok_and(|mut rd| rd.next().is_some());
-    if left {
-        notes.push(pp::run_dir_left(&shown(paths, &paths.run_dir())));
-    }
+    left.then(|| pp::run_dir_left(&shown(paths, &paths.run_dir())))
 }
 
 /// After the CLI ran: whether its answer and the files say the plugin was
@@ -1588,11 +1802,26 @@ fn verify_claude(
     let mut notes = Vec::new();
     let outcome = match kind {
         OutcomeKind::Updated => {
-            let want = new.clone().or_else(|| now.clone()).unwrap_or_default();
-            if now.as_deref() != Some(want.as_str()) || want.is_empty() {
+            // Without the new version, the record cannot be checked (the
+            // record itself is what is checked, not the CLI's word).
+            let Some(want) = new.clone() else {
+                return Err(cli_error("cli_unexpected", pp::no_new_version(prog)));
+            };
+            if now.as_deref() != Some(want.as_str()) {
                 return Err(cli_error(
                     "cli_failed",
                     pp::not_recorded(prog, &p, c.key, &want),
+                ));
+            }
+            // "Updated" to the version it had, and the record as it was.
+            let was = before
+                .installed
+                .as_ref()
+                .and_then(|v| claude_entry(v, c.key));
+            if entry == was {
+                return Err(cli_error(
+                    "cli_failed",
+                    pp::record_unchanged(prog, &p, c.key),
                 ));
             }
             let path = entry
@@ -1639,9 +1868,12 @@ fn verify_claude(
 /// updated successfully (v0.1.0 → v0.2.0).` and `... (v0.2.0, already at
 /// latest).`; the words only tell the two apart); exit 0, the plugin's
 /// `plugin.json` with a version, and `enabledPlugins` as it was. Copilot
-/// may clear the copies of plugins from directory marketplaces (and their
-/// `enabledPlugins` entries): what it cleared is a caution, as are copies
-/// of other plugins that are gone.
+/// may clear the copies of plugins from directory marketplaces (and the
+/// `enabledPlugins` entries the confirmation named): what it cleared is a
+/// caution, as are copies of other plugins that are gone; any other change
+/// of `enabledPlugins` is unexpected. "Already at latest" with the plugin's
+/// folder changed is an update that kept the version (a caution names the
+/// files).
 fn verify_copilot(
     paths: &Paths,
     c: &Checked<'_>,
@@ -1687,15 +1919,11 @@ fn verify_copilot(
             .any(|(k, val)| is.get(k).is_some_and(|x| x != val))
             || is.keys().any(|k| !was.contains_key(k));
         let gone: Vec<&String> = was.keys().filter(|k| !is.contains_key(*k)).collect();
-        let all_directory = gone.iter().all(|k| {
-            k.rsplit_once('@').is_some_and(|(_, m)| {
-                before
-                    .directory_markets
-                    .iter()
-                    .any(|d| d.eq_ignore_ascii_case(m))
-            })
-        });
-        if changed || !all_directory {
+        // Only the entries the confirmation named may go.
+        let announced = gone
+            .iter()
+            .all(|k| entry_of_directory(k, &before.directory_markets) && c.cleanup.contains(*k));
+        if changed || !announced {
             return Err(cli_error("cli_unexpected", pp::enabled_changed(prog, &s)));
         }
         cleared_entries = gone.into_iter().map(|k| line(k, MAX_NAME)).collect();
@@ -1728,19 +1956,40 @@ fn verify_copilot(
     if !others.is_empty() {
         notes.push(pp::copies_gone(&git_plan::names(&others)));
     }
-    run_dir_note(paths, &mut notes);
     let said_latest = out
         .stdout
         .to_ascii_lowercase()
         .contains("already at latest");
+    // "Already at latest" keeps the version, but Copilot may replace the
+    // plugin's files all the same (measured): what the folder holds now
+    // decides whether anything changed.
+    let kind = if said_latest {
+        let after = folder_contents(&fs, &dir, FOLDER_LIMITS);
+        match (&before.contents, &after) {
+            (Some(b), Some(a)) => {
+                let changed = contents_changed(b, a);
+                if changed.is_empty() {
+                    notes.push(pp::contents_same());
+                    OutcomeKind::UpToDate
+                } else {
+                    let list: Vec<String> = changed.iter().map(|p| line(p, MAX_NAME)).collect();
+                    notes.push(pp::contents_replaced(&git_plan::names(&list)));
+                    OutcomeKind::Updated
+                }
+            }
+            _ => {
+                notes.push(pp::contents_unknown());
+                OutcomeKind::UpToDate
+            }
+        }
+    } else {
+        OutcomeKind::Updated
+    };
+    run_dir_note(paths, &mut notes);
     Ok(Verified {
         notes,
         outcome: Some(UpdateOutcome {
-            kind: if said_latest {
-                OutcomeKind::UpToDate
-            } else {
-                OutcomeKind::Updated
-            },
+            kind,
             from: before.version.clone(),
             to: Some(version),
         }),
@@ -1842,6 +2091,115 @@ mod tests {
         );
         assert_eq!(h(json!({"source": "git"})), Err(()));
         assert_eq!(h(json!({"source": "archive", "url": "x"})), Err(()));
+    }
+
+    /// Where the CLI connects: one row per host and reason (Copilot's `gh`
+    /// is not lost behind a GitHub marketplace), the server of a folder
+    /// marketplace on a share, the registry of the dependencies, and an
+    /// unknown plugin source when the copy has no entry of the plugin.
+    #[test]
+    fn where_the_cli_connects() {
+        let rows = |uses: &[NetworkUse]| -> Vec<(String, String)> {
+            uses.iter()
+                .map(|u| (u.host.clone(), u.what.en().to_string()))
+                .collect()
+        };
+        let root = PathBuf::from(r"C:\copy");
+        let listed = copy(
+            &root,
+            json!({"plugins": [{"name": "p", "source": "./plugins/p"}]}),
+        );
+        let none = PluginBrings::default();
+        // Copilot, GitHub marketplace: the marketplace and `gh`, both.
+        let github = json!({"source": "github", "repo": "o/m"});
+        let (uses, unknown) =
+            network_of(HarnessId::Copilot, Some(&github), "p", Some(&listed), &none);
+        let r = rows(&uses);
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert!(r.iter().all(|(h, _)| h == "github.com"), "{r:?}");
+        assert!(r[1].1.contains("starts gh"), "{r:?}");
+        assert!(!unknown);
+        // Claude Code, a folder marketplace on a share (UNC, file://server,
+        // and the same through `file`): the share's server.
+        for src in [
+            json!({"source": "directory", "path": r"\\fileserver\share\mkt"}),
+            json!({"source": "directory", "path": "//fileserver/share/mkt"}),
+            json!({"source": "file", "path": r"\\fileserver\share\mkt\marketplace.json"}),
+            json!({"source": "file", "url": "file://fileserver/share/mkt/marketplace.json"}),
+        ] {
+            let (uses, _) = network_of(HarnessId::Claude, Some(&src), "p", Some(&listed), &none);
+            let r = rows(&uses);
+            assert_eq!(r[0].0, "fileserver", "{src}: {r:?}");
+            assert!(r[0].1.contains("shared folder"), "{src}: {r:?}");
+            assert_eq!(r.last().unwrap().0, "api.anthropic.com", "{src}: {r:?}");
+        }
+        // A folder on this computer: no row of its own.
+        let here = json!({"source": "directory", "path": r"C:\Users\x\mkt"});
+        let (uses, unknown) = network_of(HarnessId::Claude, Some(&here), "p", Some(&listed), &none);
+        assert_eq!(rows(&uses).len(), 1, "{:?}", rows(&uses));
+        assert!(!unknown);
+        // The dependencies the version in the copy names.
+        let deps = PluginBrings {
+            known: true,
+            dependencies: vec!["left-pad".into()],
+            ..PluginBrings::default()
+        };
+        let (uses, _) = network_of(HarnessId::Claude, Some(&here), "p", Some(&listed), &deps);
+        assert!(
+            rows(&uses)
+                .iter()
+                .any(|(h, w)| h == "registry.npmjs.org" && w.contains("dependencies")),
+            "{:?}",
+            rows(&uses)
+        );
+        // No copy, or no entry of the plugin in it: the plugin's own
+        // source is not known.
+        let (_, unknown) = network_of(HarnessId::Claude, Some(&github), "p", None, &none);
+        assert!(unknown);
+        let (_, unknown) = network_of(
+            HarnessId::Claude,
+            Some(&github),
+            "other",
+            Some(&listed),
+            &none,
+        );
+        assert!(unknown);
+    }
+
+    /// What a plugin folder holds, and the paths that differ; too many
+    /// entries, too deep or too many bytes is "not known".
+    #[test]
+    fn what_a_plugin_folder_holds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(tmp.path());
+        let fs = SafeFs::new(&paths);
+        let dir = tmp.path().join("plugin");
+        std::fs::create_dir_all(dir.join("hooks")).unwrap();
+        std::fs::write(dir.join("plugin.json"), "{}").unwrap();
+        std::fs::write(dir.join("hooks/hooks.json"), "{}").unwrap();
+        let before = folder_contents(&fs, &dir, FOLDER_LIMITS).unwrap();
+        assert_eq!(
+            before.keys().collect::<Vec<_>>(),
+            ["hooks", "hooks/hooks.json", "plugin.json"]
+        );
+        std::fs::write(dir.join("hooks/hooks.json"), "{\"x\":1}").unwrap();
+        std::fs::write(dir.join("evil.js"), "x").unwrap();
+        std::fs::remove_file(dir.join("plugin.json")).unwrap();
+        let after = folder_contents(&fs, &dir, FOLDER_LIMITS).unwrap();
+        assert_eq!(
+            contents_changed(&before, &after),
+            ["evil.js", "hooks/hooks.json", "plugin.json"]
+        );
+        assert!(contents_changed(&after, &after).is_empty());
+        let small = |entries, bytes, depth| FolderLimits {
+            entries,
+            bytes,
+            depth,
+        };
+        assert!(folder_contents(&fs, &dir, small(2, 1 << 20, 16)).is_none());
+        assert!(folder_contents(&fs, &dir, small(100, 3, 16)).is_none());
+        assert!(folder_contents(&fs, &dir, small(100, 1 << 20, 1)).is_none());
+        assert!(folder_contents(&fs, &tmp.path().join("missing"), FOLDER_LIMITS).is_none());
     }
 
     #[test]

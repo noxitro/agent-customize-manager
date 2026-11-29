@@ -16,12 +16,15 @@
 //!   skipped). A test checks that the stand-in was called and that no token
 //!   reached it;
 //! - the whole test folder is hashed before and after each run, and what a
-//!   CLI wrote must lie where its documented writes go;
+//!   CLI wrote must lie where its documented writes go: every run of a CLI
+//!   (`Real::run`), every switch and every update through acm takes the
+//!   list of those places and checks it itself, so no run can skip it;
 //! - the test folder is deleted at the end, passed or failed.
 //!
 //! They are not offline: Claude Code connected to Anthropic's servers on
 //! every command when measured (not with
-//! `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), and Copilot asks `gh` for
+//! `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, which acm now sets on every
+//! `claude` it starts, `update::CLAUDE_ENV`), and Copilot asks `gh` for
 //! a sign-in to github.com (without one, it connected nowhere when
 //! measured; its first start unpacks its package into the fake
 //! `%LOCALAPPDATA%/copilot/pkg`). What each run wrote, its exit code and
@@ -327,6 +330,8 @@ const COPILOT_WRITES: &[&str] = &[
     "tmp/",
     "gh-bin/gh-calls.log",
 ];
+/// What acm itself writes for a switch or an update (its backups).
+const ACM_WRITES: &[&str] = &["home/.acm/backups/"];
 
 /// The last line of `stdout` that is not empty, as JSON.
 fn last_json(stdout: &str) -> Option<serde_json::Value> {
@@ -360,15 +365,17 @@ impl Real {
     }
 
     /// Runs `program` with `args` (in `~/.acm/run`, the environment of
-    /// [`Real::env`]) and prints what it did: exit code, time, output and
-    /// the paths it changed.
+    /// [`Real::env`]), prints what it did (exit code, time, output and the
+    /// paths it changed) and checks that every change lies under `allowed`
+    /// (the places that CLI writes).
     fn run(
         &self,
         label: &str,
         program: &str,
         args: &[&str],
         extra: &[(&str, &str)],
-    ) -> (RunOutput, Changes, Duration) {
+        allowed: &[&str],
+    ) -> (RunOutput, Duration) {
         let before = tree(&self.root.0);
         let started = Instant::now();
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -399,7 +406,8 @@ impl Real {
             eprintln!("   stderr: {}", short(&out.stderr));
         }
         ch.print();
-        (out, ch, took)
+        ch.assert_within(label, allowed);
+        (out, took)
     }
 
     /// git with acm's environment for a fake home (no system or person's
@@ -486,9 +494,10 @@ fn no_account_in(paths: &Paths) {
     }
 }
 
-/// A switch through acm's plan and engine, started in `~/.acm/run` (the
-/// folder of the command is set the way the updates set it).
-fn switch(r: &Real, name: &str, on: bool) -> Changes {
+/// A switch through acm's plan and engine, started in `~/.acm/run` (as the
+/// plan sets it, like the updates); what it changed must lie under
+/// `allowed` or acm's backups.
+fn switch(r: &Real, name: &str, on: bool, allowed: &[&str]) {
     let paths = &r.paths;
     let s = scan::scan(paths);
     let a = s
@@ -497,7 +506,7 @@ fn switch(r: &Real, name: &str, on: bool) -> Changes {
         .find(|a| a.kind == Kind::Plugin && a.name == name)
         .unwrap_or_else(|| panic!("plugin {name}: {:?}", s.harnesses));
     assert!(a.readers[0].switchable, "{:?}", a.readers[0].reason);
-    let mut p = toggle::plan_toggle(
+    let p = toggle::plan_toggle(
         paths,
         &s,
         &Request {
@@ -507,8 +516,8 @@ fn switch(r: &Real, name: &str, on: bool) -> Changes {
         },
     )
     .unwrap();
-    for c in &mut p.commands {
-        c.cwd = Some(r.run_dir());
+    for c in &p.commands {
+        assert_eq!(c.cwd.as_deref(), Some(r.run_dir().as_path()), "{name}");
     }
     let hooks = Hooks {
         cli_timeout: Some(Duration::from_secs(180)),
@@ -523,6 +532,10 @@ fn switch(r: &Real, name: &str, on: bool) -> Changes {
         started.elapsed().as_secs_f64()
     );
     ch.print();
+    ch.assert_within(
+        &format!("acm's switch of {name}"),
+        &[allowed, ACM_WRITES].concat(),
+    );
     let s = scan::scan(paths);
     let a = s
         .assets
@@ -530,13 +543,13 @@ fn switch(r: &Real, name: &str, on: bool) -> Changes {
         .find(|a| a.kind == Kind::Plugin && a.name == name)
         .unwrap();
     assert_eq!(a.readers[0].enabled, Some(on), "{name}");
-    ch
 }
 
 /// An update through acm's plan and engine, as the server runs it: the
 /// plan (`update::plugins::plan`), `engine::apply` (precheck, the CLI in
-/// `~/.acm/run`, verify) and the record of the result.
-fn update_with_acm(r: &Real, name: &str) -> (engine::Applied, Changes) {
+/// `~/.acm/run`, verify) and the record of the result. What it changed
+/// must lie under `allowed` or acm's backups.
+fn update_with_acm(r: &Real, name: &str, allowed: &[&str]) -> engine::Applied {
     let paths = &r.paths;
     let s = scan::scan(paths);
     let mut s2 = s.clone();
@@ -578,8 +591,12 @@ fn update_with_acm(r: &Real, name: &str) -> (engine::Applied, Changes) {
             .collect::<Vec<_>>()
     );
     ch.print();
+    ch.assert_within(
+        &format!("acm's update of {name}"),
+        &[allowed, ACM_WRITES].concat(),
+    );
     update::state::record_applied(paths, &p, &applied);
-    (applied, ch)
+    applied
 }
 
 // ---- Claude Code --------------------------------------------------------------------
@@ -611,22 +628,22 @@ fn claude_installed(r: &Real) -> PathBuf {
     let mkt = r.root.0.join("mkt");
     claude_market(&mkt, "1.0.0");
     let shown = mkt.to_string_lossy().into_owned();
-    let (out, ch, _) = r.run(
+    let (out, _) = r.run(
         "setup: marketplace add",
         "claude",
         &["plugin", "marketplace", "add", &shown],
         &[("DISABLE_TELEMETRY", "1")],
+        CLAUDE_WRITES,
     );
     assert_eq!(out.code, Some(0), "{out:?}");
-    ch.assert_within("claude marketplace add", CLAUDE_WRITES);
-    let (out, ch, _) = r.run(
+    let (out, _) = r.run(
         "setup: install",
         "claude",
         &["plugin", "install", "demo@localmkt", "--scope", "user"],
         &[("DISABLE_TELEMETRY", "1")],
+        CLAUDE_WRITES,
     );
     assert_eq!(out.code, Some(0), "{out:?}");
-    ch.assert_within("claude install", CLAUDE_WRITES);
     mkt
 }
 
@@ -653,43 +670,44 @@ fn real_claude_cli_updates_a_plugin_in_a_fake_home() {
     for (i, (label, extra)) in variants.iter().enumerate() {
         let version = format!("1.{}.0", i + 1);
         claude_market(&mkt, &version);
-        let (out, ch, _) = r.run(
-            &format!("update ({label})"),
+        let (out, _) = r.run(
+            &format!("claude update ({label})"),
             "claude",
             &["plugin", "update", key, "--scope", "user", "--json"],
             extra,
+            CLAUDE_WRITES,
         );
         let json = last_json(&out.stdout).unwrap_or_else(|| panic!("{label}: {out:?}"));
         assert_eq!(out.code, Some(0), "{label}: {out:?}");
         assert_eq!(json["outcome"], "ok", "{label}: {json}");
         assert_eq!(json["updateOutcome"], "updated", "{label}: {json}");
-        ch.assert_within(&format!("claude update ({label})"), CLAUDE_WRITES);
         let installed: serde_json::Value =
             serde_json::from_slice(&fs::read(r.paths.claude_installed_plugins()).unwrap()).unwrap();
         assert_eq!(installed["plugins"][key][0]["version"], version.as_str());
         for on in [false, true] {
             let verb = if on { "enable" } else { "disable" };
-            let (out, ch, _) = r.run(
-                &format!("{verb} ({label})"),
+            let (out, _) = r.run(
+                &format!("claude {verb} ({label})"),
                 "claude",
                 &["plugin", verb, key, "--scope", "user", "--json"],
                 extra,
+                CLAUDE_WRITES,
             );
             assert_eq!(out.code, Some(0), "{verb} ({label}): {out:?}");
             assert_eq!(enabled_in(&r.paths, key), Some(on), "{verb} ({label})");
-            ch.assert_within(&format!("claude {verb} ({label})"), CLAUDE_WRITES);
         }
     }
     // The answers acm reads (the stand-in copies their shapes).
-    let (out, _, _) = r.run(
+    let (out, _) = r.run(
         "update again (up to date)",
         "claude",
         &["plugin", "update", key, "--scope", "user", "--json"],
         &[("DISABLE_TELEMETRY", "1")],
+        CLAUDE_WRITES,
     );
     let json = last_json(&out.stdout).unwrap_or_else(|| panic!("{out:?}"));
     eprintln!("   up to date: exit {:?}, {json}", out.code);
-    let (out, _, _) = r.run(
+    let (out, _) = r.run(
         "update of a plugin that is not installed",
         "claude",
         &[
@@ -701,6 +719,7 @@ fn real_claude_cli_updates_a_plugin_in_a_fake_home() {
             "--json",
         ],
         &[("DISABLE_TELEMETRY", "1")],
+        CLAUDE_WRITES,
     );
     eprintln!(
         "   not installed: exit {:?}, {:?}",
@@ -710,19 +729,15 @@ fn real_claude_cli_updates_a_plugin_in_a_fake_home() {
 
     // acm's own update: plan, precheck, the CLI, verify, record.
     claude_market(&mkt, "1.4.0");
-    let (applied, ch) = update_with_acm(&r, "demo");
+    let applied = update_with_acm(&r, "demo", CLAUDE_WRITES);
     let o = applied.outcome.unwrap();
     assert_eq!(o.kind, OutcomeKind::Updated);
     assert_eq!(
         (o.from.as_deref(), o.to.as_deref()),
         (Some("1.3.0"), Some("1.4.0"))
     );
-    ch.assert_within(
-        "acm's update",
-        &[CLAUDE_WRITES, &["home/.acm/backups/"]].concat(),
-    );
     // Up to date now: acm's update says so, and changes nothing.
-    let (applied, _) = update_with_acm(&r, "demo");
+    let applied = update_with_acm(&r, "demo", CLAUDE_WRITES);
     assert_eq!(applied.outcome.unwrap().kind, OutcomeKind::UpToDate);
     r.run_dir_is_empty("claude");
     no_account_in(&r.paths);
@@ -737,10 +752,7 @@ fn real_claude_cli_switches_a_plugin_in_a_fake_home() {
     };
     claude_installed(&r);
     for on in [false, true] {
-        switch(&r, "demo", on).assert_within(
-            "acm's switch",
-            &[CLAUDE_WRITES, &["home/.acm/backups/"]].concat(),
-        );
+        switch(&r, "demo", on, CLAUDE_WRITES);
     }
     r.run_dir_is_empty("claude");
     no_account_in(&r.paths);
@@ -758,18 +770,133 @@ fn real_claude_cli_updates_in_a_home_that_is_a_git_working_tree() {
     r.git(&r.home, &["init", "-q"]);
     let mkt = claude_installed(&r);
     claude_market(&mkt, "1.1.0");
-    let (applied, ch) = update_with_acm(&r, "demo");
+    let applied = update_with_acm(&r, "demo", CLAUDE_WRITES);
     assert_eq!(applied.outcome.unwrap().kind, OutcomeKind::Updated);
-    ch.assert_within(
-        "acm's update",
-        &[CLAUDE_WRITES, &["home/.acm/backups/"]].concat(),
-    );
     let installed: serde_json::Value =
         serde_json::from_slice(&fs::read(r.paths.claude_installed_plugins()).unwrap()).unwrap();
     let entries = installed["plugins"]["demo@localmkt"].as_array().unwrap();
     assert!(entries.iter().all(|e| e["scope"] == "user"), "{entries:?}");
     assert!(!r.home.join(".claude/settings.local.json").exists());
     r.run_dir_is_empty("claude");
+}
+
+/// The plugin `gdemo` at `version`, as a repository of its own holds it.
+fn claude_plugin_repo(dir: &Path, version: &str) {
+    write(
+        &dir.join(".claude-plugin/plugin.json"),
+        &format!(r#"{{"name":"gdemo","version":"{version}","description":"demo"}}"#),
+    );
+    write(
+        &dir.join("commands/hello.md"),
+        &format!("---\ndescription: hello {version}\n---\nSay hello.\n"),
+    );
+}
+
+/// The record of `key` in the user's scope, as the CLI wrote it.
+fn claude_record(r: &Real, key: &str) -> serde_json::Value {
+    let installed: serde_json::Value =
+        serde_json::from_slice(&fs::read(r.paths.claude_installed_plugins()).unwrap()).unwrap();
+    installed["plugins"][key]
+        .as_array()
+        .and_then(|a| a.iter().find(|e| e["scope"] == "user"))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// A plugin kept in a git repository of its own, which the directory
+/// marketplace names by `{"source": "url", "url": "file:///..."}` (most
+/// real plugins come from an object source; the stage-3 test plan). Claude
+/// Code clones it and records a `gitCommitSha`: the update, its answer when
+/// up to date, and acm's own update, with what the CLI wrote and answered
+/// printed. Added after the stage-3 measurement and not run yet when it
+/// was added (docs/PLAN.md says so).
+#[test]
+fn real_claude_cli_updates_a_plugin_from_a_git_url() {
+    let Some(r) = real(&["claude", "git"]) else {
+        return;
+    };
+    let repo = r.root.0.join("gdemo.git");
+    claude_plugin_repo(&repo, "1.0.0");
+    r.git(&repo, &["init", "-q"]);
+    r.git(&repo, &["add", "-A"]);
+    r.git(&repo, &["commit", "-q", "-m", "1.0.0"]);
+    let mkt = r.root.0.join("urlmkt");
+    write(
+        &mkt.join(".claude-plugin/marketplace.json"),
+        &serde_json::json!({
+            "name": "urlmkt",
+            "owner": {"name": "x"},
+            "plugins": [{
+                "name": "gdemo",
+                "source": {"source": "url", "url": file_url(&repo)},
+                "description": "demo"
+            }]
+        })
+        .to_string(),
+    );
+    let env: &[(&str, &str)] = &update::CLAUDE_ENV;
+    let shown = mkt.to_string_lossy().into_owned();
+    let (out, _) = r.run(
+        "setup: marketplace add (url plugin)",
+        "claude",
+        &["plugin", "marketplace", "add", &shown],
+        env,
+        CLAUDE_WRITES,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    let key = "gdemo@urlmkt";
+    let (out, _) = r.run(
+        "setup: install (url plugin)",
+        "claude",
+        &["plugin", "install", key, "--scope", "user"],
+        env,
+        CLAUDE_WRITES,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    eprintln!("   record after the install: {}", claude_record(&r, key));
+
+    // A new commit with a new version: the CLI's own update.
+    claude_plugin_repo(&repo, "1.1.0");
+    r.git(&repo, &["commit", "-q", "-am", "1.1.0"]);
+    let (out, _) = r.run(
+        "claude update (url plugin)",
+        "claude",
+        &["plugin", "update", key, "--scope", "user", "--json"],
+        env,
+        CLAUDE_WRITES,
+    );
+    eprintln!(
+        "   answer: exit {:?}, {:?}; record: {}",
+        out.code,
+        last_json(&out.stdout),
+        claude_record(&r, key)
+    );
+    let (out, _) = r.run(
+        "claude update again (url plugin, up to date)",
+        "claude",
+        &["plugin", "update", key, "--scope", "user", "--json"],
+        env,
+        CLAUDE_WRITES,
+    );
+    eprintln!(
+        "   answer: exit {:?}, {:?}",
+        out.code,
+        last_json(&out.stdout)
+    );
+
+    // acm's own update: the copy names an object source, so acm does not
+    // know the new version ("decided by the CLI") and checks the record
+    // against the CLI's `newVersion`.
+    claude_plugin_repo(&repo, "1.2.0");
+    r.git(&repo, &["commit", "-q", "-am", "1.2.0"]);
+    let applied = update_with_acm(&r, "gdemo", CLAUDE_WRITES);
+    eprintln!("   record after acm's update: {}", claude_record(&r, key));
+    let o = applied.outcome.unwrap();
+    assert_eq!(o.kind, OutcomeKind::Updated, "{o:?}");
+    let applied = update_with_acm(&r, "gdemo", CLAUDE_WRITES);
+    eprintln!("   acm's update again: {:?}", applied.outcome);
+    r.run_dir_is_empty("claude");
+    no_account_in(&r.paths);
 }
 
 // ---- Copilot --------------------------------------------------------------------------
@@ -840,14 +967,14 @@ fn copilot_installed(r: &Real) -> CopilotSetup {
     let dmkt = r.root.0.join("dirmkt");
     copilot_market(&dmkt, "dirmkt", "dplug", "0.1.0");
     let shown = dmkt.to_string_lossy().into_owned();
-    let (out, ch, _) = r.run(
+    let (out, _) = r.run(
         "setup: marketplace add (folder)",
         "copilot",
         &["plugin", "marketplace", "add", &shown],
         &[],
+        COPILOT_WRITES,
     );
     assert_eq!(out.code, Some(0), "{out:?}");
-    ch.assert_within("copilot marketplace add", COPILOT_WRITES);
     // The git marketplace: `marketplace add` takes `owner/repo`, an https
     // or ssh URL or a path (measured: a `file://` URL is read as a path), so
     // its record is written as Copilot writes a git one.
@@ -862,22 +989,22 @@ fn copilot_installed(r: &Real) -> CopilotSetup {
     s["extraKnownMarketplaces"]["gitmkt"] =
         serde_json::json!({"source": {"source": "git", "url": file_url(&repo)}});
     write(&settings, &serde_json::to_string_pretty(&s).unwrap());
-    let (out, ch, _) = r.run(
+    let (out, _) = r.run(
         "setup: install (git)",
         "copilot",
         &["plugin", "install", "probe-plugin@gitmkt"],
         &[],
+        COPILOT_WRITES,
     );
     assert_eq!(out.code, Some(0), "{out:?}");
-    ch.assert_within("copilot install", COPILOT_WRITES);
-    let (out, ch, _) = r.run(
+    let (out, _) = r.run(
         "setup: install (folder)",
         "copilot",
         &["plugin", "install", "dplug@dirmkt"],
         &[],
+        COPILOT_WRITES,
     );
     assert_eq!(out.code, Some(0), "{out:?}");
-    ch.assert_within("copilot install (folder)", COPILOT_WRITES);
     let setup = CopilotSetup {
         repo,
         copy: r.paths.copilot_installed_plugins().join("dirmkt/dplug"),
@@ -898,74 +1025,83 @@ fn real_copilot_cli_updates_a_plugin_in_a_fake_home() {
     let Some(r) = real(&["copilot", "git"]) else {
         return;
     };
-    let (out, _, _) = r.run(
+    let (out, _) = r.run(
         "help of marketplace add",
         "copilot",
         &["plugin", "marketplace", "add", "--help"],
         &[],
+        COPILOT_WRITES,
     );
     assert_eq!(out.code, Some(0), "{out:?}");
     let c = copilot_installed(&r);
     // (3) Does `plugin list --json` alone clear the copy?
-    let (out, ch, _) = r.run("list", "copilot", &["plugin", "list", "--json"], &[]);
+    let (out, _) = r.run(
+        "copilot list",
+        "copilot",
+        &["plugin", "list", "--json"],
+        &[],
+        COPILOT_WRITES,
+    );
     assert_eq!(out.code, Some(0), "{out:?}");
     eprintln!(
         "   after list: the directory marketplace's copy {}",
         c.copy_state()
     );
-    ch.assert_within("copilot list", COPILOT_WRITES);
     // (2) `plugin update` with a newer version in the repository.
     c.leave_copy();
     c.bump(&r, "0.2.0");
-    let (out, ch, _) = r.run(
-        "update",
+    let (out, _) = r.run(
+        "copilot update",
         "copilot",
         &["plugin", "update", "probe-plugin@gitmkt"],
         &[],
+        COPILOT_WRITES,
     );
     assert_eq!(out.code, Some(0), "{out:?}");
     eprintln!(
         "   after update: the directory marketplace's copy {}",
         c.copy_state()
     );
-    ch.assert_within("copilot update", COPILOT_WRITES);
-    let (out, _, _) = r.run(
-        "update again (up to date)",
+    let (out, _) = r.run(
+        "copilot update again (up to date)",
         "copilot",
         &["plugin", "update", "probe-plugin@gitmkt"],
         &[],
+        COPILOT_WRITES,
     );
     assert_eq!(out.code, Some(0), "{out:?}");
-    let (out, _, _) = r.run(
-        "update of a plugin that is not installed",
+    let (out, _) = r.run(
+        "copilot update of a plugin that is not installed",
         "copilot",
         &["plugin", "update", "nope@gitmkt"],
         &[],
+        COPILOT_WRITES,
     );
     eprintln!("   not installed: exit {:?}", out.code);
 
-    // acm's own update: Updated, then UpToDate.
+    // acm's own update: Updated, then "already at latest". Copilot may
+    // replace the plugin's files at the same version (measured), which acm
+    // now tells by comparing the folder: up to date when it held the same
+    // files, else an update that kept the version.
     c.leave_copy();
     c.bump(&r, "0.3.0");
-    let (applied, ch) = update_with_acm(&r, "probe-plugin");
+    let applied = update_with_acm(&r, "probe-plugin", COPILOT_WRITES);
     let o = applied.outcome.unwrap();
     assert_eq!(o.kind, OutcomeKind::Updated);
     assert_eq!(
         (o.from.as_deref(), o.to.as_deref()),
         (Some("0.2.0"), Some("0.3.0"))
     );
-    ch.assert_within(
-        "acm's update",
-        &[COPILOT_WRITES, &["home/.acm/backups/"]].concat(),
+    let applied = update_with_acm(&r, "probe-plugin", COPILOT_WRITES);
+    let o = applied.outcome.unwrap();
+    eprintln!("   acm's update at the latest version: {o:?}");
+    assert!(
+        o.kind == OutcomeKind::UpToDate || (o.kind == OutcomeKind::Updated && o.from == o.to),
+        "{o:?}"
     );
-    let (applied, _) = update_with_acm(&r, "probe-plugin");
-    assert_eq!(applied.outcome.unwrap().kind, OutcomeKind::UpToDate);
     // A switch (P4b) in the same fake home.
     for on in [false, true] {
-        switch(&r, "probe-plugin", on).assert_within(
-            "acm's switch",
-            &[COPILOT_WRITES, &["home/.acm/backups/"]].concat(),
-        );
+        switch(&r, "probe-plugin", on, COPILOT_WRITES);
     }
     r.run_dir_is_empty("copilot");
     r.gh_was_called_without_a_token();
@@ -982,12 +1118,8 @@ fn real_copilot_cli_updates_in_a_home_that_is_a_git_working_tree() {
     r.git(&r.home, &["init", "-q"]);
     let c = copilot_installed(&r);
     c.bump(&r, "0.2.0");
-    let (applied, ch) = update_with_acm(&r, "probe-plugin");
+    let applied = update_with_acm(&r, "probe-plugin", COPILOT_WRITES);
     assert_eq!(applied.outcome.unwrap().kind, OutcomeKind::Updated);
-    ch.assert_within(
-        "acm's update",
-        &[COPILOT_WRITES, &["home/.acm/backups/"]].concat(),
-    );
     r.run_dir_is_empty("copilot");
     r.gh_was_called_without_a_token();
 }

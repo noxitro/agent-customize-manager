@@ -1197,11 +1197,13 @@ const RUN_DIR = '~/.acm/run';
  * Copilot の CLI が片付けうる写し(directory の marketplace から入れたプラグインの installed-plugins/<mkt>/<name>。
  * ~ 形式。サーバーはフォルダーの事実から作る)
  */
-const directoryCopies = () =>
+const directoryKeys = () =>
   fixture.assets
     .filter((x) => x.kind === 'plugin' && x.updateInfo?.reason === COPILOT_DIRECTORY)
-    .map((x) => x.updateInfo?.origin ?? `${x.name}@${x.source.label}`)
-    .map((k) => `~/.copilot/installed-plugins/${k.split('@')[1]}/${k.split('@')[0]}`);
+    .map((x) => x.updateInfo?.origin ?? `${x.name}@${x.source.label}`);
+const directoryCopies = () => directoryKeys().map((k) => `~/.copilot/installed-plugins/${k.split('@')[1]}/${k.split('@')[0]}`);
+/** directory の marketplace の名前(サーバーの cleanupMarkets) */
+const directoryMarkets = () => [...new Set(directoryKeys().map((k) => k.split('@')[1]))];
 
 /** 合成の新しい版(手元の写しに版が無いとき、CLI が入れた体の版) */
 const bumped = (v: string) => v.replace(/(\d+)$/, (n) => String(Number(n) + 1));
@@ -1244,6 +1246,8 @@ function pluginPlan(a: Asset, u: UpdateInfo, mode: string | null): { status: num
     : ['~/.copilot/settings.json', `~/.copilot/installed-plugins/${mkt}/${name}/plugin.json`];
   // 通信の what と予想と中身の注意は、サーバーの text::update::plugin_plan の文
   const fetches = text('CLI が marketplace と新しい版を取得します', 'The CLI fetches the marketplace and the new version');
+  // 写しに違う版があるとき(持ち込みうるものが分かるとき)の、その版の依存のパッケージ(Claude Code の合成データ)
+  const deps = to && claude ? ['left-pad'] : [];
   const update: UpdatePlanView = {
     method: u.method!,
     from,
@@ -1252,18 +1256,31 @@ function pluginPlan(a: Asset, u: UpdateInfo, mode: string | null): { status: num
     readers: a.readers.map((r) => r.harness),
     restart: true,
     undo: 'none',
+    // サーバーと同じく、ホストと理由ごとに 1 行(GitHub の marketplace と Copilot の gh は、どちらも github.com の行になる)
     network: claude
       ? [
           { host: 'github.com', what: fetches },
+          ...(deps.length
+            ? [
+                {
+                  host: 'registry.npmjs.org',
+                  what: text(
+                    'CLI が依存のパッケージを取得することがあります(npm と Bun の既定の registry。npm や Bun の設定で、別の registry になることもあります)',
+                    'The CLI may fetch the dependencies (the default registry of npm and Bun; your npm or Bun settings may name another one)',
+                  ),
+                },
+              ]
+            : []),
           {
             host: 'api.anthropic.com',
             what: text(
-              'Claude Code の CLI が接続します(このパソコンの marketplace から更新するときも)',
-              'Claude Code’s CLI connects to it (also when the marketplace is on this computer)',
+              'Claude Code の CLI が接続することがあります(acm は、必要のない通信を止める CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 を付けて起動します。付けたときの実測では接続しませんでした)',
+              'Claude Code’s CLI may connect to it (acm starts it with CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1, which stops the traffic it does not need; with it, no connection was seen when measured)',
             ),
           },
         ]
       : [
+          { host: 'github.com', what: fetches },
           {
             host: 'github.com',
             what: text(
@@ -1272,13 +1289,22 @@ function pluginPlan(a: Asset, u: UpdateInfo, mode: string | null): { status: num
             ),
           },
         ],
-    // この計画のほかの事実だけ(持ち込みうるもの・Copilot の片付けは、画面が plugin から言う)
+    // この計画のほかの事実だけ(持ち込みうるもの・Copilot の片付けは、画面が plugin から言う)。
+    // 持ち込みうるものが分からないとき、Claude Code には依存の取得先の注意も付く
     cautions: claude
       ? [
           text(
             'marketplace が宣言したコマンドの承認を CLI が求めたら、acm は承認せずに止めます',
             'If the CLI asks for your approval of a command the marketplace declares, acm does not approve it and stops',
           ),
+          ...(to
+            ? []
+            : [
+                text(
+                  '新しい版に依存のパッケージがあれば、CLI はその取得先(npm や Bun の registry)にも接続します',
+                  'If the new version has dependencies, the CLI also connects to where they come from (the registry of npm or Bun)',
+                ),
+              ]),
         ]
       : [],
     plugin: {
@@ -1313,10 +1339,13 @@ function pluginPlan(a: Asset, u: UpdateInfo, mode: string | null): { status: num
       // 写しにプラグインがあるとき(新しい版が分かるとき)だけ、持ち込みうるものが分かる
       brings: to
         ? claude
-          ? { known: true, hooks: true, mcpServers: ['git-helper'], lspServers: [], dependencies: ['left-pad'], bin: true }
+          ? { known: true, hooks: true, mcpServers: ['git-helper'], lspServers: [], dependencies: deps, bin: true }
           : { known: true, hooks: false, mcpServers: [], lspServers: [], dependencies: [], bin: false }
         : { known: false, hooks: false, mcpServers: [], lspServers: [], dependencies: [], bin: false },
+      settings: claude ? '~/.claude/settings.json' : '~/.copilot/settings.json',
+      cleanupMarkets: claude ? [] : directoryMarkets(),
       cleanup: claude ? [] : directoryCopies(),
+      cleanupEntries: claude ? [] : directoryKeys(),
     },
   };
   const title = text(`「${a.name}」を更新する`, `Update “${a.name}”`);
@@ -1420,7 +1449,11 @@ function applyPlugin(p: PluginUpdate, title: Text, dir: string, mode: string | n
   };
   if (mode === 'pluginuptodate') {
     done(p.from);
-    return { status: 200, body: { ok: true, backupId, backupDir: dir, outcome: { kind: 'upToDate', to: p.from } } };
+    // Copilot の「すでに最新」は、サーバーがプラグインのフォルダーを前後で比べた結果を補足に添える
+    const same = claude
+      ? undefined
+      : [text('プラグインのフォルダーの中身は、実行の前後で同じでした', 'The plugin’s folder held the same files before and after the run')];
+    return { status: 200, body: { ok: true, backupId, backupDir: dir, notes: same, outcome: { kind: 'upToDate', to: p.from } } };
   }
   if (mode === 'pluginskipped') {
     return {

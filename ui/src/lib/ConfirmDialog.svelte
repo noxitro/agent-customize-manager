@@ -6,7 +6,7 @@
   import { fmtTime, t, type Key } from './i18n.svelte';
   import { gitOnly, isCliMethod, updateLabel } from './labels';
   import { errorView, isRetryable, type Problem } from './problem';
-  import { tx } from './text';
+  import { sentence, tx } from './text';
   import { HARNESS_NAME, type ApplyResult, type HarnessId, type Plan, type UpdateMethod } from './types';
 
   let {
@@ -206,6 +206,20 @@
   );
   /** 更新して何かが変わった(すでに最新だった・CLI が飛ばしたときは「元に戻す」を出さない) */
   const changed = $derived(result?.outcome == null || result.outcome.kind === 'updated');
+  /**
+   * 版を変えずに中身が入れ替わった(Copilot の CLI は「すでに最新」でもファイルを入れ替えることがあり、
+   * サーバーはプラグインのフォルダーを前後で比べて updated にする。どのファイルかはサーバーの補足が言う)
+   */
+  const sameVersion = $derived(
+    result?.outcome?.kind === 'updated' && !!result.outcome.from && result.outcome.from === result.outcome.to,
+  );
+  /**
+   * サーバーの文(終わりの無い 1 節)を、画面の文と並べて出すときの形。公式の CLI の計画の「中身の注意」と
+   * 「補足」は画面の文(句点で終わる)と混ざるので、句点を足して揃える
+   */
+  const said = (v: Parameters<typeof tx>[0]) => (cliUpdate ? sentence(tx(v)) : tx(v));
+  /** Copilot の CLI が片付けうるもの(directory の marketplace のプラグインの写しと enabledPlugins の項目) */
+  const cleanupShown = $derived(!!pu && (pu.cleanup.length > 0 || (pu.cleanupEntries?.length ?? 0) > 0));
   /** 進行中の文(CLI の更新は依存のパッケージを入れるので長くかかることがある) */
   const running = $derived(
     plan?.commands?.length
@@ -358,13 +372,14 @@
         <dd>
           {#if u}
             {#if result?.outcome?.kind === 'upToDate'}
-              <!-- すでに最新だったのは失敗ではない(錆色にしない) -->
-              <p>{t('cf.doneUpToDate')}</p>
+              <!-- すでに最新だったのは失敗ではない(錆色にしない)。Copilot の CLI は版が同じでも中身を入れ替えることが
+                   あるので、「何も変わっていない」とは言わず、CLI の答えとして言う(前後の中身はサーバーの補足が言う) -->
+              <p>{t(cliHarness === 'copilot' && cliUpdate ? 'cf.doneUpToDateCopilot' : 'cf.doneUpToDate')}</p>
             {:else if result?.outcome?.kind === 'skipped'}
               <p>{t('cf.doneSkipped')}</p>
             {:else}
               <p class="vline">{@render versionLine(result?.outcome?.from ?? u.from, result?.outcome?.to ?? u.to)}</p>
-              {#if u.restart}<p class="note">{t('cf.doneRestart')}</p>{/if}
+              {#if u.restart}<p class="note">{t(sameVersion ? 'cf.doneRestartSame' : 'cf.doneRestart')}</p>{/if}
             {/if}
           {:else if doneRange}
             <!-- 更新の中身の無い計画(git の取り消し)でも、サーバーが返した前 → 後を出す -->
@@ -376,7 +391,7 @@
       {#if result?.notes?.length}
         <!-- 結果についての注意(git の更新の後に追跡しているファイルが綺麗でない、など。失敗ではない) -->
         <dt>{t('cf.notes')}</dt>
-        <dd><ul class="notes">{#each result.notes as n, i (i)}<li>{tx(n)}</li>{/each}</ul></dd>
+        <dd><ul class="notes">{#each result.notes as n, i (i)}<li>{said(n)}</li>{/each}</ul></dd>
       {/if}
     </dl>
   {/if}
@@ -410,8 +425,15 @@
             {#if u.commits}<span class="note">{u.commits.count === 1 ? t('cf.upd.commitsOne') : t('cf.upd.commits', { n: u.commits.count })}</span>{/if}
           </p>
           {#if cliUpdate}
-            <!-- 手元の marketplace の写しの版は「違う版」で、CLI が入れる版とは限らない。知らなければそう言う -->
-            <p class="note">{u.to ? t('cf.upd.toFromCopy') : t('cf.upd.toUnknown')}</p>
+            <!-- 手元の marketplace の写しの版は「違う版」(古いこともある)で、CLI が入れる版とは限らない。知らなければ
+                 そう言う(写しの版が入っている版と同じなら、写しが古いこともあると言う)。Copilot の CLI は版が同じでも
+                 中身を入れ替えることがあるので、「何も変えない」は Claude Code にだけ言う -->
+            <p class="note">{u.to ? t('cf.upd.toFromCopy') : pu?.copySame ? t('cf.upd.toCopySame') : t('cf.upd.toUnknown')}</p>
+            {#if cliHarness === 'copilot'}
+              <p class="note">{t('cf.upd.sameCopilot')}</p>
+            {:else if !u.to}
+              <p class="note">{t('cf.upd.noopClaude')}</p>
+            {/if}
           {/if}
           {#if u.commits?.list.length}
             <!-- コミットの題は外部の文なので訳さない(サーバーが最大 50 件を 1 行ずつに整えて送る) -->
@@ -460,9 +482,10 @@
           </ol>
           <!-- 設定ファイルを書かないこと・結果を確かめることは、サーバーの補足が言う。ここでは重ならない事実だけ -->
           <p class="note">{t('cf.commandsNote')}</p>
-          {#if cliUpdate && plan.commands.some((c) => c.cwd)}
-            <!-- 作業フォルダーは空の ~/.acm/run(CLI の範囲の自動判定と、信頼したフォルダーの判定を避ける)。
-                 承認の要るコマンドを acm は承認しない(-y・--accept-command を付けない)ことは、サーバーの中身の注意が言う -->
+          {#if !git && plan.commands.some((c) => c.cwd)}
+            <!-- 公式の CLI(更新と切り替え)の作業フォルダーは空の ~/.acm/run(CLI の範囲の自動判定と、信頼したフォルダーの
+                 判定を避ける)。承認の要るコマンドを acm は承認しない(-y・--accept-command を付けない)ことは、サーバーの
+                 中身の注意が言う -->
             <p class="note">{t('cf.upd.cwdRun')}</p>
           {/if}
           {#if gitFastForward}<p class="note">{t('cf.upd.ffOnly')}</p>{/if}
@@ -483,17 +506,30 @@
             {#if pu.predicted.length}
               <ul class="writes">{#each pu.predicted as w, i (i)}<li>{tx(w)}</li>{/each}</ul>
             {/if}
-            {#if pu.cleanup.length}
-              <!-- Copilot の CLI が片付けうる、directory の marketplace から入れたプラグインの写し(錆色の注意で場所を出す)。
-                   片付けは偽 HOME の実測では起きなかった(docs/PLAN.md)ので「ことがあります」と言う -->
+            {#if cleanupShown}
+              <!-- Copilot の CLI が片付けうる、directory の marketplace から入れたプラグインの写しと、settings.json の
+                   enabledPlugins の項目(錆色の注意で場所と名前を出す。acm では戻せない)。Copilot 1.0.114 は写しを作らず
+                   項目だけを書くので、写しが無くても項目を出す。片付けは偽 HOME の実測では起きなかった(docs/PLAN.md)ので
+                   「ことがあります」と言う。実行の後は、ここに出した項目が外れたときだけ注意にする -->
               <div class="warn">
                 <Icon name="alert" size={13} />
                 <div>
-                  <p>{t('cf.upd.cleanup')}</p>
-                  <ul class="plist" translate="no">{#each pu.cleanup as n, i (i)}<li>{n}</li>{/each}</ul>
-                  {#if pu.cleanupMore}<p class="note">{t('cf.upd.more', { n: pu.cleanupMore })}</p>{/if}
+                  <p>{t('cf.upd.cleanup', { names: pu.cleanupMarkets.join(t('sep.list')) })}</p>
+                  {#if pu.cleanup.length}
+                    <p class="sub-head">{t('cf.upd.cleanupCopies')}</p>
+                    <ul class="plist cleanup-copies" translate="no">{#each pu.cleanup as n, i (i)}<li>{n}</li>{/each}</ul>
+                    {#if pu.cleanupMore}<p class="note">{t('cf.upd.more', { n: pu.cleanupMore })}</p>{/if}
+                  {/if}
+                  {#if pu.cleanupEntries.length}
+                    <p class="sub-head">{t('cf.upd.cleanupEntries', { file: pu.settings })}</p>
+                    <ul class="plist cleanup-entries" translate="no">{#each pu.cleanupEntries as n, i (i)}<li>{n}</li>{/each}</ul>
+                    {#if pu.cleanupEntriesMore}<p class="note">{t('cf.upd.more', { n: pu.cleanupEntriesMore })}</p>{/if}
+                  {/if}
                 </div>
               </div>
+            {:else if pu.cleanupMarkets.length}
+              <!-- directory の marketplace はあるが、いま片付けられうる写しも項目も無い(錆色にしない) -->
+              <p class="note">{t('cf.upd.cleanupNone', { names: pu.cleanupMarkets.join(t('sep.list')) })}</p>
             {/if}
           </div>
         {/if}
@@ -629,7 +665,8 @@
                    手元の marketplace の写しで読んだもの(サーバーの brings)。写しに無ければ、前もって分からないと言う。
                    失敗でも警告でもないので錆色にせず、先頭の項目を墨にして読ませる -->
               {#if !pu.brings.known}
-                <li class="lead">{t('cf.upd.bringsUnknown')}</li>
+                <!-- 写しにこのプラグインが無いか、写しの版が入っている版と同じ(写しの中身は入っているもの)。どちらも前もって分からない -->
+                <li class="lead">{t(pu.copySame ? 'cf.upd.bringsUnknownSame' : 'cf.upd.bringsUnknown')}</li>
               {:else if brings.length}
                 <li class="lead">
                   {t('cf.upd.bringsHead')}
@@ -644,7 +681,7 @@
               <li>{t('cf.upd.bringsStart', { name: HARNESS_NAME[cliHarness] })}</li>
               <li>{t('cf.upd.bringsUnchecked')}</li>
             {/if}
-            {#each u?.cautions ?? [] as c, i (i)}<li>{tx(c)}</li>{/each}
+            {#each u?.cautions ?? [] as c, i (i)}<li>{said(c)}</li>{/each}
           </ul>
         </dd>
       {/if}
@@ -1056,6 +1093,10 @@
   }
   .warn .plist {
     color: var(--ink);
+  }
+  /* 片付けうる写しと項目の小見出し(錆色の注意の中で、一覧の前に置く) */
+  .warn .sub-head {
+    margin-top: 6px;
   }
   .net {
     list-style: none;

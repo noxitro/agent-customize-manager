@@ -42,14 +42,33 @@ fn read_json(path: &Path) -> Value {
 
 /// The Claude Code plugins of the fake home (`<name>@market`, 1.0.0): the
 /// names choose the stand-in's answer.
-const CLAUDE: [&str; 12] = [
-    "demo", "uptodate", "skipped", "failed", "shown", "nojson", "liar", "extra", "enabled",
-    "leaves", "flood", "hang",
+const CLAUDE: [&str; 14] = [
+    "demo",
+    "uptodate",
+    "skipped",
+    "failed",
+    "shown",
+    "nojson",
+    "nonew",
+    "unchanged",
+    "liar",
+    "extra",
+    "enabled",
+    "leaves",
+    "flood",
+    "hang",
 ];
 
 /// The Copilot plugins (`<name>@cmarket`, 0.1.0).
-const COPILOT: [&str; 7] = [
-    "cplug", "uptodate", "failed", "broken", "purge", "enabled", "leaves",
+const COPILOT: [&str; 8] = [
+    "cplug",
+    "uptodate",
+    "samelatest",
+    "failed",
+    "broken",
+    "purge",
+    "enabled",
+    "leaves",
 ];
 
 struct Home {
@@ -292,13 +311,32 @@ fn a_claude_code_plan_says_what_the_cli_does() {
     assert_eq!(u.undo, UndoScope::None);
     assert!(u.restart);
     let hosts: Vec<&str> = u.network.iter().map(|n| n.host.as_str()).collect();
-    assert_eq!(hosts, ["github.com", "api.anthropic.com"]);
+    // The marketplace, the registry of the dependencies the version in the
+    // copy names, and Anthropic (which acm asks Claude Code not to reach).
+    assert_eq!(
+        hosts,
+        ["github.com", "registry.npmjs.org", "api.anthropic.com"]
+    );
+    assert!(
+        u.network[1].what.en().contains("dependencies"),
+        "{:?}",
+        u.network
+    );
+    assert!(
+        u.network[2]
+            .what
+            .en()
+            .contains("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"),
+        "{:?}",
+        u.network
+    );
     // What the new version brings is the screen's to say (from `plugin`);
     // the cautions keep the other facts only.
     let b = &u.plugin.as_ref().unwrap().brings;
     assert!(b.known && b.hooks && b.bin);
     assert_eq!(b.mcp_servers, ["demo-server"]);
     assert_eq!(b.dependencies, ["left-pad"]);
+    assert!(!u.plugin.as_ref().unwrap().copy_same);
     assert_eq!(u.cautions.len(), 1, "{:?}", u.cautions);
     assert!(u.cautions[0].en().contains("approval"));
     // The screen's part.
@@ -333,6 +371,14 @@ fn a_claude_code_plan_says_what_the_cli_does() {
     assert!(!u.plugin.as_ref().unwrap().brings.known);
     assert!(u.network.iter().any(|n| n.host == "registry.npmjs.org"));
     assert_eq!(u.to, "", "the CLI decides the version");
+    // What it depends on is not known: where that comes from neither.
+    assert!(
+        u.cautions
+            .iter()
+            .any(|c| c.en().contains("If the new version has dependencies")),
+        "{:?}",
+        u.cautions
+    );
 }
 
 /// The plan runs `copilot plugin update <key>` in `~/.acm/run`, keeps the
@@ -351,16 +397,40 @@ fn a_copilot_plan_names_the_copies_it_may_clear() {
     let u = p.update.as_ref().unwrap();
     assert_eq!(u.method, UpdateMethod::CopilotPlugin);
     assert_eq!(u.from, "0.1.0");
-    let cleanup = &u.plugin.as_ref().unwrap().cleanup;
-    assert_eq!(cleanup, &["~/.copilot/installed-plugins/dirmkt/dplug"]);
+    let pi = u.plugin.as_ref().unwrap();
+    assert_eq!(pi.cleanup, ["~/.copilot/installed-plugins/dirmkt/dplug"]);
+    assert_eq!(pi.cleanup_markets, ["dirmkt"]);
+    assert_eq!(pi.cleanup_entries, ["dplug@dirmkt"]);
+    assert_eq!(pi.settings, "~/.copilot/settings.json");
     // The screen names them (from `plugin.cleanup`), not a caution too.
     assert!(
         !u.cautions.iter().any(|c| c.en().contains("dirmkt")),
         "{:?}",
         u.cautions
     );
+    // The GitHub marketplace, and Copilot's own `gh` (both said: one row
+    // per host and reason).
     let hosts: Vec<&str> = u.network.iter().map(|n| n.host.as_str()).collect();
-    assert_eq!(hosts, ["github.com"]);
+    assert_eq!(hosts, ["github.com", "github.com"]);
+    assert!(
+        u.network[0].what.en().contains("fetches"),
+        "{:?}",
+        u.network
+    );
+    assert!(
+        u.network[1].what.en().contains("starts gh"),
+        "{:?}",
+        u.network
+    );
+    // No local copy of the marketplace: where the plugin comes from is not
+    // known, and a caution says so.
+    assert!(
+        u.cautions
+            .iter()
+            .any(|c| c.en().contains("could not read some")),
+        "{:?}",
+        u.cautions
+    );
     let predicted = serde_json::to_string(&u.plugin.as_ref().unwrap().predicted).unwrap();
     assert!(predicted.contains("~/.copilot/config.json"), "{predicted}");
 }
@@ -491,10 +561,7 @@ fn claude_code_updates_a_plugin() {
     );
     assert_eq!(run["env"]["DISABLE_TELEMETRY"], "1");
     assert_eq!(run["env"]["DISABLE_AUTOUPDATER"], "1");
-    assert_eq!(
-        run["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
-        Value::Null
-    );
+    assert_eq!(run["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1");
     // The backup: the two files as they were, for the record only.
     let m = engine::read_backup(&h.paths, &p.backup_id).unwrap();
     assert_eq!(m.status, "applied");
@@ -544,6 +611,8 @@ fn claude_code_answers() {
         ("failed", "cli_failed", "failureCode: not_found"),
         ("shown", "cli_refused_command", "needs your approval"),
         ("nojson", "cli_unexpected", "answer (JSON)"),
+        ("nonew", "cli_unexpected", "did not say the new version"),
+        ("unchanged", "cli_failed", "is as it was"),
         ("liar", "cli_failed", "is not 1.1.0"),
         ("extra", "cli_unexpected", "other records"),
         ("enabled", "cli_unexpected", "enabledPlugins"),
@@ -568,6 +637,17 @@ fn claude_code_answers() {
     // Not undone: what the CLI wrote stays.
     assert_eq!(version_of(&h, "demo@market"), "changed-by-the-cli");
     assert_eq!(version_of(&h, "extra@market"), "1.1.0");
+    // A word of the CLI that acm could not check is not recorded as the
+    // latest version.
+    let mut r = scan::scan(&h.paths);
+    update::annotate(&mut r, &h.paths, &update::state::Store::load(&h.paths));
+    for name in ["nonew", "unchanged"] {
+        assert_ne!(
+            find(&r, name, "claude").update,
+            UpdateState::Latest,
+            "{name}"
+        );
+    }
 }
 
 /// A CLI that leaves a file where it started: a caution, and no CLI starts
@@ -690,8 +770,14 @@ fn copilot_updates_a_plugin() {
 #[test]
 fn copilot_answers() {
     let h = home();
+    // Already at latest, and the plugin's folder as it was (compared).
     let a = apply(&h, &plan(&h, "uptodate", "copilot").unwrap()).unwrap();
     assert_eq!(a.outcome.unwrap().kind, OutcomeKind::UpToDate);
+    assert!(
+        a.notes.iter().any(|n| n.en().contains("same files")),
+        "{:?}",
+        a.notes
+    );
 
     let a = apply(&h, &plan(&h, "purge", "copilot").unwrap()).unwrap();
     assert_eq!(a.outcome.unwrap().kind, OutcomeKind::Updated);
@@ -724,8 +810,128 @@ fn copilot_answers() {
     }
 }
 
-/// The P4b switches start Claude Code without telemetry too, as every
-/// `claude` acm starts.
+/// Copilot's "already at latest" keeps the version, but it may replace the
+/// plugin's files all the same (measured): what the folder holds decides.
+/// New files (a hook, a script) make it an update that kept the version,
+/// with the files named and the restart said; the list says up to date.
+#[test]
+fn copilot_at_latest_with_new_files_is_an_update() {
+    let h = home();
+    let p = plan(&h, "samelatest", "copilot").unwrap();
+    let a = apply(&h, &p).unwrap();
+    let o = a.outcome.clone().unwrap();
+    assert_eq!(o.kind, OutcomeKind::Updated);
+    assert_eq!(
+        (o.from.as_deref(), o.to.as_deref()),
+        (Some("0.1.0"), Some("0.1.0"))
+    );
+    let notes: Vec<String> = a.notes.iter().map(|n| n.en().to_string()).collect();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("without changing the version")
+                && n.contains("hooks.json")
+                && n.contains("evil.js")
+                && n.contains("next time Copilot starts")),
+        "{notes:?}"
+    );
+    let mut r = scan::scan(&h.paths);
+    update::annotate(&mut r, &h.paths, &update::state::Store::load(&h.paths));
+    assert_eq!(
+        find(&r, "samelatest", "copilot").update,
+        UpdateState::Latest
+    );
+}
+
+/// Copilot 1.0.114 keeps no copy of a directory marketplace's plugin: its
+/// only trace is the `enabledPlugins` entry, which Copilot may take out.
+/// The confirmation names it (and the marketplace) before anything runs;
+/// an entry of such a plugin that appears after the plan makes the plan
+/// stale, and nothing starts.
+#[test]
+fn copilot_names_the_entries_it_may_take_out() {
+    let h = home();
+    fs::remove_dir_all(h.h(".copilot/installed-plugins/dirmkt")).unwrap();
+    let p = plan(&h, "purge", "copilot").unwrap();
+    let pi = p.update.as_ref().unwrap().plugin.as_ref().unwrap();
+    assert!(pi.cleanup.is_empty(), "{:?}", pi.cleanup);
+    assert_eq!(pi.cleanup_entries, ["dplug@dirmkt"]);
+    assert_eq!(pi.cleanup_markets, ["dirmkt"]);
+    let v = serde_json::to_value(display::view(&h.paths, &p)).unwrap();
+    let pv = &v["update"]["plugin"];
+    assert_eq!(pv["cleanupEntries"], json!(["dplug@dirmkt"]), "{pv}");
+    assert_eq!(pv["cleanupMarkets"], json!(["dirmkt"]), "{pv}");
+    assert_eq!(pv["settings"], "~/.copilot/settings.json", "{pv}");
+    // Applied: the entry it named went, a caution and not a failure.
+    let a = apply(&h, &p).unwrap();
+    assert_eq!(a.outcome.unwrap().kind, OutcomeKind::Updated);
+    assert!(
+        a.notes
+            .iter()
+            .any(|n| n.en().contains("enabledPlugins") && n.en().contains("dplug@dirmkt")),
+        "{:?}",
+        a.notes
+    );
+    // Another plugin of the directory marketplace, enabled after the plan:
+    // not named on the screen, so nothing starts.
+    let file = h.paths.copilot_settings();
+    let mut s = read_json(&file);
+    s["enabledPlugins"]["dplug@dirmkt"] = json!(true);
+    write_json(&file, &s);
+    let p = plan(&h, "purge", "copilot").unwrap();
+    let mut s = read_json(&file);
+    s["enabledPlugins"]["dnew@dirmkt"] = json!(true);
+    write_json(&file, &s);
+    let calls = h.log("calls.log");
+    let err = apply(&h, &p).unwrap_err();
+    assert_eq!(err.code(), "stale", "{err}");
+    assert_eq!(h.log("calls.log"), calls, "the CLI was started");
+}
+
+/// A local copy that offers the installed version says nothing about the
+/// next one: the CLI decides, and what comes in is not known (the copy's
+/// files are what is installed already).
+#[test]
+fn a_copy_at_the_installed_version_tells_nothing() {
+    let h = home();
+    let manifest =
+        h.h(".claude/plugins/marketplaces/market/plugins/demo/.claude-plugin/plugin.json");
+    write_json(
+        &manifest,
+        &json!({"name": "demo", "version": "1.0.0", "dependencies": ["left-pad"]}),
+    );
+    let p = plan(&h, "demo", "claude").unwrap();
+    let u = p.update.as_ref().unwrap();
+    assert_eq!(u.to, "");
+    let pi = u.plugin.as_ref().unwrap();
+    assert!(pi.copy_same);
+    assert!(!pi.brings.known);
+    assert!(pi.brings.dependencies.is_empty());
+    let v = serde_json::to_value(display::view(&h.paths, &p)).unwrap();
+    assert_eq!(v["update"]["plugin"]["copySame"], true);
+    assert!(
+        u.cautions
+            .iter()
+            .any(|c| c.en().contains("If the new version has dependencies")),
+        "{:?}",
+        u.cautions
+    );
+    // Without the copy at all: the plugin's own source is not known.
+    fs::remove_dir_all(h.h(".claude/plugins/marketplaces/market")).unwrap();
+    let p = plan(&h, "demo", "claude").unwrap();
+    let u = p.update.as_ref().unwrap();
+    assert!(
+        u.cautions
+            .iter()
+            .any(|c| c.en().contains("could not read some")),
+        "{:?}",
+        u.cautions
+    );
+}
+
+/// The P4b switches start Claude Code without telemetry and nonessential
+/// traffic too, as every `claude` acm starts, and in `~/.acm/run` as the
+/// updates do.
 #[test]
 fn claude_code_switches_without_telemetry() {
     let h = home();
@@ -741,10 +947,20 @@ fn claude_code_switches_without_telemetry() {
         },
     )
     .unwrap();
+    assert_eq!(
+        p.commands[0].cwd.as_deref(),
+        Some(h.paths.run_dir().as_path())
+    );
+    assert_eq!(p.commands[0].cwd_shown.as_deref(), Some("~/.acm/run"));
     engine::apply(&h.paths, &p, &Hooks::default()).unwrap();
     let run = h.runs().pop().unwrap();
     assert_eq!(run["args"][1], "disable");
     assert_eq!(run["env"]["DISABLE_TELEMETRY"], "1");
+    assert_eq!(run["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1");
+    assert_eq!(
+        PathBuf::from(run["cwd"].as_str().unwrap()),
+        h.paths.run_dir()
+    );
     let p = {
         let r = scan::scan(&h.paths);
         let a = find(&r, "cplug", "copilot");
@@ -760,8 +976,31 @@ fn claude_code_switches_without_telemetry() {
         .unwrap()
     };
     engine::apply(&h.paths, &p, &Hooks::default()).unwrap();
+    let run = h.runs().pop().unwrap();
+    assert_eq!(run["env"]["DISABLE_TELEMETRY"], Value::Null);
     assert_eq!(
-        h.runs().pop().unwrap()["env"]["DISABLE_TELEMETRY"],
-        Value::Null
+        PathBuf::from(run["cwd"].as_str().unwrap()),
+        h.paths.run_dir()
     );
+    // A file left in `~/.acm/run`: no switch starts there until it is gone.
+    fs::write(h.paths.run_dir().join("left.txt"), "x").unwrap();
+    let p = {
+        let r = scan::scan(&h.paths);
+        let a = find(&r, "cplug", "copilot");
+        toggle::plan_toggle(
+            &h.paths,
+            &r,
+            &Request {
+                asset_id: a.id.clone(),
+                enabled: true,
+                harnesses: None,
+            },
+        )
+        .unwrap()
+    };
+    let calls = h.log("calls.log");
+    let err = engine::apply(&h.paths, &p, &Hooks::default()).unwrap_err();
+    assert_eq!(err.code(), "unsupported", "{err}");
+    assert!(err.to_string().contains("~/.acm/run"), "{err}");
+    assert_eq!(h.log("calls.log"), calls, "the CLI was started");
 }

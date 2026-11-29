@@ -1241,11 +1241,13 @@ pub mod plugin_plan {
         )
     }
 
-    /// Anthropic's servers.
+    /// Anthropic's servers. acm starts `claude` with
+    /// `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (`update::CLAUDE_ENV`);
+    /// with it, no connection was seen when measured, but the CLI decides.
     pub fn anthropic() -> Text {
         text!(
-            "Claude Code の CLI が接続します(このパソコンの marketplace から更新するときも)",
-            "Claude Code’s CLI connects to it (also when the marketplace is on this computer)"
+            "Claude Code の CLI が接続することがあります(acm は、必要のない通信を止める CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 を付けて起動します。付けたときの実測では接続しませんでした)",
+            "Claude Code’s CLI may connect to it (acm starts it with CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1, which stops the traffic it does not need; with it, no connection was seen when measured)"
         )
     }
 
@@ -1257,11 +1259,39 @@ pub mod plugin_plan {
         )
     }
 
-    /// The marketplace's source is not one acm reads.
+    /// The registry of the dependencies the new version names (npm's, which
+    /// Bun uses by default too).
+    pub fn dependencies() -> Text {
+        text!(
+            "CLI が依存のパッケージを取得することがあります(npm と Bun の既定の registry。npm や Bun の設定で、別の registry になることもあります)",
+            "The CLI may fetch the dependencies (the default registry of npm and Bun; your npm or Bun settings may name another one)"
+        )
+    }
+
+    /// The server of a shared folder the marketplace is kept in.
+    pub fn share() -> Text {
+        text!(
+            "marketplace の共有フォルダーがあるコンピューターです。CLI がここから marketplace とプラグインを読みます",
+            "The computer of the shared folder that holds the marketplace; the CLI reads the marketplace and the plugin from it"
+        )
+    }
+
+    /// Where the marketplace or the plugin comes from is not one acm reads
+    /// (a source acm does not know, or no entry of the plugin in a local
+    /// copy acm reads).
     pub fn source_unknown() -> Text {
         text!(
-            "CLI は marketplace の取得元にも接続しますが、acm はその接続先を読めませんでした",
-            "The CLI also connects to where the marketplace comes from, which acm could not read"
+            "CLI は marketplace とプラグインの取得元にも接続しますが、acm はその接続先の一部を読めませんでした(手元の marketplace の写しにこのプラグインの記録が無いか、acm の読めない取得元です)",
+            "The CLI also connects to where the marketplace and the plugin come from, and acm could not read some of those places (the local copy of the marketplace has no entry of this plugin, or its source is one acm does not read)"
+        )
+    }
+
+    /// Claude Code: what the new version depends on is not known in
+    /// advance, nor where it is fetched from.
+    pub fn dependencies_unknown() -> Text {
+        text!(
+            "新しい版に依存のパッケージがあれば、CLI はその取得先(npm や Bun の registry)にも接続します",
+            "If the new version has dependencies, the CLI also connects to where they come from (the registry of npm or Bun)"
         )
     }
 
@@ -1343,6 +1373,55 @@ pub mod plugin_plan {
             p = p,
             key = key,
             want = want,
+        )
+    }
+
+    /// The CLI said it updated the plugin without the new version
+    /// (`newVersion`): acm cannot check the record.
+    pub fn no_new_version(prog: &str) -> Text {
+        text!(
+            "{prog} は更新したと答えましたが、新しい版(newVersion)を答えませんでした",
+            "{prog} said it updated it, but did not say the new version (newVersion)",
+            prog = prog,
+        )
+    }
+
+    /// The CLI said it updated `key`, but its record in `p` is as it was.
+    pub fn record_unchanged(prog: &str, p: &str, key: &str) -> Text {
+        let key = name(key);
+        text!(
+            "{prog} は更新したと答えましたが、{p} の「{key}」の記録は前のままです",
+            "{prog} said it updated it, but the record of “{key}” in {p} is as it was",
+            prog = prog,
+            p = p,
+            key = key,
+        )
+    }
+
+    /// Copilot: the plugin's folder held the same files before and after
+    /// its "already at latest".
+    pub fn contents_same() -> Text {
+        text!(
+            "プラグインのフォルダーの中身は、実行の前後で同じでした",
+            "The plugin’s folder held the same files before and after the run"
+        )
+    }
+
+    /// Copilot replaced files of the plugin (`list`) and kept its version.
+    pub fn contents_replaced(list: &Text) -> Text {
+        text!(
+            "Copilot の CLI が、版を変えずにプラグインのフォルダーの中身を入れ替えました(変わったファイル: {list})。入れ替わった中身は、次に Copilot を起動したときから使われます",
+            "Copilot’s CLI replaced files in the plugin’s folder without changing the version (files that changed: {list}). What it replaced is used the next time Copilot starts",
+            list = list,
+        )
+    }
+
+    /// Copilot said it was at the latest version, and acm could not compare
+    /// the plugin's folder before and after the run.
+    pub fn contents_unknown() -> Text {
+        text!(
+            "版が同じでも、Copilot の CLI はプラグインのフォルダーの中身を入れ替えることがありますが、acm は実行の前後の中身を比べられませんでした(ファイルが多すぎるか、読めないファイルがあります)。入れ替わっていれば、次に Copilot を起動したときから使われます",
+            "Copilot’s CLI may replace files in the plugin’s folder even when the version stays the same, and acm could not compare them before and after the run (too many files, or files it cannot read). Anything replaced is used the next time Copilot starts"
         )
     }
 

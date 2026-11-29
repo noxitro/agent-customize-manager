@@ -1600,8 +1600,12 @@ fn plan_one(
                     key: vec!["enabledPlugins".into(), key.clone()],
                     enabled: on,
                 },
-                cwd: None,
-                cwd_shown: None,
+                // In acm's empty `~/.acm/run`, as the updates (P5d): not in
+                // acm's own folder, which may be a project's (Claude Code
+                // reads a project's settings there, Copilot asks whether
+                // to trust the folder).
+                cwd: Some(paths.run_dir()),
+                cwd_shown: Some(Display::new(paths.home()).path(&paths.run_dir())),
                 timeout: None,
             });
             // The screen says on its own that the command runs without a

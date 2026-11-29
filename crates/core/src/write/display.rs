@@ -154,11 +154,27 @@ pub struct PluginPlanView {
     pub key: String,
     pub predicted: Vec<Text>,
     pub brings: PluginBrings,
+    /// The local copy of the marketplace has the installed version (it may
+    /// be out of date): acm does not know the new version, nor what it
+    /// brings (`brings.known` is false).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub copy_same: bool,
+    /// The settings file of the CLI (`~` form): the one whose
+    /// `enabledPlugins` holds `cleanup_entries`.
+    pub settings: String,
+    /// Copilot: the directory marketplaces of its settings (their plugins'
+    /// copies and entries are what it may clear). Empty for Claude Code.
+    pub cleanup_markets: Vec<String>,
     /// `~` form, at most [`MAX_FOLDER_PATHS`].
     pub cleanup: Vec<String>,
     /// Copies besides those in `cleanup`.
     #[serde(skip_serializing_if = "is_zero")]
     pub cleanup_more: u32,
+    /// Copilot: the `enabledPlugins` entries of those marketplaces' plugins
+    /// it may take out (`name@marketplace`), at most [`MAX_FOLDER_PATHS`].
+    pub cleanup_entries: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cleanup_entries_more: u32,
 }
 
 /// `UpdatePlanView.git`: the working tree a fast-forward rewrites, the
@@ -813,13 +829,19 @@ fn update_view(u: &UpdatePlanInfo, changes: &[Change], home: &Display) -> Update
 
 fn plugin_view(p: &PluginPlanInfo) -> PluginPlanView {
     let (cleanup, cleanup_more) = capped(&p.cleanup);
+    let (cleanup_entries, cleanup_entries_more) = capped(&p.cleanup_entries);
     PluginPlanView {
         harness: p.harness,
         key: crate::market::text::line(&p.key, MAX_FOLDER_PATH_CHARS),
         predicted: p.predicted.clone(),
         brings: p.brings.clone(),
+        copy_same: p.copy_same,
+        settings: crate::market::text::line(&p.settings, MAX_FOLDER_PATH_CHARS),
+        cleanup_markets: capped(&p.cleanup_markets).0,
         cleanup,
         cleanup_more,
+        cleanup_entries,
+        cleanup_entries_more,
     }
 }
 

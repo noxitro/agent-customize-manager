@@ -1605,7 +1605,10 @@ async fn a_claude_code_plugin_is_updated_by_its_cli() {
     assert_eq!(u["restart"], true, "{plan}");
     assert_eq!((&u["from"], &u["to"]), (&j!("1.0.0"), &j!("1.1.0")));
     assert_eq!(u["origin"], "demo@market", "{plan}");
-    assert_eq!(hosts(&plan), ["github.com", "api.anthropic.com"]);
+    assert_eq!(
+        hosts(&plan),
+        ["github.com", "registry.npmjs.org", "api.anthropic.com"]
+    );
     let p = &u["plugin"];
     assert_eq!(p["harness"], "claude", "{plan}");
     assert_eq!(p["key"], "demo@market", "{plan}");
@@ -1653,8 +1656,7 @@ async fn a_claude_code_plugin_is_updated_by_its_cli() {
     assert_eq!(run["env"]["DISABLE_TELEMETRY"], "1", "{run}");
     assert_eq!(run["env"]["DISABLE_AUTOUPDATER"], "1", "{run}");
     assert_eq!(
-        run["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
-        Value::Null,
+        run["env"]["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1",
         "{run}"
     );
     assert_eq!(std::fs::read_dir(h.paths.run_dir()).unwrap().count(), 0);
@@ -1879,12 +1881,19 @@ async fn a_copilot_plugin_is_updated_by_its_cli() {
     assert_eq!(u["method"], "copilotPlugin", "{plan}");
     assert_eq!(u["undo"], "none", "{plan}");
     assert_eq!(u["from"], "0.1.0", "{plan}");
-    assert_eq!(hosts(&plan), ["github.com"]);
+    // The GitHub marketplace and Copilot's `gh`: one row each.
+    assert_eq!(hosts(&plan), ["github.com", "github.com"]);
     assert_eq!(
         u["plugin"]["cleanup"],
         j!(["~/.copilot/installed-plugins/dirmkt/dplug"]),
         "{plan}"
     );
+    assert_eq!(
+        u["plugin"]["cleanupEntries"],
+        j!(["dplug@dirmkt"]),
+        "{plan}"
+    );
+    assert_eq!(u["plugin"]["cleanupMarkets"], j!(["dirmkt"]), "{plan}");
     let res = c.apply(&plan).await;
     assert_eq!(res.status, 200, "{}", res.text());
     let done = json(&res);

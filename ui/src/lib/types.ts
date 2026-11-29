@@ -187,10 +187,29 @@ export interface UpdatePlanView {
       dependencies: string[];
       bin: boolean;
     };
+    /**
+     * 手元の marketplace の写しの版が、入っている版と同じ(写しが古いこともある)。新しい版も、持ち込みうるものも
+     * acm には分からない(brings.known は偽)
+     */
+    copySame?: boolean;
+    /** CLI の設定ファイル(~ 形式)。cleanupEntries は、この enabledPlugins の項目 */
+    settings: string;
+    /**
+     * Copilot の設定にある directory の marketplace の名前(訳さない)。Copilot の CLI は、どのコマンドでも、
+     * そこから入れたプラグインの写しと enabledPlugins の項目を片付けることがある。Claude Code では空
+     */
+    cleanupMarkets: string[];
     /** Copilot の CLI が片付けうる、directory の marketplace から入れたプラグインの写し(~ 形式。最大 100 件) */
     cleanup: string[];
     /** cleanup に出しきれなかった数 */
     cleanupMore?: number;
+    /**
+     * Copilot の CLI が settings の enabledPlugins から外しうる、そのプラグインの項目(name@marketplace。最大 100 件)。
+     * 実行の後は、ここに挙げた項目が外れたときだけ注意にし、ほかの変化は cli_unexpected にする
+     */
+    cleanupEntries: string[];
+    /** cleanupEntries に出しきれなかった数 */
+    cleanupEntriesMore?: number;
   };
 }
 

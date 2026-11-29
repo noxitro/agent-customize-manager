@@ -566,7 +566,7 @@ pub fn verify(
 /// git's own ([`Paths::git_env`], writing; git looks for the repository in
 /// its working tree only, [`git::tree_env`]) or the CLIs'
 /// ([`Paths::cli_env`]), in the command's folder. Claude Code also gets
-/// `DISABLE_TELEMETRY=1` ([`CLAUDE_NO_TELEMETRY`]).
+/// [`CLAUDE_ENV`].
 pub fn env_for(paths: &Paths, cmd: &CliCommand) -> ChildEnv {
     let mut env = match &cmd.expect {
         Expect::GitFastForward { toplevel, .. } | Expect::GitResetKeep { toplevel, .. } => {
@@ -576,7 +576,7 @@ pub fn env_for(paths: &Paths, cmd: &CliCommand) -> ChildEnv {
     };
     if cmd.program == "claude" {
         env.vars.extend(
-            CLAUDE_NO_TELEMETRY
+            CLAUDE_ENV
                 .iter()
                 .map(|(k, v)| (k.to_string(), std::ffi::OsString::from(v))),
         );
@@ -585,12 +585,19 @@ pub fn env_for(paths: &Paths, cmd: &CliCommand) -> ChildEnv {
     env
 }
 
-/// What every `claude` acm starts gets on top of [`Paths::cli_env`]: no
-/// telemetry (Claude Code's own variable). The switches, the updates and
-/// their checks passed with it in a fake home (`tests/cli_real.rs`).
-/// `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is not set: it was measured
-/// there too, and is left for the person to set (docs/PLAN.md).
-pub const CLAUDE_NO_TELEMETRY: [(&str, &str); 1] = [("DISABLE_TELEMETRY", "1")];
+/// What every `claude` acm starts gets on top of [`Paths::cli_env`] (the
+/// switches of P4b, the updates of P5, and stage M through the same
+/// function): no telemetry, and no traffic Claude Code does not need
+/// (Claude Code's own variables). Measured in a fake home
+/// (`tests/cli_real.rs`, Claude Code 2.1.310): the update, `enable` and
+/// `disable` passed with each; with `DISABLE_TELEMETRY=1` alone the CLI
+/// still connected to Anthropic on 49 of 50 runs, with
+/// `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` on none of 9. The parent
+/// decided to set both (docs/PLAN.md); one entry here takes either back.
+pub const CLAUDE_ENV: [(&str, &str); 2] = [
+    ("DISABLE_TELEMETRY", "1"),
+    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+];
 
 /// Why a command of an update did not run to its end, for the screen: the
 /// runner's reason, and for git that the working tree may be left partway

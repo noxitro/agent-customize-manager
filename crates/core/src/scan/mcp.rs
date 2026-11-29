@@ -229,13 +229,19 @@ fn is_broken_userinfo(authority: &str) -> bool {
 /// `s` (a program's output) with every address in it masked
 /// ([`mask_url`]): each word with `://`, or with both `@` and `:` (git's
 /// `user@host:path`), words being split at white space and quotes. The
-/// rest is kept as it is, line breaks included.
+/// punctuation around an address (`(`, `[`, `<` before it; `)`, `]`, `>`,
+/// `,`, `.`, `;`, `:` after it, a closing bracket only when it has no
+/// opening one in the address) is kept outside the mask. The rest is kept
+/// as it is, line breaks included.
 pub fn mask_urls_in(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String| {
         if word.contains("://") || (word.contains('@') && word.contains(':')) {
-            out.push_str(&mask_url(word));
+            let (lead, core, trail) = around_address(word);
+            out.push_str(lead);
+            out.push_str(&mask_url(core));
+            out.push_str(trail);
         } else {
             out.push_str(word);
         }
@@ -251,6 +257,33 @@ pub fn mask_urls_in(s: &str) -> String {
     }
     flush(&mut word, &mut out);
     out
+}
+
+/// A word split into the punctuation before an address, the address, and
+/// the punctuation after it (see [`mask_urls_in`]).
+fn around_address(word: &str) -> (&str, &str, &str) {
+    let start = word
+        .find(|c: char| !matches!(c, '(' | '[' | '<'))
+        .unwrap_or(word.len());
+    let (lead, rest) = word.split_at(start);
+    let mut end = rest.len();
+    while let Some(c) = rest[..end].chars().next_back() {
+        let core = &rest[..end - c.len_utf8()];
+        let unopened =
+            |open: char, close: char| core.matches(open).count() < core.matches(close).count() + 1;
+        let strip = match c {
+            ',' | '.' | ';' | ':' | '>' => true,
+            ')' => unopened('(', ')'),
+            ']' => unopened('[', ']'),
+            _ => false,
+        };
+        if !strip {
+            break;
+        }
+        end -= c.len_utf8();
+    }
+    let (core, trail) = rest.split_at(end);
+    (lead, core, trail)
 }
 
 /// URL with user info removed and the query / fragment replaced by `?…` / `#…`.
@@ -410,6 +443,35 @@ pub fn summarize_with(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An address in brackets or at the end of a sentence keeps the
+    /// punctuation around it (the mask ends at the address).
+    #[test]
+    fn addresses_in_text_keep_their_punctuation() {
+        assert_eq!(mask_urls_in("(https://h/x?q=1)"), "(https://h/x?…)");
+        assert_eq!(
+            mask_urls_in("pinned in C:\\pins.json (https://u:p@pins.example/x?t=SECRET)"),
+            "pinned in C:\\pins.json (https://pins.example/x?…)"
+        );
+        assert_eq!(
+            mask_urls_in("see https://u:p@h/x?t=1. Then"),
+            "see https://h/x?…. Then"
+        );
+        assert_eq!(
+            mask_urls_in("[https://h/x#f], <https://h/y>;"),
+            "[https://h/x#…], <https://h/y>;"
+        );
+        // A bracket that belongs to the address stays in it.
+        assert_eq!(
+            mask_urls_in("(https://en.example/wiki/Foo_(bar))"),
+            "(https://en.example/wiki/Foo_(bar))"
+        );
+        assert_eq!(
+            mask_urls_in("git@github.com:o/r.git:"),
+            "github.com:o/r.git:"
+        );
+        assert_eq!(mask_urls_in("no address (here)."), "no address (here).");
+    }
 
     /// No file exists: the default for the text-only rules.
     fn name(c: &str) -> Option<String> {

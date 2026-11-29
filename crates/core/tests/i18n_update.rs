@@ -913,12 +913,19 @@ fn the_view_has_the_shape_of_types_ts() {
             dependencies: vec!["left-pad".into()],
             bin: true,
         },
+        copy_same: true,
+        settings: "~/.copilot/settings.json".into(),
+        cleanup_markets: vec!["dirmkt".into()],
         cleanup: (0..display::MAX_FOLDER_PATHS + 2)
             .map(|i| format!("~/.copilot/installed-plugins/dirmkt/p{i}"))
+            .collect(),
+        cleanup_entries: (0..display::MAX_FOLDER_PATHS + 3)
+            .map(|i| format!("p{i}@dirmkt"))
             .collect(),
     });
     let v = serde_json::to_value(display::view(&paths, &plan)).unwrap();
     assert_eq!(v["update"]["plugin"]["cleanupMore"], 2, "{v:#}");
+    assert_eq!(v["update"]["plugin"]["cleanupEntriesMore"], 3, "{v:#}");
     let mut rust = BTreeSet::new();
     json_keys(&v["update"], &mut rust);
     let ts = ts_keys();

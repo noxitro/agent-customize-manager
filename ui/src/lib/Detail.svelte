@@ -136,7 +136,8 @@
   /**
    * 操作の欄の注意: 更新するときは取得して見せること(git は、確認の画面を開くと git がコミットを取得して
    * .git に書くこと。公式の CLI は、確認の画面で実行するコマンド・持ち込まれうるもの・接続先を先に見せること。
-   * 新しい版を確かめていなければ、すでに最新なら CLI は何も変えないことも添える)、確認するときは通信の予告
+   * 新しい版を確かめていなければ、すでに最新なら CLI は何も変えないこと(Copilot は、版が同じでも中身を入れ替える
+   * ことがあること)も添える)、確認するときは通信の予告
    */
   const updNote = $derived.by(() => {
     if (!updButton || checking === 'this') return '';
@@ -144,7 +145,9 @@
     if (!applyable) return tx(asset.updateInfo?.network);
     if (m === 'git') return t('detail.updateNoteGit');
     if (isCliMethod(m)) {
-      return asset.update === 'available' ? t('detail.updateNoteCli') : `${t('detail.updateNoteCli')}${t('sep.sentence')}${t('detail.cliNoop')}`;
+      // Copilot の CLI は、版が同じでもプラグインの中身を入れ替えることがある(何も変えない、とは言わない)
+      const noop = t(m === 'copilotPlugin' ? 'detail.cliNoopCopilot' : 'detail.cliNoop');
+      return asset.update === 'available' ? t('detail.updateNoteCli') : `${t('detail.updateNoteCli')}${t('sep.sentence')}${noop}`;
     }
     return t('detail.updateNote');
   });

@@ -386,6 +386,11 @@ pub enum Expect {
         /// (`crate::update::plugins::record_of`): the CLI is not started
         /// once it changed.
         record: String,
+        /// Copilot: the `enabledPlugins` entries of plugins from directory
+        /// marketplaces that the confirmation named as entries its CLI may
+        /// take out. Only these may go (a caution); any other change of
+        /// `enabledPlugins` is unexpected. Empty for Claude Code.
+        cleanup: Vec<String>,
     },
     /// `git merge --ff-only` (P5): `HEAD` of `toplevel` moves from `from`
     /// to `to` on `branch`.
@@ -432,6 +437,7 @@ impl Expect {
                 installed,
                 settings,
                 record,
+                cleanup,
             } => {
                 put(b"plugin-update");
                 put(harness.as_str().as_bytes());
@@ -439,6 +445,10 @@ impl Expect {
                 put(normalize(installed).as_bytes());
                 put(normalize(settings).as_bytes());
                 put(record.as_bytes());
+                for e in cleanup {
+                    put(b"cleanup");
+                    put(e.as_bytes());
+                }
             }
             Expect::GitFastForward {
                 toplevel,
@@ -2125,10 +2135,21 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
         }
         specs.push(spec);
     }
-    // An update's starting state (nothing is started when it changed).
+    // An update's starting state (nothing is started when it changed). A
+    // switch started in `~/.acm/run` needs it to be acm's empty folder, as
+    // an update does.
+    let run_dir = paths.run_dir();
+    let in_run_dir = |cmd: &CliCommand| {
+        cmd.cwd
+            .as_ref()
+            .is_some_and(|c| crate::update::names::same(c, &run_dir))
+    };
     let mut befores = Vec::new();
     for cmd in &plan.commands {
         befores.push(if cmd.expect.is_switch() {
+            if in_run_dir(cmd) {
+                crate::update::plugins::run_dir_ready(paths).map_err(WriteError::Unsupported)?;
+            }
             None
         } else {
             Some(crate::update::precheck(paths, cmd)?)
@@ -2297,6 +2318,13 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
                 ),
                 summary,
             ));
+        }
+        // What the CLI left where it started (a caution, as for an update).
+        if in_run_dir(cmd)
+            && let Some(n) = crate::update::plugins::run_dir_left(paths)
+            && !notes.contains(&n)
+        {
+            notes.push(n);
         }
     }
     // What the CLIs actually wrote is what acm "left" (for a later restore).

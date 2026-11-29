@@ -308,8 +308,13 @@ test(`プラグイン: ${REAL_CLI ? '本物の' : '代役の'} claude を偽 HOM
   await expect(dialog.locator('.cmds code')).toHaveText('claude plugin disable demo@market --scope user --json');
   // 実際に起動するファイル(~ 表記)と、それを動かすプログラム。サーバーが runner を分けて返しても、
   // 1 つの文字列で返しても、同じ見た目になること
-  if (REAL_CLI) await expect(dialog.locator('.cmds .resolved .path')).toContainText('claude');
-  else await expect(dialog.locator('.cmds .resolved')).toHaveText(/~\/stub-bin\/node_modules\/stub\/claude\.js\(.+node\.exe で実行\)$/);
+  if (REAL_CLI) await expect(dialog.locator('.cmds .resolved .path').first()).toContainText('claude');
+  else await expect(dialog.locator('.cmds .resolved').first()).toHaveText(/~\/stub-bin\/node_modules\/stub\/claude\.js\(.+node\.exe で実行\)$/);
+  // 切り替えも、更新と同じく acm の空のフォルダー(~/.acm/run)で CLI を動かす
+  await expect(dialog.locator('.cmds .resolved').filter({ hasText: '作業フォルダー' }).locator('.path')).toHaveText('~/.acm/run');
+  await expect(
+    dialog.getByText('作業フォルダーは、acm が用意した空のフォルダーです(どのプロジェクトのフォルダーでも CLI を動かさないため)。', { exact: true }),
+  ).toBeVisible();
   await expect(dialog.getByText('予想(CLI が書き換えます)')).toBeVisible();
   // CLI の計画は、外部のプログラムを動かすことを主ボタンの名前で言う
   await dialog.getByRole('button', { name: 'CLI で無効にする', exact: true }).click();
