@@ -8,6 +8,8 @@
 // 段 2 の git の更新(断る理由・確認の画面・早送り・git が止めた失敗・reset --keep の取り消し)も通す。
 // 段 3 の公式の CLI でのプラグインの更新(確認の画面・更新した・すでに最新・承認の要るコマンド・Copilot の片付け・
 // 戻せない記録)も、代役の CLI で通す。
+// marketplace の管理(段 M。パネル・追加のフォーム・入力の誤り・確認の画面・適用・削除・Copilot への問い合わせ・
+// Copilot の依存の拒否・戻せない記録・掲載の絞り込み)も、代役の CLI で通す。
 // GitHub は 127.0.0.1 の代役(どのテストの acm.exe も ACM_TEST_GITHUB_BASE でそこへ向ける)。git の作業ツリーは
 // 偽 HOME の中で、リモートは偽 HOME の中の bare リポジトリ(準備の git は隔離した環境で動かす)。
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -20,11 +22,16 @@ import {
   REAL_CLI,
   Repo,
   addClaudeUpdatable,
+  addClaudeMarket,
+  addCopilotConfigMarket,
+  addCopilotMarket,
   addCopilotUpdatable,
   addGitSkill,
+  addMarketFolder,
   addOldBackup,
   addPlugin,
   cleanUp,
+  cliCalls,
   installSkill,
   lockEntry,
   lockFile,
@@ -616,5 +623,106 @@ test('英語の画面: プラグインの CLI での更新(確認の画面・更
   await page.keyboard.press('Escape');
   await expect(list).toBeHidden();
 
+  await stopAcm(page, acm!.proc, 'en');
+});
+
+// ---- marketplace の管理(P5 の段 M) -----------------------------------------------------------------
+
+test('英語の画面: marketplace の管理(パネル・追加・削除・Copilot への問い合わせ・拒否・戻せない記録)で日本語が出ない', async ({ page }) => {
+  test.skip(REAL_CLI, '代役の CLI で確かめる');
+  test.setTimeout(120_000);
+  // beforeEach の読めない Codex の設定が、Codex の群の読み取りエラー(サーバーの文)になる
+  addClaudeMarket(home, 'tools', ['tool-a'], ['tool-a']);
+  addCopilotMarket(home, 'deps-tools');
+  addCopilotConfigMarket(home, 'team-tools');
+  const added = addMarketFolder(home, 'e2e-add', ['hello']);
+  await page.goto(acm!.url);
+  await page.getByRole('button', { name: 'Explore' }).click();
+  await page.getByRole('tab', { name: /Plugins/ }).click();
+  await noJapanese(page, 'explore plugins');
+  await page.getByRole('button', { name: 'Manage marketplaces', exact: true }).click();
+  const mkt = page.getByRole('dialog', { name: 'Manage marketplaces' });
+  await expect(mkt.getByRole('heading', { name: 'Manage marketplaces' })).toBeFocused();
+  const group = (h: string) => mkt.locator(`section[aria-labelledby="mkt-g-${h}"]`);
+  const row = (h: string, name: string) =>
+    group(h)
+      .locator('li.row')
+      .filter({ has: page.getByRole('heading', { name, exact: true }) });
+  await expect(row('claude', 'tools')).toBeVisible();
+  await noJapanese(page, 'marketplaces panel');
+
+  // 追加のフォームと入力の誤り
+  await group('claude').getByRole('button', { name: 'Add… (Claude Code)' }).click();
+  const source = mkt.getByLabel('Source', { exact: true });
+  await noJapanese(page, 'add form');
+  await source.press('Enter');
+  await expect(mkt.locator('#mkt-err-claude')).not.toBeEmpty();
+  await noJapanese(page, 'empty source');
+  await source.fill('file:///C:/x');
+  await source.press('Enter');
+  await expect(mkt.locator('#mkt-err-claude')).toContainText('file://');
+  await noJapanese(page, 'refused source');
+
+  // 追加の確認 → 適用
+  await source.fill(added);
+  await source.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: 'Add the marketplace “e2e-add” to Claude Code' })).toBeFocused();
+  await noJapanese(page, 'add plan');
+  expect(cliCalls(home)).toEqual([]);
+  await dialog.getByRole('button', { name: 'Add with the CLI', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Applied' })).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByRole('button', { name: 'Undo the addition' })).toBeVisible();
+  await noJapanese(page, 'added');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(mkt.getByRole('status').filter({ hasText: 'Added “e2e-add”' })).toBeAttached();
+  await noJapanese(page, 'panel after the addition');
+
+  // 依存のある削除
+  await row('claude', 'tools').getByRole('button', { name: 'Remove “tools” (opens a confirmation)' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Remove the marketplace “tools” from Claude Code' })).toBeFocused();
+  await noJapanese(page, 'remove plan');
+  await dialog.getByRole('button', { name: 'Remove with the CLI', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Applied' })).toBeVisible({ timeout: 60_000 });
+  await noJapanese(page, 'removed');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+
+  // Copilot への問い合わせ
+  await group('copilot').getByRole('button', { name: 'Ask Copilot for its list' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Ask Copilot for its list of marketplaces' })).toBeFocused();
+  await noJapanese(page, 'list plan');
+  await dialog.getByRole('button', { name: 'Ask Copilot', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Applied' })).toBeVisible({ timeout: 60_000 });
+  await noJapanese(page, 'listed');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(row('copilot', 'team-tools')).toContainText('Only in Copilot’s list');
+  await noJapanese(page, 'panel with Copilot’s list');
+
+  // Copilot の依存の拒否
+  await row('copilot', 'deps-tools').getByRole('button', { name: 'Remove “deps-tools” (opens a confirmation)' }).click();
+  await dialog.getByRole('button', { name: 'Remove with the CLI', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Could not apply' })).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByRole('alert')).toContainText('copilot plugin marketplace remove --force deps-tools');
+  await noJapanese(page, 'refused by Copilot');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await page.keyboard.press('Escape');
+  await expect(mkt).toBeHidden();
+
+  // バックアップ: marketplace の記録の題名と、戻せない理由
+  await page.getByRole('button', { name: 'Backups' }).click();
+  const list = page.getByRole('dialog', { name: 'Backups' });
+  await expect(list.getByText('Remove the marketplace “tools” from Claude Code', { exact: true })).toBeVisible();
+  await noJapanese(page, 'backups with marketplace operations');
+  await page.keyboard.press('Escape');
+  await expect(list).toBeHidden();
+
+  // 掲載の絞り込み
+  await page.getByRole('button', { name: 'Manage marketplaces', exact: true }).click();
+  await row('claude', 'e2e-add').getByRole('button', { name: 'Show listings (1) of “e2e-add”' }).click();
+  await expect(mkt).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Remove the filter “Marketplace: e2e-add”' })).toBeVisible();
+  await noJapanese(page, 'listings of a marketplace');
+
+  expect(gh.seen()).toEqual([]);
   await stopAcm(page, acm!.proc, 'en');
 });

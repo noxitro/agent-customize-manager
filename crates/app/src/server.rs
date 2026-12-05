@@ -448,7 +448,8 @@ impl RunningServer {
 /// Starts serving on `listener` (which must be bound to 127.0.0.1). `paths`
 /// is the home the asset scan reads. The updates ask GitHub itself, except
 /// in a debug build that `main` pointed at a local stand-in
-/// ([`use_test_github`]).
+/// ([`use_test_github`]); the marketplace of such a build asks no one
+/// outside this PC either.
 pub async fn start(
     listener: TcpListener,
     relaunch_secret: String,
@@ -457,12 +458,20 @@ pub async fn start(
 ) -> std::io::Result<RunningServer> {
     #[allow(unused_mut)]
     let mut options = Options::default();
+    #[allow(unused_mut)]
+    let mut policy = Policy::production();
     #[cfg(debug_assertions)]
     match TEST_GITHUB.get().copied() {
         Some(Some(port)) => {
-            log::warn!("テスト用に、GitHub の代わりに 127.0.0.1:{port} へ問い合わせます");
+            log::warn!(
+                "テスト用に、GitHub の代わりに 127.0.0.1:{port} へ問い合わせます(探索の掲載元には問い合わせません)"
+            );
             options.github = Some(GithubBase::at(&format!("http://127.0.0.1:{port}")));
             options.github_policy = Some(Policy::loopback_for_tests(port));
+            // The marketplace asks https addresses only, so this refuses all
+            // of them before connecting: the e2e tests of the Browse screen
+            // stay on this PC.
+            policy = Policy::loopback_for_tests(port);
         }
         Some(None) => log::warn!(
             "{TEST_GITHUB_ENV} を無視しました(ACM_HOME を設定したときの http://127.0.0.1:<ポート> だけを使います)"
@@ -474,7 +483,7 @@ pub async fn start(
         relaunch_secret,
         idle_timeout,
         paths,
-        Policy::production(),
+        policy,
         options,
     )
     .await
@@ -496,8 +505,9 @@ static TEST_GITHUB: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new(
 /// [`TEST_GITHUB_ENV`], when acm runs on a fake home (`acm_home`, the value
 /// of `ACM_HOME`); `main` calls it with the environment before anything
 /// starts, once. `true` when it was accepted. Only `http://127.0.0.1:<port>`
-/// is: the network policy of the updates is then that port and nothing
-/// else (the marketplace keeps its own).
+/// is: the network policy of the updates and of the marketplace is then
+/// that port and nothing else (the marketplace's own addresses are https,
+/// so it reads only what is on this PC and in acm's cache).
 #[cfg(debug_assertions)]
 pub fn use_test_github(
     acm_home: Option<std::ffi::OsString>,

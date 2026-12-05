@@ -6,6 +6,8 @@
 // 更新(P5)の e2e のために、GitHub の代役(GithubStandIn。acm には debug ビルドの ACM_TEST_GITHUB_BASE で
 // 向ける)と、隔離した環境で動かす git(GitSetup)も置く。段 3 の公式の CLI でのプラグインの更新は、代役の CLI が
 // 偽 HOME の記録を書き換える(addClaudeUpdatable・addCopilotUpdatable で置き、cliCalls・cliRuns で起動を数える)。
+// 段 M の marketplace の追加と削除は、代役の claude・copilot・codex が偽 HOME の記録を書き換える
+// (addMarketFolder・addClaudeMarket・addCopilotMarket・addCopilotConfigMarket で置く)。
 import { expect, type Page } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -194,6 +196,74 @@ export function copilotVersion(home: string, name: string): string | undefined {
   return readJson<{ version?: string }>(join(home, '.copilot/installed-plugins', COPILOT_MARKET, name, 'plugin.json'), {}).version;
 }
 
+// ---- marketplace(段 M) -------------------------------------------------------------------------
+
+/** 手元の marketplace の manifest の場所(ハーネスごと。代役の CLI と acm が読む場所) */
+const MANIFEST: Record<'claude' | 'copilot' | 'codex', string> = {
+  claude: '.claude-plugin/marketplace.json',
+  copilot: '.github/plugin/marketplace.json',
+  codex: '.agents/plugins/marketplace.json',
+};
+
+/**
+ * 偽 HOME の sources/<name> に、プラグイン plugins を載せた手元の marketplace のフォルダーを置き、
+ * その絶対パスを返す(追加のフォームに入れる取得元)
+ */
+export function addMarketFolder(home: string, name: string, plugins: string[], harness: 'claude' | 'copilot' | 'codex' = 'claude'): string {
+  const dir = join(home, 'sources', name);
+  writeJson(join(dir, MANIFEST[harness]), {
+    name,
+    owner: { name: 'e2e-owner' },
+    plugins: plugins.map((p) => ({ name: p, source: `./plugins/${p}`, description: `The ${p} plugin` })),
+  });
+  return dir;
+}
+
+/**
+ * Claude Code に directory の marketplace name を登録しておく(known_marketplaces.json と settings.json の宣言)。
+ * installed の各プラグインは user の範囲で入れて有効にする(削除で外れるプラグイン)
+ */
+export function addClaudeMarket(home: string, name: string, plugins: string[], installed: string[] = []) {
+  const dir = addMarketFolder(home, name, plugins);
+  const c = join(home, '.claude');
+  const source = { source: 'directory', path: dir };
+  const known = join(c, 'plugins/known_marketplaces.json');
+  const km = readJson<Record<string, unknown>>(known, {});
+  km[name] = { source, installLocation: dir, lastUpdated: '2026-11-20T10:00:00.000Z' };
+  writeJson(known, km);
+  const settings = join(c, 'settings.json');
+  const s = readJson<{ enabledPlugins?: Record<string, boolean>; extraKnownMarketplaces?: Record<string, unknown> }>(settings, {});
+  s.extraKnownMarketplaces = { ...s.extraKnownMarketplaces, [name]: { source } };
+  const file = join(c, 'plugins/installed_plugins.json');
+  const ip = readJson<{ version: number; plugins: Record<string, unknown> }>(file, { version: 2, plugins: {} });
+  for (const p of installed) {
+    const key = `${p}@${name}`;
+    const at = join(c, 'plugins/cache', name, p, '1.0.0');
+    writeJson(join(at, '.claude-plugin/plugin.json'), { name: p, version: '1.0.0', description: `The ${p} plugin` });
+    ip.plugins[key] = [{ scope: 'user', installPath: at, version: '1.0.0' }];
+    s.enabledPlugins = { ...s.enabledPlugins, [key]: true };
+  }
+  writeJson(file, ip);
+  writeJson(settings, s);
+}
+
+/** Copilot の settings.json に directory の marketplace name を登録しておく */
+export function addCopilotMarket(home: string, name: string, plugins: string[] = []) {
+  const dir = addMarketFolder(home, name, plugins, 'copilot');
+  const settings = join(home, '.copilot/settings.json');
+  const s = readJson<{ extraKnownMarketplaces?: Record<string, unknown> }>(settings, {});
+  s.extraKnownMarketplaces = { ...s.extraKnownMarketplaces, [name]: { source: { source: 'directory', path: dir } } };
+  writeJson(settings, s);
+}
+
+/**
+ * 代役の Copilot の「config.json にだけある古い登録」name を置く(acm は config.json を読まない。一覧を
+ * 問い合わせると出る)。偽 HOME の中の値だけで、テストはこのファイルの中身を出力しない
+ */
+export function addCopilotConfigMarket(home: string, name: string) {
+  writeJson(join(home, '.copilot/config.json'), { marketplaces: { [name]: { source: 'github', repo: `owner/${name}` } } });
+}
+
 /** acm の Snap::digest と同じ値(sha256 の 16 進) */
 function digest(kind: 'absent' | 'file', bytes = ''): string {
   const h = createHash('sha256');
@@ -298,7 +368,7 @@ const fs = require('fs');
 const path = require('path');
 const exts = (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map((e) => e.toLowerCase());
 const found = {};
-for (const name of ['claude', 'copilot', 'git']) {
+for (const name of ['claude', 'copilot', 'codex', 'git']) {
   found[name] = [];
   for (const d of (process.env.PATH || '').split(';').filter(Boolean)) {
     for (const e of [...exts, '.ps1', '']) {
@@ -313,11 +383,11 @@ fs.writeFileSync(path.join(__dirname, 'child-env.json'), JSON.stringify({ path: 
 `;
 
 /**
- * 代役の claude と copilot(crates/core/tests/cli_stub/stub.js)を偽 HOME の中に置き、acm.exe の PATH を
+ * 代役の claude・copilot・codex(crates/core/tests/cli_stub/stub.js)を偽 HOME の中に置き、acm.exe の PATH を
  * 「代役のフォルダー; node のフォルダー; Git の cmd フォルダー」だけにする。本物の CLI は見つからない
- * (update.spec.ts が、acm の子の環境で確かめる)。
+ * (update.spec.ts が、acm の子の環境で確かめる)。codex: false なら codex の代役を置かない(CLI が無い表示)。
  */
-function stubPath(home: string): string {
+function stubPath(home: string, codex = true): string {
   const bin = join(home, 'stub-bin');
   // 'use strict' の行の直後で probe.js を読み込む(代役の振る舞いはそのまま)
   const stub = readFileSync(STUB_JS, 'utf8');
@@ -325,7 +395,7 @@ function stubPath(home: string): string {
   if (!strict.test(stub)) throw new Error("stub.js has no 'use strict' line");
   const probed = stub.replace(strict, (m) => `${m}require('./probe.js');\n`);
   write(join(bin, 'node_modules/stub/probe.js'), PROBE);
-  for (const name of ['claude', 'copilot']) {
+  for (const name of codex ? ['claude', 'copilot', 'codex'] : ['claude', 'copilot']) {
     write(join(bin, 'node_modules/stub', `${name}.js`), probed);
     write(join(bin, `${name}.cmd`), npmShim(`node_modules\\stub\\${name}.js`));
   }
@@ -362,7 +432,7 @@ export function cliRuns(home: string): CliRun[] {
 }
 
 /** 代役が最後に書いた、子の環境の記録(PROBE) */
-export function childEnv(home: string): { path: string; found: Record<'claude' | 'copilot' | 'git', string[]> } | null {
+export function childEnv(home: string): { path: string; found: Record<'claude' | 'copilot' | 'codex' | 'git', string[]> } | null {
   const p = join(home, 'stub-bin/node_modules/stub/child-env.json');
   return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
 }
@@ -378,8 +448,13 @@ export interface Acm {
 }
 
 export interface AcmOptions {
-  /** 更新の確認と計画で、GitHub の代わりに問い合わせる代役(http://127.0.0.1:<ポート>) */
+  /**
+   * 更新の確認と計画で、GitHub の代わりに問い合わせる代役(http://127.0.0.1:<ポート>)。渡すと、debug の
+   * acm.exe の探索(marketplace の一覧)も外へ問い合わせない
+   */
   github?: string;
+  /** false なら codex の代役を置かない(「codex の CLI が見つからない」の表示) */
+  codex?: boolean;
 }
 
 /** acm.exe に渡す環境(偽 HOME・代役の PATH・GitHub の代役) */
@@ -393,7 +468,7 @@ export function acmEnv(home: string, opts: AcmOptions = {}): NodeJS.ProcessEnv {
   if (!REAL_CLI) {
     // 大文字小文字の違う Path が残らないように、PATH は 1 つにする
     unset(env, 'PATH');
-    env.PATH = stubPath(home);
+    env.PATH = stubPath(home, opts.codex !== false);
   }
   return env;
 }
