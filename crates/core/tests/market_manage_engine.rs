@@ -248,8 +248,10 @@ fn a_marketplace_command_runs_in_its_folder_with_its_environment() {
         v["GIT_CEILING_DIRECTORIES"].as_str().map(PathBuf::from),
         Some(h.paths.state_dir())
     );
-    // (`CLAUDE_CONFIG_DIR` is not in `runs.log`: the removals of
-    // `market_manage_claude.rs` rewrite the fake home through it.)
+    assert_eq!(
+        v["CLAUDE_CONFIG_DIR"].as_str().map(PathBuf::from),
+        Some(h.paths.claude_dir())
+    );
     // The files acm read stay as they were (nothing is put back either).
     assert_eq!(fs::read(&settings).unwrap(), b"{\"enabledPlugins\":{}}");
     assert_eq!(fs::read(&known).unwrap(), record);
@@ -823,10 +825,12 @@ fn market_plan_requests_on_the_wire() {
 }
 
 /// Making a plan: only Copilot is asked for its list, only the three
-/// harnesses are managed, and the skeletons make no plan yet (Claude Code's
-/// plans are in `market_manage_claude.rs`). Nothing is started.
+/// harnesses are managed, and a source the input check refuses answers with
+/// its own code (each harness's plans are in `market_manage_claude.rs`,
+/// `market_manage_copilot.rs` and `market_manage_codex.rs`). Nothing is
+/// started.
 #[test]
-fn plans_are_refused_until_their_unit_is_in() {
+fn only_the_three_harnesses_are_managed() {
     let h = home();
     let scan = acm_core::scan::scan(&h.paths);
     let plan_of = |req: MarketPlanRequest| manage::plan(&h.paths, &scan, &req, None).unwrap_err();
@@ -844,20 +848,15 @@ fn plans_are_refused_until_their_unit_is_in() {
         marketplace_id: "0123456789abcdef".into(),
     });
     assert!(e.problem().message().en().contains("Strata"), "{e}");
-    for harness in [HarnessId::Copilot, HarnessId::Codex] {
+    for harness in manage::HARNESSES {
         let e = plan_of(MarketPlanRequest::Add {
             harness,
-            source: "owner/repo".into(),
+            source: "file:///x".into(),
             git_ref: None,
         });
-        assert_eq!(e.code(), "unsupported", "{harness:?}");
-        assert!(e.problem().message().en().contains("does not support"));
+        assert_eq!(e.code(), "market_source_invalid", "{harness:?}: {e}");
     }
-    let e = plan_of(MarketPlanRequest::List {
-        harness: HarnessId::Copilot,
-    });
-    assert!(e.problem().message().en().contains("does not support"));
-    // A source the input check refuses answers with the code of a bad source.
+    // The same code straight from the input check.
     let fs = acm_core::safefs::SafeFs::new(&h.paths);
     let e = manage::source::parse(&h.paths, &fs, HarnessId::Claude, "file:///x", None).unwrap_err();
     assert_eq!(e.code, MarketCode::SourceInvalid);
@@ -866,10 +865,6 @@ fn plans_are_refused_until_their_unit_is_in() {
     assert!(!h.started());
 }
 
-// ---- the outcome and the codes ----------------------------------------------------------
-
-/// An update's outcome keeps the shape of P5 on the wire; a marketplace's
-/// adds its name, its row's id and how to add it again.
 #[test]
 fn the_outcome_keeps_the_shape_of_an_update() {
     let o: Outcome = UpdateOutcome {

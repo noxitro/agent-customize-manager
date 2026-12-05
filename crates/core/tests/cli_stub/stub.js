@@ -118,6 +118,10 @@ for (const name of [
   'SSH_ASKPASS_REQUIRE',
   'GIT_CEILING_DIRECTORIES',
   'GIT_CONFIG_NOSYSTEM',
+  'CLAUDE_CONFIG_DIR',
+  'COPILOT_HOME',
+  'COPILOT_CACHE_HOME',
+  'CODEX_HOME',
 ]) {
   seen[name] = process.env[name] ?? null;
 }
