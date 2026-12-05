@@ -7,7 +7,7 @@
 //!
 //! | plan | commands (time limit) |
 //! |---|---|
-//! | add | `add <source>[#ref]` (180 s), then a check: `list --json` (45 s) |
+//! | add | `add <source>[#ref]` (180 s), then, if needed, a check: `list --json` (45 s) |
 //! | remove, no plugins | `remove <name>` (90 s) |
 //! | remove with plugins | a check: `plugin list --json` (45 s), then `remove --force <name>` (90 s) |
 //! | remove a row only the list has | `remove <name>` (90 s), then a check: `list --json` (45 s) |
@@ -16,8 +16,10 @@
 //! `--force` is given only when the files say plugins are installed, and the
 //! confirmation lists them: the check before it stops the removal (`stale`)
 //! when Copilot counts another set (stage M's decision P1-3). The check after
-//! an addition matters only when `settings.json` did not get the entry (P1-4:
-//! Copilot then recorded it in its `config.json`, which acm never reads).
+//! an addition is run only when `settings.json` did not get the entry (P1-4:
+//! Copilot then recorded it in its `config.json`, which acm never reads); once
+//! the file shows the addition, the engine skips it
+//! ([`Verified::checks_not_needed`]).
 //!
 //! Everything is checked by value against `~/.copilot/settings.json`, read
 //! with comments allowed (the CLI rewrites the file and drops them: the
@@ -1255,6 +1257,7 @@ fn done(o: Outcome) -> Verified {
     Verified {
         notes: Vec::new(),
         outcome: Some(o),
+        checks_not_needed: false,
     }
 }
 
@@ -1284,6 +1287,7 @@ fn verify_add(
             v.outcome = markets(&c.before)
                 .find(|(_, e)| records(e, spec))
                 .map(|(name, _)| outcome(OutcomeKind::AlreadyAdded, name));
+            v.checks_not_needed = v.outcome.is_some();
             return Ok(v);
         }
         [(name, entry)] => {
@@ -1324,11 +1328,12 @@ fn verify_add(
         o.marketplace_id = Some(catalogs::row_id(HarnessId::Copilot, chosen));
     }
     v.outcome = Some(o);
+    v.checks_not_needed = true;
     Ok(v)
 }
 
-/// The check after an addition: the list decides only when `settings.json`
-/// has no entry of the source (P1-4).
+/// The check after an addition, run when `settings.json` got no entry: the
+/// list decides (P1-4).
 fn verify_add_check(
     c: &Compared,
     m: &MarketExpect,
@@ -1336,6 +1341,7 @@ fn verify_add_check(
     out: &RunOutput,
 ) -> Result<Verified, WriteError> {
     c.only(&c.new_markets(), &[])?;
+    // Written between the two commands: the file shows it after all.
     if markets(&c.after).any(|(_, e)| records(e, spec)) {
         return Ok(Verified::default());
     }

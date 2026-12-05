@@ -34,11 +34,9 @@ use sha2::{Digest, Sha256};
 use crate::cli::{RunError, RunOutput};
 use crate::market::catalogs::{self, through_link};
 use crate::market::model::{MarketSourceKind, Marketplace, MarketplaceLayer, MarketplaceSource};
-use crate::market::text::line;
 use crate::model::{AssetsResponse, CliState, HarnessId, MarketCode, Scope};
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs, normalize};
-use crate::scan::mcp::mask_urls_in;
 use crate::scan::util::{Display, mask_user_dirs, strip_verbatim};
 use crate::text::update::plugin_plan as pp;
 use crate::text::{Text, common};
@@ -62,8 +60,6 @@ const ADD_TIMEOUT: Duration = Duration::from_secs(180);
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Largest `config.toml` and manifest read.
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
-/// Characters of a CLI's message kept in a sentence.
-const MAX_MESSAGE: usize = 400;
 /// Where Codex asks for the account's settings when signed in (its default
 /// backend; what it asks there was not measured).
 const CODEX_BACKEND: &str = "chatgpt.com";
@@ -79,36 +75,6 @@ const SIGN_IN_MARKS: [&str; 9] = [
     "returned error: 401",
     "returned error: 403",
 ];
-
-/// Sentences of Codex alone (the shared ones are in [`words`]).
-mod say {
-    use crate::text;
-    use crate::text::Text;
-
-    pub fn cli_missing_add() -> Text {
-        text!(
-            "codex の CLI が見つからないため、acm からは追加できません。codex が PATH にあれば、ターミナルで codex plugin marketplace add を使って追加できます",
-            "acm cannot add it because the codex CLI was not found. With codex on PATH, you can add it from a terminal with codex plugin marketplace add"
-        )
-    }
-
-    /// `message` is the CLI's own, masked.
-    pub fn failed(message: &str) -> Text {
-        text!(
-            "Codex が失敗を返しました: {message}",
-            "Codex reported a failure: {message}",
-            message = message,
-        )
-    }
-
-    pub fn unreadable_after(file: &str) -> Text {
-        text!(
-            "codex の実行後に {file} を読めませんでした",
-            "Could not read {file} after running codex",
-            file = file,
-        )
-    }
-}
 
 /// `p` for the person: the `~` form, user folder names hidden.
 fn shown(paths: &Paths, p: &Path) -> String {
@@ -425,7 +391,7 @@ fn plan_add(
 ) -> Result<Plan, WriteError> {
     let fs = SafeFs::new(paths);
     let spec = source::parse(paths, &fs, HARNESS, input, git_ref)?;
-    cli_ready(cli, say::cli_missing_add())?;
+    cli_ready(cli, words::reason::codex_cli_missing_add())?;
     let config = read_config(paths, &fs)?;
     // Known for a folder; a remote one is named by the CLI.
     let name = spec.name().map(str::to_string);
@@ -660,10 +626,7 @@ fn error_message(stderr: &str) -> Option<String> {
 /// The CLI did not end with 0.
 fn failed(paths: &Paths, m: &MarketExpect, out: &RunOutput) -> WriteError {
     let reason = match (error_message(&out.stderr), out.code) {
-        (Some(message), _) => {
-            let message = mask_user_dirs(&mask_urls_in(&home_shown(paths, &message)));
-            say::failed(&line(&message, MAX_MESSAGE))
-        }
+        (Some(message), _) => words::fail::codex(&home_shown(paths, &message)),
         (None, Some(code)) => pp::exit_code(PROGRAM, code),
         (None, None) => pp::exit_none(PROGRAM),
     };
@@ -753,6 +716,7 @@ fn verified(kind: OutcomeKind, name: &str, readd: Option<Readd>) -> Verified {
             marketplace_id: Some(catalogs::row_id(HARNESS, name)),
             readd,
         }),
+        checks_not_needed: false,
     }
 }
 
@@ -790,7 +754,7 @@ pub fn verify(
         .to_string();
     let fs = SafeFs::new(paths);
     let config = paths.codex_config();
-    let unreadable = || unexpected(say::unreadable_after(&shown(paths, &config)));
+    let unreadable = || unexpected(words::fail::codex_unreadable_after(&shown(paths, &config)));
     let now = match fs.read_all(&config, MAX_BYTES) {
         Ok(b) => parse_config(&b).ok_or_else(unreadable)?,
         Err(ReadError::NotFound) => toml::Table::new(),
@@ -904,19 +868,6 @@ pub fn run_failed(paths: &Paths, cmd: &CliCommand, m: &MarketExpect, e: &RunErro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::has_japanese;
-
-    #[test]
-    fn the_sentences_read_in_both_languages() {
-        for t in [
-            say::cli_missing_add(),
-            say::failed("x"),
-            say::unreadable_after("~/.codex/config.toml"),
-        ] {
-            assert!(has_japanese(t.ja()), "{}", t.ja());
-            assert!(!has_japanese(t.en()), "{}", t.en());
-        }
-    }
 
     #[test]
     fn the_answer_is_the_object_the_output_ends_with() {

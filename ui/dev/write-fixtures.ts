@@ -1696,9 +1696,10 @@ export function makeMarketPlan(body: Record<string, unknown>, mode: string | nul
     const kept = harness === 'codex';
     req = { harness, action: 'remove', marketplaceId: row.id };
     title = text(`${H} から marketplace「${row.name}」を削除する`, `Remove the marketplace “${row.name}” from ${H}`);
+    // サーバーと同じ順: --force の前に plugin list で確かめる。依存の無い削除には確かめが無い
     commands = [
-      marketCommand(harness, ['plugin', 'marketplace', 'remove', row.name, ...(force ? ['--force'] : [])]),
-      ...(harness === 'copilot' ? [marketCommand('copilot', ['plugin', 'list', '--json'], 'check')] : []),
+      ...(force ? [marketCommand('copilot', ['plugin', 'list', '--json'], 'check')] : []),
+      marketCommand(harness, ['plugin', 'marketplace', 'remove', ...(force ? ['--force'] : []), row.name]),
     ];
     view = {
       ...base,

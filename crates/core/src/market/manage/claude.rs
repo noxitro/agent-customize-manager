@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::cli::RunOutput;
 use crate::market::catalogs;
 use crate::market::model::{MarketSourceKind, Marketplace, MarketplaceLayer, MarketplaceSource};
-use crate::market::text::{github_repo_of, line};
+use crate::market::text::github_repo_of;
 use crate::model::{AssetsResponse, CliState, HarnessId, MarketCode, Scope};
 use crate::paths::Paths;
 use crate::safefs::{SafeFs, normalize};
@@ -1047,16 +1047,6 @@ fn same_source(record: &Value, spec: &SourceSpec) -> bool {
     same && of("ref") == spec.git_ref()
 }
 
-/// A marketplace Claude Code had without a declaration, asked for again and
-/// declared now.
-fn declaration_added(name: &str) -> Text {
-    crate::text!(
-        "設定(settings.json)の extraKnownMarketplaces に「{name}」の宣言が足されました",
-        "A declaration of “{name}” was added to extraKnownMarketplaces in the settings (settings.json)",
-        name = line(name, 200),
-    )
-}
-
 /// An addition: the CLI's answer names the marketplace; both
 /// `known_marketplaces.json` and the user's declarations hold it; nothing
 /// else changed. Whether it was there already is decided from the files, not
@@ -1124,13 +1114,14 @@ fn verify_add(
         .into_rows()
         .into_iter()
         .find(|row| row.facts.key == name);
+    // A success has no caution of its own (the screen says it): only what
+    // changed besides is noted, as for the other harnesses.
     let kind = if already {
         if declared(&now) && !declared(&was) {
-            notes.push(declaration_added(name));
+            notes.push(result::declaration_added(name));
         }
         OutcomeKind::AlreadyAdded
     } else {
-        notes.push(result::added(name, row.as_ref().and_then(|r| r.plugins)));
         OutcomeKind::Added
     };
     Ok(Verified {
@@ -1145,6 +1136,7 @@ fn verify_add(
             ),
             readd: None,
         }),
+        checks_not_needed: false,
     })
 }
 
@@ -1199,5 +1191,6 @@ fn verify_remove(
             marketplace_id: Some(catalogs::row_id(HarnessId::Claude, name)),
             readd: m.source.as_ref().map(|s| Readd::of(HarnessId::Claude, s)),
         }),
+        checks_not_needed: false,
     })
 }

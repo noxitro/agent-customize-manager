@@ -360,12 +360,17 @@ fn a_folder_is_added_and_checked_by_value() {
         Some(row_id(HarnessId::Copilot, "tools")),
         "there was no row of the name: it can be undone"
     );
-    assert!(done.notes.is_empty(), "{:?}", done.notes);
-    assert_eq!(h.settings()["theme"], "dark");
-    assert_eq!(
-        h.calls(),
-        [strings(&[ADD[0], ADD[1], ADD[2], &tools]), strings(&LIST)]
+    // The comment is gone: where the original is.
+    let kept_note = said(&done.notes);
+    assert_eq!(done.notes.len(), 1, "{kept_note}");
+    assert!(kept_note.contains("settings.json"), "{kept_note}");
+    assert!(
+        kept_note.contains(&done.backup_dir.file_name().unwrap().to_string_lossy()[..]),
+        "{kept_note}"
     );
+    assert_eq!(h.settings()["theme"], "dark");
+    // The file shows the addition: the check after it is not run (P1-4).
+    assert_eq!(h.calls(), [strings(&[ADD[0], ADD[1], ADD[2], &tools])]);
     let run = &h.runs()[0];
     let cwd = PathBuf::from(run["cwd"].as_str().unwrap());
     assert_eq!(cwd.file_name(), h.paths.run_dir().file_name());
@@ -408,6 +413,7 @@ fn an_addition_recorded_in_config_only_is_confirmed_by_the_list() {
     assert_eq!(o.name.as_deref(), Some("team-tools"));
     assert_eq!(o.marketplace_id, None, "no row of the files to remove");
     assert!(said(&done.notes).contains("config.json"), "{done:?}");
+    // Nothing in `settings.json`: Copilot's list is asked.
     assert_eq!(h.calls().len(), 2);
 }
 

@@ -467,7 +467,8 @@
             {@const n = outcome?.name ?? mp.name}
             <!-- すでに登録されていたのは失敗ではない(錆色にしない) -->
             {#if outcome?.kind === 'alreadyAdded'}
-              <p>{t('cf.mkt.already')}</p>
+              <!-- 注意があるとき(宣言が足された、など)は「何も変わっていない」と言わない -->
+              <p>{t(result?.notes?.length ? 'cf.mkt.alreadyNoted' : 'cf.mkt.already')}</p>
             {:else if mp.action === 'add'}
               <p>{n ? t('cf.mkt.added', { name: n }) : t('cf.mkt.addedNoName')}</p>
             {:else if mp.action === 'list'}
@@ -600,7 +601,8 @@
           <ol class="cmds">
             {#each plan.commands as c, i (i)}
               <li>
-                {#if isCheck(c)}<p class="check-head">{t('cf.mkt.check')}</p>{/if}
+                <!-- 追加の後の確かめは、設定ファイルで追加が確かめられなかったときだけ実行する(段 M の P1-4) -->
+                {#if isCheck(c)}<p class="check-head">{t(mp?.action === 'add' ? 'cf.mkt.checkIfNeeded' : 'cf.mkt.check')}</p>{/if}
                 <code translate="no"><span class="prog">{c.program}</span> {c.args.join(' ')}</code>
                 <!-- 括弧・パス・ラベルを並べて描く(span の間に空白を入れない) -->
                 <p class="resolved">{t('cf.resolved')}<span class="path" translate="no">{c.resolved}</span>{#if c.runner}<span class="runner">{t('cf.runByPre')}<span class="rpath" translate="no">{c.runner}</span>{t('cf.runByPost')}</span>{/if}</p>

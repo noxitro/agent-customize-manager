@@ -134,9 +134,11 @@ pub struct MarketExpect {
     pub gone: Vec<PathBuf>,
     /// The files read before and after the run (the plan's `kept`).
     pub watched: Vec<PathBuf>,
-    /// Copilot: the `enabledPlugins` entries of plugins from directory
-    /// marketplaces that the confirmation named as ones its CLI may clear
-    /// (only these may go, as a caution; stage M's decision P0-1).
+    /// Copilot: what the confirmation named as things its CLI may clear
+    /// (only these may go, as a caution; stage M's decision P0-1): the
+    /// `enabledPlugins` keys of plugins from directory marketplaces
+    /// (`name@marketplace`) and their copies
+    /// (`installed-plugins/<marketplace>/<plugin>`; a key never has a `/`).
     pub cleanup: Vec<String>,
     /// Copilot: the names of its own list as the plan copied them (a row
     /// only that list has is checked against these, not against what is
@@ -399,6 +401,10 @@ pub struct Verified {
     /// Cautions for the result (shown, not failures).
     pub notes: Vec<Text>,
     pub outcome: Option<Outcome>,
+    /// The command itself showed the operation done: the checks listed
+    /// after it are not run (Copilot's list after an addition that
+    /// `settings.json` already shows; stage M's decision P1-4).
+    pub checks_not_needed: bool,
 }
 
 /// A plan for `req`, from a fresh scan (`scan.cli`) and the files as they

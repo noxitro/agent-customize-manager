@@ -40,6 +40,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::market::manage::MarketRole;
 use crate::model::HarnessId;
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs, normalize};
@@ -2269,7 +2270,15 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
     };
     let mut notes: Vec<Text> = Vec::new();
     let mut outcome = None;
+    // A marketplace's command showed its operation done: its later checks
+    // are not run.
+    let mut checks_not_needed = false;
     for ((cmd, spec), start) in plan.commands.iter().zip(&specs).zip(&befores) {
+        if checks_not_needed
+            && matches!(&cmd.expect, Expect::Market(m) if m.role == MarketRole::Check)
+        {
+            continue;
+        }
         let limits = crate::update::limits_for(cmd, hooks.cli_timeout);
         // A marketplace's command: its own environment, folder and check.
         if let (Expect::Market(m), Start::Market(before)) = (&cmd.expect, start) {
@@ -2291,6 +2300,7 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
                         }
                     }
                     outcome = v.outcome.or(outcome);
+                    checks_not_needed |= v.checks_not_needed;
                 }
                 Err(e) => {
                     manifest.status = "failed".into();
@@ -2468,6 +2478,24 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
     }
     manifest.status = "applied".into();
     write_manifest(paths, &dir, &manifest)?;
+    // A settings file whose comments the CLI dropped: the result says where
+    // the original is too (stage M's decision S4).
+    let lost = plan
+        .market
+        .iter()
+        .flat_map(|m| &m.comments_lost)
+        .filter(|p| {
+            manifest
+                .kept
+                .iter()
+                .any(|k| k.blob.is_some() && normalize(&k.path) == normalize(p))
+        });
+    for p in lost {
+        notes.push(crate::market::manage::words::result::original_kept(
+            &shown(paths, p),
+            &shown_dir,
+        ));
+    }
     match plan.kind {
         PlanKind::Update => log::info!("外部コマンドで更新しました({} 件)", plan.commands.len()),
         PlanKind::Market => log::info!(

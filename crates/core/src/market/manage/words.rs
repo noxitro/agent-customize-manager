@@ -577,6 +577,14 @@ pub mod reason {
 
     /// Goes with Codex's commands for the person (acm uses the `codex` on
     /// `PATH` only).
+    /// An addition asked for while there is no codex.
+    pub fn codex_cli_missing_add() -> Text {
+        text!(
+            "codex の CLI が見つからないため、acm からは追加できません。codex が PATH にあれば、ターミナルで codex plugin marketplace add を使って追加できます",
+            "acm cannot add it because the codex CLI was not found. With codex on PATH, you can add it from a terminal with codex plugin marketplace add"
+        )
+    }
+
     pub fn codex_on_path() -> Text {
         text!(
             "acm は PATH にある codex だけを使います。codex が PATH にあれば、次のコマンドで追加や削除ができます",
@@ -1069,6 +1077,16 @@ pub mod result {
         )
     }
 
+    /// A marketplace Claude Code had without a declaration, asked for again
+    /// and declared now.
+    pub fn declaration_added(name: &str) -> Text {
+        text!(
+            "設定(settings.json)の extraKnownMarketplaces に「{name}」の宣言が足されました",
+            "A declaration of “{name}” was added to extraKnownMarketplaces in the settings (settings.json)",
+            name = one(name),
+        )
+    }
+
     /// Claude Code's "already on disk" with another source than the record.
     pub fn source_changed() -> Text {
         text!("取得元が変わりました", "Its source changed")
@@ -1162,6 +1180,25 @@ pub mod fail {
                 message = printed(message),
             ),
         }
+    }
+
+    /// Codex printed a failure of its own (`message` is its own,
+    /// untranslated).
+    pub fn codex(message: &str) -> Text {
+        text!(
+            "Codex が失敗を返しました: {message}",
+            "Codex reported a failure: {message}",
+            message = printed(message),
+        )
+    }
+
+    /// A file acm checks could not be read after Codex ran.
+    pub fn codex_unreadable_after(p: &str) -> Text {
+        text!(
+            "codex の実行後に {p} を読めませんでした",
+            "Could not read {p} after running codex",
+            p = one(p),
+        )
     }
 
     /// The fetch may have failed for lack of a sign-in (no window is shown).

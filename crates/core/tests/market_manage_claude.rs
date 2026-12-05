@@ -389,7 +389,7 @@ fn an_addition_is_checked_and_reported() {
     assert_eq!(o.name.as_deref(), Some("tools"));
     assert_eq!(o.marketplace_id, Some(h.row("tools").id));
     assert_eq!(o.readd, None);
-    assert_eq!(done.notes, [result::added("tools", Some(0))]);
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
     let run = h.last_run();
     assert_eq!(run["env"]["DISABLE_TELEMETRY"], "1");
     assert_eq!(run["env"]["GIT_TERMINAL_PROMPT"], "0");
@@ -420,14 +420,14 @@ fn a_folder_and_a_file_are_added() {
     let done = h
         .apply(&h.add(folder.to_str().unwrap(), None).unwrap())
         .unwrap();
-    assert_eq!(done.notes, [result::added("local-tools", Some(2))]);
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
     assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Added);
     let file = h.root.join("src").join("one.json");
     manifest(&file, "one-file", &["a"]);
     let done = h
         .apply(&h.add(file.to_str().unwrap(), None).unwrap())
         .unwrap();
-    assert_eq!(done.notes, [result::added("one-file", Some(1))]);
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
 }
 
 /// A local source is looked at again right before the CLI starts.
