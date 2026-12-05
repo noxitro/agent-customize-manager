@@ -11,16 +11,21 @@
 //!
 //! A listing whose name merely equals an installed asset's name is marked
 //! [`Installed::SameName`], which the UI words as a weak hint.
+//!
+//! [`counts`] counts the installed plugins of each marketplace (stage M),
+//! from the same records.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde_json::Value;
 
-use super::model::Installed;
+use super::model::{Installed, InstalledCount};
 use crate::model::{AssetsResponse, HarnessId, Kind};
 use crate::paths::Paths;
 use crate::safefs::SafeFs;
+use crate::scan::util::Display;
+use crate::update::plugins::{copilot_directory_markets, read_settings};
 
 const MAX_JSON_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -72,6 +77,114 @@ fn subdirs(dir: &Path) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// `(plugin, marketplace)`, lower-cased, of every plugin switched on in
+/// `enabledPlugins` of the settings value `settings`.
+pub(super) fn copilot_enabled(settings: Option<&Value>) -> Vec<(String, String)> {
+    settings
+        .and_then(|v| v.get("enabledPlugins"))
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, on)| on.as_bool() == Some(true))
+        .filter_map(|(key, _)| name_and_market(key))
+        .collect()
+}
+
+/// `name@marketplace` (split at the last `@`), lower-cased.
+fn name_and_market(key: &str) -> Option<(String, String)> {
+    let (name, market) = key.rsplit_once('@')?;
+    Some((name.to_lowercase(), market.to_lowercase()))
+}
+
+/// The plugins installed from each marketplace, by harness and lower-case
+/// marketplace name:
+///
+/// - Claude Code: the records of `installed_plugins.json`, by scope (one
+///   without a scope counts as the user's);
+/// - Copilot: the folders of `installed-plugins/<marketplace>/` (not
+///   `_direct`), with the plugins of folder marketplaces switched on in its
+///   `settings.json` (it runs those where they are); all the user's;
+/// - Codex: `[plugins."name@marketplace"]` of `config.toml` and its plugin
+///   cache; all the user's.
+pub fn counts(paths: &Paths, fs: &SafeFs) -> HashMap<(HarnessId, String), InstalledCount> {
+    let mut out: HashMap<(HarnessId, String), InstalledCount> = HashMap::new();
+
+    if let Some(v) = read_json(fs, &paths.claude_installed_plugins())
+        && let Some(plugins) = v.get("plugins").and_then(Value::as_object)
+    {
+        let mut seen = HashSet::new();
+        for (key, entries) in plugins {
+            let Some((name, market)) = name_and_market(key) else {
+                continue;
+            };
+            let c = out.entry((HarnessId::Claude, market.clone())).or_default();
+            if seen.insert((name, market)) {
+                c.plugins += 1;
+            }
+            for e in entries.as_array().into_iter().flatten() {
+                match e.get("scope").and_then(Value::as_str) {
+                    Some("project") => c.project += 1,
+                    Some("local") => c.local += 1,
+                    _ => c.user += 1,
+                }
+            }
+        }
+    }
+
+    // (harness, marketplace, plugin) of the user's, each counted once.
+    let mut user: HashSet<(HarnessId, String, String)> = HashSet::new();
+
+    let root = paths.copilot_installed_plugins();
+    for m in subdirs(&root) {
+        if m.starts_with('_') || m.starts_with('.') {
+            continue;
+        }
+        for n in subdirs(&root.join(&m)) {
+            user.insert((HarnessId::Copilot, m.to_lowercase(), n.to_lowercase()));
+        }
+    }
+    let display = Display::new(paths.home());
+    if let Ok(Some(v)) = read_settings(fs, &display, &paths.copilot_settings()) {
+        let folders: HashSet<String> = v
+            .get("extraKnownMarketplaces")
+            .map(copilot_directory_markets)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| m.to_lowercase())
+            .collect();
+        for (n, m) in copilot_enabled(Some(&v)) {
+            if folders.contains(&m) {
+                user.insert((HarnessId::Copilot, m, n));
+            }
+        }
+    }
+
+    if let Ok(bytes) = fs.read_all(&paths.codex_config(), MAX_JSON_BYTES)
+        && let Ok(text) = std::str::from_utf8(&bytes)
+        && let Ok(v) = toml::from_str::<toml::Table>(text.trim_start_matches('\u{feff}'))
+        && let Some(p) = v.get("plugins").and_then(toml::Value::as_table)
+    {
+        user.extend(
+            p.keys()
+                .filter_map(|k| name_and_market(k))
+                .map(|(n, m)| (HarnessId::Codex, m, n)),
+        );
+    }
+    let cache = paths.codex_plugin_cache();
+    for m in subdirs(&cache) {
+        for n in subdirs(&cache.join(&m)) {
+            user.insert((HarnessId::Codex, m.to_lowercase(), n.to_lowercase()));
+        }
+    }
+
+    for (h, m, _) in user {
+        let c = out.entry((h, m)).or_default();
+        c.plugins += 1;
+        c.user += 1;
+    }
+    out
 }
 
 impl Index {

@@ -144,6 +144,7 @@ pub(super) async fn load<F: Fetch>(ctx: &Ctx<'_, F>) -> Acc {
                 description,
                 version: None,
                 catalog: repo.to_string(),
+                marketplace_id: None,
                 links,
                 category: None,
                 author: None,

@@ -148,6 +148,10 @@ pub struct MarketItem {
     pub version: Option<String>,
     /// Marketplace name, or `owner/repo` for skill repositories.
     pub catalog: String,
+    /// The row of its marketplace ([`Marketplace::id`]), for the listings
+    /// of the plugin sources.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marketplace_id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
     pub installed: Installed,

@@ -1,13 +1,15 @@
 //! Loads the marketplace listings like the Browse screen does and prints one
 //! line per source (state, count, origin, date, time taken).
 //!
-//! `cargo run --release -p acm-core --example market_summary [-- --refresh] [--installed] [--en]`
+//! `cargo run --release -p acm-core --example market_summary [-- --refresh] [--installed] [--rows] [--en]`
 //!
-//! `--en` prints the sources' messages in English. It contacts only the
-//! allow-listed hosts and writes only `~/.acm/cache`.
+//! `--rows` adds the marketplaces each harness's source lists (the rows of
+//! the marketplace list). `--en` prints the sources' messages in English. It
+//! contacts only the allow-listed hosts and writes only `~/.acm/cache`.
 
 use std::time::{Instant, SystemTime};
 
+use acm_core::market::model::Marketplace;
 use acm_core::market::{self, net};
 use acm_core::paths::Paths;
 use acm_core::scan;
@@ -15,6 +17,7 @@ use acm_core::text::Lang;
 
 fn main() {
     let force = std::env::args().any(|a| a == "--refresh");
+    let rows = std::env::args().any(|a| a == "--rows");
     let lang = if std::env::args().any(|a| a == "--en") {
         Lang::En
     } else {
@@ -54,6 +57,11 @@ fn main() {
         for m in &s.messages {
             println!("    - {}", m.pick(lang));
         }
+        if rows {
+            for m in &s.markets {
+                row(m, lang);
+            }
+        }
     }
     let installed = res
         .items
@@ -82,4 +90,36 @@ fn main() {
         res.items.len(),
         took.as_millis()
     );
+}
+
+/// One marketplace of a harness: its name and what the list says about it.
+fn row(m: &Marketplace, lang: Lang) {
+    let at = |n: Option<u32>| n.map_or_else(|| "-".to_string(), |n| n.to_string());
+    println!(
+        "    * {}  layer={:?} state={:?} plugins={} installed={}{}",
+        m.name,
+        m.layer,
+        m.state,
+        at(m.plugins),
+        m.installed.plugins,
+        if m.default { "  default" } else { "" },
+    );
+    println!(
+        "        source={:?} {}  fetchedAt={} basis={:?}",
+        m.source.kind,
+        m.source.shown,
+        m.fetched_at.as_deref().unwrap_or("-"),
+        m.fetched_basis,
+    );
+    match &m.reason {
+        _ if m.removable => println!("        removable"),
+        Some(why) => println!("        not removable: {}", why.pick(lang)),
+        None => println!("        not removable"),
+    }
+    if let Some(c) = &m.manual {
+        println!("        manual: {c}");
+    }
+    for t in &m.messages {
+        println!("        - {}", t.pick(lang));
+    }
 }

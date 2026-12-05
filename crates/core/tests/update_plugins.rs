@@ -366,6 +366,85 @@ fn where_the_copy_of_a_marketplace_is() {
     assert!(notes.is_empty());
 }
 
+/// Claude Code keeps something else per kind of source: a downloaded
+/// `marketplace.json`, the person's own file, or a clone read at the path
+/// the source names. The check finds the same copy as the listing.
+#[test]
+fn claude_code_copies_by_the_kind_of_source() {
+    let h = home();
+    let manifest = |name: &str| json!({"name": name, "plugins": []});
+    let down = h.h(".claude/plugins/marketplaces/from-url.json");
+    write_json(&down, &manifest("from-url"));
+    let one = h.h("single/.claude-plugin/marketplace.json");
+    write_json(&one, &manifest("from-file"));
+    let clone = h.h(".claude/plugins/marketplaces/with-path");
+    write_json(&clone.join("catalog/sub/mk.json"), &manifest("with-path"));
+    write_json(
+        &h.paths.claude_known_marketplaces(),
+        &json!({
+            "from-url": {"source": {"source": "url", "url": "https://example.com/m.json"},
+                         "installLocation": down},
+            "from-file": {"source": {"source": "file", "path": one},
+                          "installLocation": one},
+            "with-path": {"source": {"source": "github", "repo": "owner/with-path",
+                                     "path": "catalog/sub/mk.json"},
+                          "installLocation": clone,
+                          "lastUpdated": "2026-11-21T10:00:00.000Z"}
+        }),
+    );
+    let fs_ = SafeFs::new(&h.paths);
+    let find = |name| plugins::marketplace_copy(&h.paths, &fs_, HarnessId::Claude, name).unwrap();
+    let c = find("from-url");
+    assert_eq!((&c.root, &c.file), (&down, &down));
+    let c = find("from-file");
+    assert_eq!((&c.root, &c.file), (&h.h("single"), &one));
+    let c = find("with-path");
+    assert_eq!(c.root, clone.join("catalog"));
+    assert_eq!(c.file, clone.join("catalog/sub/mk.json"));
+    assert_eq!(c.date.as_deref(), Some("2026-11-21T10:00:00.000Z"));
+}
+
+/// Copilot looks for `marketplace.json` in four places, and its own record
+/// of when it fetched a copy is the copy's date.
+#[test]
+fn every_place_copilot_keeps_a_manifest_in() {
+    let h = home();
+    let cache = h.paths.copilot_marketplaces();
+    for (dir, rel) in [
+        ("at-root", "marketplace.json"),
+        ("in-plugin", ".plugin/marketplace.json"),
+        ("in-claude", ".claude-plugin/marketplace.json"),
+    ] {
+        let file = cache.join(dir).join(rel);
+        write_json(&file, &json!({"name": dir, "plugins": []}));
+        touch(&file, 1_700_000_000);
+    }
+    // The first of the places counts.
+    write_json(
+        &cache.join("at-root/.plugin/marketplace.json"),
+        &json!({"name": "shadowed", "plugins": []}),
+    );
+    let key = cache.join("at-root").to_string_lossy().into_owned();
+    write_json(
+        &h.paths.copilot_freshness(),
+        &json!({key: 1_800_000_000_000_u64}),
+    );
+    let fs_ = SafeFs::new(&h.paths);
+    let find = |name| plugins::marketplace_copy(&h.paths, &fs_, HarnessId::Copilot, name);
+    let c = find("at-root").unwrap();
+    assert_eq!(c.file, cache.join("at-root").join("marketplace.json"));
+    assert_eq!(c.date.as_deref(), Some("2027-01-15T08:00:00Z"));
+    for (name, rel) in [
+        ("in-plugin", ".plugin/marketplace.json"),
+        ("in-claude", ".claude-plugin/marketplace.json"),
+    ] {
+        let c = find(name).unwrap();
+        assert_eq!(c.file, cache.join(name).join(rel));
+        assert_eq!(c.date.as_deref(), Some("2023-11-14T22:13:20Z"), "{name}");
+    }
+    assert!(find("shadowed").is_none());
+}
+
 /// A record stands only for the version installed when it was made.
 #[test]
 fn a_record_is_dropped_once_the_plugin_changes() {
