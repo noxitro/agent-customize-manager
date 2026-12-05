@@ -822,7 +822,8 @@ fn plans_are_refused_until_their_unit_is_in() {
         marketplace_id: "0123456789abcdef".into(),
     });
     assert!(e.problem().message().en().contains("Strata"), "{e}");
-    for harness in manage::HARNESSES {
+    // Codex の単位は入った(`market_manage_codex.rs`)。
+    for harness in [HarnessId::Claude, HarnessId::Copilot] {
         let e = plan_of(MarketPlanRequest::Add {
             harness,
             source: "owner/repo".into(),
