@@ -452,7 +452,12 @@ fn copilot_refuses_a_removal_with_plugins() {
     assert_eq!(started.len(), 1, "{started:?}");
     assert!(!started[0].iter().any(|a| a == "--force"), "{started:?}");
     assert!(h.has_row(COPILOT, "deps-tools"));
-    h.last_backup("failed");
+    // The addition's record may be of the same second, and their order is
+    // then not decided: the removal's is found by its plan.
+    let all = h.backups();
+    let m = all.iter().find(|m| m.id == p.backup_id).expect("a backup");
+    assert_eq!(m.status, "failed", "{:?}", m.title);
+    assert_eq!(engine::backup_kind(m), PlanKind::Market);
     h.started_as_acm_starts_them();
 }
 
