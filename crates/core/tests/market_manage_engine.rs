@@ -182,8 +182,8 @@ fn env_args() -> Vec<&'static str> {
 
 /// A marketplace's command goes to the checks of `market::manage`: it
 /// starts in `~/.acm/run` with the marketplaces' environment, the files it
-/// rewrites are copied first, and the skeleton's check after the run does
-/// not take it for a success. The backup is recorded as a switch with the
+/// rewrites are copied first, and a run that changed nothing is not taken
+/// for a success. The backup is recorded as a switch with the
 /// marketplace's subject and no entries; acm does not restore it.
 #[test]
 fn a_marketplace_command_runs_in_its_folder_with_its_environment() {
@@ -192,23 +192,46 @@ fn a_marketplace_command_runs_in_its_folder_with_its_environment() {
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
     fs::write(&settings, b"{\"enabledPlugins\":{}}").unwrap();
     let known = h.paths.claude_known_marketplaces();
-    let kept = vec![settings.clone(), known.clone()];
-    let m = expect(HarnessId::Claude, MarketAction::Remove, kept.clone());
-    let p = plan(command(&h, "claude", &env_args(), m), kept);
+    fs::create_dir_all(known.parent().unwrap()).unwrap();
+    // The stand-in says `ok` and changes nothing for a `noop` name.
+    let record = serde_json::to_vec(&serde_json::json!({
+        "noop-tools": {"source": {"source": "github", "repo": "o/tools"}},
+    }))
+    .unwrap();
+    fs::write(&known, &record).unwrap();
+    let id = acm_core::market::catalogs::read(
+        &h.paths,
+        &acm_core::safefs::SafeFs::new(&h.paths),
+        HarnessId::Claude,
+    )
+    .into_rows()
+    .into_iter()
+    .find(|r| r.name == "noop-tools")
+    .unwrap()
+    .id;
+    let p = manage::plan(
+        &h.paths,
+        &acm_core::scan::scan(&h.paths),
+        &MarketPlanRequest::Remove {
+            harness: HarnessId::Claude,
+            marketplace_id: id,
+        },
+        None,
+    )
+    .unwrap();
     assert_eq!(p.kind, PlanKind::Market);
     assert!(p.changes.is_empty());
 
     let err = engine::apply(&h.paths, &p, &Hooks::default()).unwrap_err();
-    assert_eq!(err.code(), "unsupported", "{err}");
-    assert!(
-        err.problem().message().en().contains("does not support"),
-        "{err}"
-    );
+    assert_eq!(err.code(), "cli_failed", "{err}");
+    assert!(err.problem().message().en().contains("noop-tools"), "{err}");
     // Started once, in `~/.acm/run`, with what every marketplace's command
     // and every `claude` get.
     assert!(h.started());
     assert!(same_folder(&last_cwd(&h), &h.paths.run_dir()));
-    let v = seen(&h);
+    let run = fs::read_to_string(h.log("runs.log")).unwrap();
+    let run: serde_json::Value = serde_json::from_str(run.lines().last().unwrap()).unwrap();
+    let v = &run["env"];
     for (k, want) in [
         ("DISABLE_TELEMETRY", "1"),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
@@ -225,13 +248,11 @@ fn a_marketplace_command_runs_in_its_folder_with_its_environment() {
         v["GIT_CEILING_DIRECTORIES"].as_str().map(PathBuf::from),
         Some(h.paths.state_dir())
     );
-    assert_eq!(
-        v["CLAUDE_CONFIG_DIR"].as_str().map(PathBuf::from),
-        Some(h.paths.claude_dir())
-    );
+    // (`CLAUDE_CONFIG_DIR` is not in `runs.log`: the removals of
+    // `market_manage_claude.rs` rewrite the fake home through it.)
     // The files acm read stay as they were (nothing is put back either).
     assert_eq!(fs::read(&settings).unwrap(), b"{\"enabledPlugins\":{}}");
-    assert!(!known.exists());
+    assert_eq!(fs::read(&known).unwrap(), record);
 
     // The backup: `toggle` on disk, the subject `market`, no entries, the
     // kept copies, failed.
@@ -241,7 +262,7 @@ fn a_marketplace_command_runs_in_its_folder_with_its_environment() {
     assert_eq!(engine::backup_kind(&m), PlanKind::Market);
     assert!(m.entries.is_empty());
     assert_eq!(m.commands, ["claude"]);
-    assert_eq!(m.kept.len(), 2);
+    assert_eq!(m.kept.len(), 3);
     assert_eq!(m.kept[0].path, settings);
     assert_eq!(m.kept[0].blob.as_deref(), Some("k0.bin"));
     let dir = h.paths.backups_dir().join(&m.id);
@@ -249,19 +270,20 @@ fn a_marketplace_command_runs_in_its_folder_with_its_environment() {
         fs::read(dir.join("k0.bin")).unwrap(),
         b"{\"enabledPlugins\":{}}"
     );
-    assert_eq!(m.kept[1].blob, None);
-    assert_eq!(m.kept[1].digest, Snap::Absent.digest());
+    assert_eq!(fs::read(dir.join("k1.bin")).unwrap(), record);
+    assert_eq!(m.kept[2].blob, None);
+    assert_eq!(m.kept[2].digest, Snap::Absent.digest());
     let v = manifest_value(&h.paths, &m.id);
     assert_eq!(v["kind"], "toggle", "{v}");
     assert_eq!(v["subject"]["type"], "market");
     assert_eq!(v["subject"]["action"], "remove");
     assert_eq!(
         v["title"],
-        "Claude Code から marketplace「tools」を削除する"
+        "Claude Code から marketplace「noop-tools」を削除する"
     );
     assert_eq!(
         engine::backup_title(&m).en(),
-        "Remove the marketplace “tools” from Claude Code"
+        "Remove the marketplace “noop-tools” from Claude Code"
     );
 
     // acm does not restore it: the code of P5, its own reason.
@@ -801,8 +823,8 @@ fn market_plan_requests_on_the_wire() {
 }
 
 /// Making a plan: only Copilot is asked for its list, only the three
-/// harnesses are managed, and the skeletons make no plan yet. Nothing is
-/// started.
+/// harnesses are managed, and the skeletons make no plan yet (Claude Code's
+/// plans are in `market_manage_claude.rs`). Nothing is started.
 #[test]
 fn plans_are_refused_until_their_unit_is_in() {
     let h = home();
@@ -822,7 +844,7 @@ fn plans_are_refused_until_their_unit_is_in() {
         marketplace_id: "0123456789abcdef".into(),
     });
     assert!(e.problem().message().en().contains("Strata"), "{e}");
-    for harness in manage::HARNESSES {
+    for harness in [HarnessId::Copilot, HarnessId::Codex] {
         let e = plan_of(MarketPlanRequest::Add {
             harness,
             source: "owner/repo".into(),
