@@ -71,8 +71,19 @@
 //! | 早送り | fast-forward |
 //! | 回数の上限 | rate limit |
 //! | 手で実行するコマンド | command to run yourself |
+//! | marketplace の管理 / marketplace を管理 | manage marketplaces |
+//! | 追加する / 削除する | Add / Remove (titles) |
+//! | 取得元(marketplace の) | from (the list’s column) / source (the input, the CLIs’ word) |
+//! | 既定 / 組み込み / 自動更新 | default / built in / auto-update |
+//! | まだ取得していません | not fetched yet |
+//! | acm からは取得できません | acm cannot fetch it |
+//! | 写しだけ(登録は不明) | copy only (registration unknown) |
+//! | 外れるプラグイン / 残るプラグイン | plugins that will be uninstalled / plugins that stay |
+//! | 宣言(設定の) | declaration |
+//! | 逆の操作 | the opposite operation |
 //!
-//! The sentences of the updates are in [`update`].
+//! The sentences of the updates are in [`update`], those of managing
+//! marketplaces in [`crate::market::manage::words`].
 //!
 //! What does not compile (on purpose):
 //!

@@ -19,16 +19,26 @@
 //! and hooks of the repository. An update by an official CLI writes no
 //! file of acm's either: `plugin` says what the CLI is expected to rewrite,
 //! what the new version may bring and (Copilot) the copies it may clear.
+//!
+//! A marketplace's plan (stage M) has [`MarketPlanView`]: acm writes no
+//! file of its own, so the writes and the plugins it lists are all what the
+//! CLI is expected to do. Every Copilot plan gets the warning about the
+//! copies its CLI may clear, and Copilot's and Codex's the one about their
+//! app running.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::Value;
 
 use super::engine::{Change, CliCommand, Effect, Format, Plan, PlanKind, Role, Skipped, Snap};
-use crate::model::{HarnessId, UpdateMethod};
+use crate::market::manage::{
+    MarketAction, MarketPlanInfo, PluginsFate, WriteChange, words as market_words,
+};
+use crate::market::model::MarketSourceKind;
+use crate::model::{HarnessId, Scope, UpdateMethod};
 use crate::paths::Paths;
-use crate::scan::mcp::{command_file_name, mask_url};
+use crate::scan::mcp::{command_file_name, mask_url, mask_urls_in};
 use crate::scan::util::{Display, mask_user_dirs};
 use crate::text::Text;
 use crate::update::plugins::{PluginBrings, PluginPlanInfo};
@@ -105,6 +115,92 @@ pub struct PlanView {
     /// What an update plan is about (P5; `kind` is `update`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdatePlanView>,
+    /// What a marketplace's plan is about (stage M; `kind` is `market`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub market: Option<MarketPlanView>,
+}
+
+/// Other projects named at most.
+const MAX_OTHER_PROJECTS: usize = 5;
+
+/// `PlanView.market` (`MarketPlanView` in `ui/src/lib/types.ts`). Paths are
+/// in the `~` form with user folder names hidden.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketPlanView {
+    pub harness: HarnessId,
+    pub action: MarketAction,
+    /// Absent when it is not known before the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Copilot's `--force`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<MarketSourceView>,
+    /// What the CLI is expected to rewrite.
+    pub writes: Vec<MarketWriteView>,
+    /// The plugins a removal takes along, or leaves (`plugins_fate`).
+    pub plugins: Vec<MarketPluginView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugins_fate: Option<PluginsFate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_projects: Option<MarketOtherProjectsView>,
+    /// What the CLI may connect to (outside acm's allow list).
+    pub network: Vec<MarketNetworkView>,
+    pub cautions: Vec<Text>,
+    /// Copilot: the copies of plugins from directory marketplaces its CLI
+    /// may clear.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cleanup: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cleanup_more: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketSourceView {
+    pub kind: MarketSourceKind,
+    pub shown: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+    /// Which form acm took it for.
+    pub read: Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MarketWriteView {
+    pub path: String,
+    pub what: Text,
+    pub change: WriteChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MarketPluginView {
+    /// `name@marketplace`.
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Scope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MarketOtherProjectsView {
+    pub count: u32,
+    /// The first [`MAX_OTHER_PROJECTS`].
+    pub shown: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MarketNetworkView {
+    pub host: String,
+    pub what: Text,
+    /// The program that connects.
+    pub by: String,
 }
 
 /// `PlanView.update` (`UpdatePlanView` in `ui/src/lib/types.ts`).
@@ -845,6 +941,91 @@ fn plugin_view(p: &PluginPlanInfo) -> PluginPlanView {
     }
 }
 
+/// The cautions of a marketplace's plan: the ones its harness always
+/// needs, and the plan's own between them.
+fn market_cautions(m: &MarketPlanInfo) -> Vec<Text> {
+    let mut all = Vec::new();
+    // Copilot's CLI may clear copies on any command, the list included.
+    if m.harness == HarnessId::Copilot {
+        all.push(market_words::plan::copilot_cleanup());
+        if m.cleanup.is_empty() {
+            all.push(market_words::plan::copilot_cleanup_none());
+        }
+    }
+    all.extend(m.cautions.iter().cloned());
+    if matches!(m.harness, HarnessId::Copilot | HarnessId::Codex) {
+        all.push(market_words::plan::close_app(m.harness));
+    }
+    let mut out: Vec<Text> = Vec::with_capacity(all.len());
+    for c in all {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn market_view(m: &MarketPlanInfo, home: &Display) -> MarketPlanView {
+    let path = |p: &PathBuf| {
+        crate::market::text::line(&mask_user_dirs(&home.path(p)), MAX_FOLDER_PATH_CHARS)
+    };
+    let one = |s: &str| crate::market::text::line(s, MAX_FOLDER_PATH_CHARS);
+    // Masked by whoever made it; masked again here, where it leaves.
+    let masked = |s: &str| one(&mask_user_dirs(&mask_urls_in(s)));
+    MarketPlanView {
+        harness: m.harness,
+        action: m.action,
+        name: m.name.as_deref().map(one),
+        force: m.force,
+        source: m.source.as_ref().map(|s| MarketSourceView {
+            kind: s.kind,
+            shown: masked(&s.shown),
+            git_ref: s.git_ref.as_deref().map(one),
+            read: m
+                .source_read
+                .clone()
+                .unwrap_or_else(|| market_words::plan::source_read(s.kind)),
+        }),
+        writes: m
+            .writes
+            .iter()
+            .map(|w| MarketWriteView {
+                path: path(&w.path),
+                what: w.what.clone(),
+                change: w.change,
+            })
+            .collect(),
+        plugins: m
+            .plugins
+            .iter()
+            .map(|d| MarketPluginView {
+                key: one(&d.key),
+                scope: d.scope,
+                project: d.project.as_ref().map(path),
+                enabled: d.enabled,
+                installed: d.installed,
+            })
+            .collect(),
+        plugins_fate: m.plugins_fate,
+        other_projects: m.other_projects.as_ref().map(|o| MarketOtherProjectsView {
+            count: o.count,
+            shown: o.shown.iter().take(MAX_OTHER_PROJECTS).map(path).collect(),
+        }),
+        network: m
+            .network
+            .iter()
+            .map(|n| MarketNetworkView {
+                host: masked(&n.host),
+                what: n.what.clone(),
+                by: one(&n.by),
+            })
+            .collect(),
+        cautions: market_cautions(m),
+        cleanup: m.cleanup.iter().take(MAX_FOLDER_PATHS).map(path).collect(),
+        cleanup_more: count(m.cleanup.len().saturating_sub(MAX_FOLDER_PATHS)),
+    }
+}
+
 /// An argument of a command for the screen: git's folder of hooks in the
 /// `~` form (as the folder the command starts in), the home as `~` and
 /// user folder names hidden in any other.
@@ -912,6 +1093,7 @@ pub fn view(paths: &Paths, plan: &Plan) -> PlanView {
             .update
             .as_ref()
             .map(|u| update_view(u, &plan.changes, &home)),
+        market: plan.market.as_ref().map(|m| market_view(m, &home)),
     }
 }
 
