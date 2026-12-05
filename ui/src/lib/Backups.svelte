@@ -35,7 +35,12 @@
 
   const statusKey = (s: string): Key =>
     s === 'applied' ? 'bk.st.applied' : s === 'rolledBack' ? 'bk.st.rolledBack' : s === 'failed' ? 'bk.st.failed' : 'bk.st.pending';
-  const kindKey = (k: Backup['kind']): Key => (k === 'restore' ? 'bk.kind.restore' : k === 'update' ? 'bk.kind.update' : 'bk.kind.toggle');
+  const KIND: Record<Backup['kind'], Key> = {
+    toggle: 'bk.kind.toggle',
+    restore: 'bk.kind.restore',
+    update: 'bk.kind.update',
+    market: 'bk.kind.market',
+  };
 
   onMount(async () => {
     await tick();
@@ -64,7 +69,7 @@
           <li>
             <div class="head">
               <span class="when num">{fmtDateTime(b.createdAt)}</span>
-              <span class="kind">{t(kindKey(b.kind))}</span>
+              <span class="kind">{t(KIND[b.kind])}</span>
               <span class="status" class:dashed={b.status !== 'applied'}>{t(statusKey(b.status))}</span>
             </div>
             <p class="title">{tx(b.title)}</p>
@@ -88,7 +93,7 @@
               <ul class="paths">
                 {#each b.kept as f, i (i)}<li class="path" translate="no">{f}</li>{/each}
               </ul>
-            {:else if b.kind === 'update' || b.git}
+            {:else if b.kind === 'update' || b.kind === 'market' || b.git}
               <p class="none">{t('bk.noFiles')}</p>
             {/if}
             <p class="where"><span>{t('bk.where')}</span> <span class="path" translate="no">{b.dir}</span></p>
@@ -96,7 +101,10 @@
               <!-- git で戻せる条件(reset --keep・早送りのやり直し)を、押す前に言う(PRODUCT.md の「戻せる」の例外) -->
               <p class="none">{t(b.git.restoreBy === 'merge' ? 'bk.gitRedo' : 'bk.gitUndo')}</p>
             {/if}
-            {#if b.status === 'applied' && b.restorable === false}
+            {#if b.kind === 'market'}
+              <!-- marketplace の追加・削除は acm では戻せない: 「戻す」は出さず、理由だけを出す -->
+              <p class="why">{tx(b.reason) || t('bk.mktReason')}</p>
+            {:else if b.status === 'applied' && b.restorable === false}
               <!-- acm では戻せない記録(公式の CLI による更新など): 押せなくし、理由を添える -->
               <button type="button" class="plain" disabled aria-describedby="bk-why-{b.id}">
                 <Icon name="history" size={14} />{t('bk.restore')}

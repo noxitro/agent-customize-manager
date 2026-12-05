@@ -1,28 +1,50 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import { fmtCount, fmtDateLong, fmtDateTime, t } from './i18n.svelte';
+  import { MARKET_SOURCE } from './market.svelte';
   import { tx } from './text';
-  import type { MarketSource } from './types';
+  import { HARNESS_NAME, MARKET_HARNESSES, type MarketHarness, type MarketSource } from './types';
 
   let {
     sources,
     refreshing,
     refreshFailed,
     onrefresh,
+    onmanage,
   }: {
     sources: MarketSource[];
     refreshing: boolean;
     refreshFailed: boolean;
     onrefresh: () => void;
+    /** marketplace の管理を開く(ハーネスの行の「管理」からは、その群を指す) */
+    onmanage: (harness?: MarketHarness) => void;
   } = $props();
 
   const problem = (s: MarketSource) => s.state === 'error' || s.state === 'partial' || s.state === 'stale';
+  /** marketplace を持つ掲載元(plugin の 3 つ)のハーネス */
+  const harnessOf = (s: MarketSource) => MARKET_HARNESSES.find((h) => MARKET_SOURCE[h] === s.id);
+  const manageable = $derived(sources.some((s) => harnessOf(s)));
 </script>
+
+<!-- 掲載元の行の「管理」。幅が広いときは右の列、狭いときは名前の欄に置く(片方は display: none で読み上げにも出ない) -->
+{#snippet manage(harness: MarketHarness, place: 'col' | 'name')}
+  <button
+    type="button"
+    class="manage {place}"
+    aria-label={t('mkt.manageAria', { harness: HARNESS_NAME[harness] })}
+    onclick={() => onmanage(harness)}>{t('mkt.manageOne')}</button
+  >
+{/snippet}
 
 <section class="sources" aria-labelledby="msrc-title">
   <div class="head">
     <h2 id="msrc-title">{t('msrc.title')}</h2>
     <p class="note">{t('msrc.refreshNote')}</p>
+    {#if manageable}
+      <button type="button" class="refresh" id="mkt-manage" onclick={() => onmanage()}>
+        <Icon name="manage" size={14} />{t('mkt.manage')}
+      </button>
+    {/if}
     <button
       type="button"
       class="refresh"
@@ -44,14 +66,17 @@
         <th scope="col" class="r">{t('msrc.count')}</th>
         <th scope="col">{t('msrc.state')}</th>
         <th scope="col" class="r">{t('msrc.fetched')}</th>
+        {#if manageable}<th scope="col" class="r op"><span class="vh">{t('msrc.ops')}</span></th>{/if}
       </tr>
     </thead>
     <tbody>
       {#each sources as s (s.id)}
+        {@const harness = harnessOf(s)}
         <tr class:problem={problem(s)}>
           <th scope="row">
             <span class="sname">{t(`msrc.${s.id}`)}</span>
             {#if s.catalogs?.length}<span class="cats" translate="no">{s.catalogs.join(t('sep.list'))}</span>{/if}
+            {#if harness}{@render manage(harness, 'name')}{/if}
           </th>
           <td class="r num">{fmtCount(s.count)}</td>
           <td>
@@ -68,10 +93,15 @@
             {#if s.origin}<span class="origin">{t(`morigin.${s.origin}`)}</span>{/if}
             {#if s.fetchedAt}<span title={fmtDateLong(s.fetchedAt)}>{t('msrc.asOf', { date: fmtDateTime(s.fetchedAt) })}</span>{/if}
           </td>
+          {#if manageable}
+            <td class="r op">
+              {#if harness}{@render manage(harness, 'col')}{/if}
+            </td>
+          {/if}
         </tr>
         {#if s.messages?.length || s.limited}
           <tr class="msgs" class:problem={problem(s)}>
-            <td colspan="4">
+            <td colspan={manageable ? 5 : 4}>
               <ul>
                 {#if s.limited}
                   <!-- 失敗ではないので錆色にはしない。検索の範囲を誤解しないよう、墨の太字で出す -->
@@ -210,6 +240,25 @@
     white-space: nowrap;
     color: var(--ink-2);
   }
+  .op {
+    width: 1%;
+    padding-right: 0;
+    white-space: nowrap;
+  }
+  .manage {
+    border: 1px solid var(--rule);
+    background: var(--label);
+    padding: 0 8px;
+    font-size: var(--fs-1);
+    font-weight: 700;
+  }
+  .manage:hover {
+    background: var(--ink);
+    color: var(--label);
+  }
+  .manage.name {
+    display: none;
+  }
   .origin {
     margin-right: 8px;
   }
@@ -240,6 +289,22 @@
     margin-top: 2px;
   }
   @media (max-width: 759px) {
+    /* 見出しの行にボタンを 2 つ並べ、説明は下の段に回す(一覧の高さを削らない) */
+    .head {
+      gap: 6px 8px;
+    }
+    .note {
+      order: 1;
+      flex-basis: 100%;
+    }
+    /* 右の列を足すと日時の欄が縦に伸びるので、「管理」は名前の欄に置く */
+    .op {
+      display: none;
+    }
+    .manage.name {
+      display: inline-block;
+      margin-left: 6px;
+    }
     .when .origin {
       display: block;
       margin: 0;

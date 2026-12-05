@@ -1,7 +1,7 @@
 /**
  * 書き込みの失敗の読み方と描き方(api.ts の WriteError と ConfirmDialog.svelte の失敗の枠が使う)。
  * - readProblem: サーバーのエラーの本文(error・message・lines・state・left・paths・retryAt・backup・backupDir・
- *   cliOutput)を読む。公式の CLI が答えた失敗のコード(Claude Code の failureCode)は、サーバーが行の文に入れる。
+ *   cliOutput・plugins・manual)を読む。公式の CLI が答えた失敗のコード(Claude Code の failureCode)は、サーバーが行の文に入れる。
  * - errorView: 画面に出す行を決める(どのコードを画面の文で言い換えるか、サーバーの state を出すか、
  *   「バックアップを開く」を出すか)。
  * runes も画面の言語も読まない(訳は t と tx を引数で受け取る)ので、node のテスト
@@ -15,7 +15,9 @@ import type { Text } from './text';
  * lines: 何が起きたか(1 文ずつ。先頭を太字にする)/ state: acm がどうしたか /
  * left: 元に戻していないパス(~ 形式)/ paths: 該当するファイル(git_dirty の未コミットの変更など。
  * left とは別の見出しで出す)/ retryAt: この時刻(ISO 8601)まで問い合わせない(rate_limited。画面の地の時刻で書く)/
- * backup: 書き換える前の写しがどこにあるかの文 / backupDir: その場所(~ 形式)/ cliOutput: CLI の出力(訳さない)
+ * backup: 書き換える前の写しがどこにあるかの文 / backupDir: その場所(~ 形式)/ cliOutput: CLI の出力(訳さない)/
+ * plugins: CLI が理由に挙げたプラグインの名前(段 M の market_has_plugins。訳さない)/
+ * manual: 利用者が自分で打つコマンド(訳さない。PowerShell で動く形)
  */
 export interface Problem {
   lines: Text[];
@@ -26,6 +28,8 @@ export interface Problem {
   backup?: Text;
   backupDir?: string;
   cliOutput?: string;
+  plugins: string[];
+  manual?: string;
 }
 
 /** 受け取った値が文か(ja と en を文字列で持つオブジェクト) */
@@ -63,13 +67,16 @@ export function readProblem(body: unknown): { code: string; problem: Problem } {
     backup: textOf(data.backup),
     backupDir: str(data.backupDir),
     cliOutput: str(data.cliOutput),
+    plugins: strings(data.plugins),
+    manual: str(data.manual),
   };
   return { code: str(data.error) ?? 'internal', problem };
 }
 
 /**
  * 作り直せば通る失敗(ファイルが変わった・期限切れ・計画の後にリモートが動いた・取得の間に上流が変わった)。
- * 「確かめ直す」を出す。サーバーの UpdateCode::retryable(409)と同じ組。
+ * 「確かめ直す」を出す。サーバーの UpdateCode::retryable(409)と同じ組に、段 M の market_not_found
+ * (行の id が今の一覧に無い。一覧を読み直して作り直せば通る)を足した。
  * サーバーの state(「計画を作り直してください」)はボタンと重なるので出さない
  */
 export function isRetryable(code: string): boolean {
@@ -78,7 +85,22 @@ export function isRetryable(code: string): boolean {
     code === 'digest_mismatch' ||
     code === 'plan_not_found' ||
     code === 'remote_moved' ||
-    code === 'upstream_changed'
+    code === 'upstream_changed' ||
+    code === 'market_not_found'
+  );
+}
+
+/**
+ * marketplace の追加の入力の誤り(段 M)。確認の画面を開かず、追加のフォームの入力の下に出す(焦点は入力に残す)。
+ * bad_request は空の入力など、要求の形の誤り
+ */
+export function isInputError(code: string): boolean {
+  return (
+    code === 'market_source_invalid' ||
+    code === 'market_name_invalid' ||
+    code === 'market_reserved' ||
+    code === 'market_exists' ||
+    code === 'bad_request'
   );
 }
 
@@ -121,6 +143,14 @@ const FALLBACK: Record<string, Key> = {
   git_gitlink: 'cf.err.gitGitlink',
   git_symlink: 'cf.err.gitSymlink',
   git_filter: 'cf.err.gitFilter',
+  // marketplace の追加・削除(段 M)。サーバーは必ず行を付けるので、これも備え
+  market_source_invalid: 'cf.err.mktSource',
+  market_name_invalid: 'cf.err.mktName',
+  market_reserved: 'cf.err.mktReserved',
+  market_exists: 'cf.err.mktExists',
+  market_not_found: 'cf.err.mktNotFound',
+  market_not_removable: 'cf.err.mktNotRemovable',
+  market_has_plugins: 'cf.err.mktHasPlugins',
 };
 
 const fallbackOf = (code: string): Key | undefined =>
@@ -151,8 +181,16 @@ export interface ErrorView {
   /** 該当するファイルと、その見出し(left とは別の欄) */
   paths: string[];
   pathsHead: string;
-  /** acm がしないことと、利用者にできること(cli_refused_command: acm は承認しない。無ければ空) */
+  /**
+   * acm がしないことと、利用者にできること(cli_refused_command: acm は承認しない / market_has_plugins: acm は
+   * --force を付け直さない。無ければ空)
+   */
   hint: string;
+  /** CLI が理由に挙げたプラグインの名前と、その見出し(market_has_plugins。無ければ空) */
+  plugins: string[];
+  pluginsHead: string;
+  /** 利用者が自分で打つコマンド(訳さない。無ければ空) */
+  manual: string;
   backup: string;
   out: string;
   backupDir?: string;
@@ -202,8 +240,10 @@ export function errorView(
   }
   const retry = code === 'rate_limited' && p.retryAt ? t('cf.err.retryAt', { time: time(p.retryAt) }) : '';
   const pathsHead = p.paths.length ? t(pathsHeadOf(code)) : '';
-  // 承認の要るコマンド(shownCommand)は acm が承認しない(-y も --accept-command も付けない。docs/PLAN.md の P5 のユーザーの判断)。出口を言う
-  const hint = code === 'cli_refused_command' ? t('cf.err.cliRefusedHint') : '';
+  // 承認の要るコマンド(shownCommand)は acm が承認しない(-y も --accept-command も付けない。docs/PLAN.md の P5 のユーザーの判断)。出口を言う。
+  // Copilot が導入済みのプラグインを理由に断った削除(段 M)は、確かめていない一覧で外さないよう --force を付け直さない
+  const hint =
+    code === 'cli_refused_command' ? t('cf.err.cliRefusedHint') : code === 'market_has_plugins' ? t('cf.err.forceHint') : '';
   return {
     head,
     detail,
@@ -213,6 +253,9 @@ export function errorView(
     paths: p.paths,
     pathsHead,
     hint,
+    plugins: p.plugins,
+    pluginsHead: p.plugins.length ? t('cf.err.pluginsHead') : '',
+    manual: p.manual ?? '',
     backup: tx(p.backup),
     out: p.cliOutput ?? '',
     backupDir: p.backupDir,

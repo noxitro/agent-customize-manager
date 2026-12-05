@@ -4,6 +4,7 @@ import type {
   AssetsResponse,
   BackupsResponse,
   MarketDetail,
+  MarketPlanRequest,
   MarketResponse,
   Plan,
   PlanRequest,
@@ -64,7 +65,7 @@ async function write<T>(path: string, body?: unknown, signal?: AbortSignal): Pro
   try {
     res = await fetch(withMode(path), init);
   } catch {
-    throw new WriteError('network', { lines: [], left: [], paths: [] });
+    throw new WriteError('network', { lines: [], left: [], paths: [], plugins: [] });
   }
   if (res.status === 401) throw new AuthError('unauthorized');
   const data: unknown = await res.json().catch(() => ({}));
@@ -113,6 +114,14 @@ export async function cancelUpdateCheck(): Promise<boolean> {
 /** 1 つの資産を更新する計画を作る(新しい版を取得して差分を出すだけで、まだ書かない) */
 export function createUpdatePlan(r: UpdatePlanRequest): Promise<Plan> {
   return write<Plan>('/api/update-plans', r);
+}
+
+/**
+ * marketplace の追加・削除・Copilot への一覧の問い合わせの計画を作る(段 M)。サーバーはファイルを読むだけで、
+ * 通信も CLI の起動もしない。CLI が動くのは、確認の画面で適用したときだけ(applyPlan)
+ */
+export function createMarketPlan(r: MarketPlanRequest): Promise<Plan> {
+  return write<Plan>('/api/market/plans', r);
 }
 
 export async function fetchBackups(): Promise<BackupsResponse> {

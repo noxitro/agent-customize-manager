@@ -34,6 +34,12 @@
 //   pluginrefused(cli_refused_command)/ pluginnojson・pluginother(cli_unexpected)/ plugintimeout(cli_timeout)/
 //   pluginverify(CLI は更新したと答えたが、記録の版が違う。cli_failed。巻き戻さない)/
 //   pluginstale(計画の後に記録が変わった。「確かめ直す」)
+// marketplace の管理(段 M。一覧の形は market-fixtures.ts。POST /api/market/plans は updateDevApi が受ける):
+// 追加の入力の誤り(どの mode でも): file:・ssh:・git@・http:・「?」を含む(market_source_invalid)/
+//   「reserved」を含む(market_reserved)/ 登録済みの取得元(market_exists)。「already」を含むと、適用の結果が
+//   「すでに登録されていた」になる / ?mode=marketfail: 追加の適用が cli_failed、Copilot の削除が market_has_plugins /
+// ?mode=marketforce: Copilot の削除がプラグインごと(--force。50 件を超える一覧と、コメントが消える注意)/
+// ?mode=copilotlist: 片付ける写しが無い
 import type { Plugin } from 'vite';
 import type { Text } from '../src/lib/text';
 import {
@@ -43,6 +49,10 @@ import {
   type Backup,
   type CliCommand,
   type HarnessId,
+  type MarketHarness,
+  type MarketPlanRequest,
+  type MarketPlanView,
+  type Marketplace,
   type Plan,
   type PlanFile,
   type PlanRequest,
@@ -53,6 +63,7 @@ import {
   type UpdateState,
 } from '../src/lib/types';
 import { COPILOT_DIRECTORY, FOLDER_MISSING, fixture, forgetChecks, summarize, text } from './fixtures';
+import { addMarketRow, findMarketRow, markMarketListed, marketRows, removeMarketRow } from './market-fixtures';
 
 /** 更新の記録(どの資産をどの版からどの版にしたか。戻すときに使う。git は作業ツリーも) */
 interface UpdateDone {
@@ -121,6 +132,7 @@ const plans = new Map<
     undoUpdate?: UpdateDone;
     gitReset?: GitReset;
     plugin?: PluginUpdate;
+    market?: MarketHeld;
   }
 >();
 const backups: DevBackup[] = [
@@ -174,6 +186,22 @@ const backups: DevBackup[] = [
     files: [],
     kept: ['~/.claude/plugins/installed_plugins.json', '~/.claude/settings.json'],
   },
+  {
+    // marketplace を足した記録(段 M。acm では戻せない)
+    id: '20261110-080000-b7c8d9',
+    createdAt: '2026-11-10T08:00:00Z',
+    kind: 'market',
+    restorable: false,
+    reason: text(
+      '公式の CLI で追加・削除した marketplace は、acm では戻せません。',
+      'acm cannot restore a marketplace added or removed by the official CLI.',
+    ),
+    title: text('Claude Code に marketplace「sample-marketplace」を追加する', 'Add the marketplace “sample-marketplace” to Claude Code'),
+    status: 'applied',
+    dir: '~/.acm/backups/20261110-080000-b7c8d9',
+    files: [],
+    kept: ['~/.claude/plugins/known_marketplaces.json', '~/.claude/settings.json'],
+  },
 ];
 let seq = 0;
 
@@ -188,6 +216,9 @@ interface Fail {
   retryAt?: string;
   backup?: { dir: string; text: Text };
   cliOutput?: string;
+  /** CLI が理由に挙げたプラグインと、自分で打つコマンド(market_has_plugins) */
+  plugins?: string[];
+  manual?: string;
 }
 
 /** サーバーのエラーの本文と同じ形。message は lines・state・戻していないパス・backup をつないだ全文 */
@@ -210,6 +241,8 @@ function fail(status: number, error: string, p: Fail): { status: number; body: u
     body.backupDir = p.backup.dir;
   }
   if (p.cliOutput) body.cliOutput = p.cliOutput;
+  if (p.plugins?.length) body.plugins = p.plugins;
+  if (p.manual) body.manual = p.manual;
   return { status, body };
 }
 
@@ -457,6 +490,8 @@ export function applyPlanOf(data: AssetsResponse, id: string, digest: string, mo
   }
   plans.delete(id);
   const dir = held.plan.backupDir;
+  // marketplace の操作(ほかの mode の失敗は当てない)
+  if (held.market) return applyMarket(held.market, held.title, dir, mode);
   // git の更新と取り消し(ほかの mode の失敗は、git の計画には当てない)
   const gitTree = held.update?.toplevel ? treeAt(held.update.toplevel) : held.gitReset?.tree;
   if (gitTree) return applyGit(held, gitTree, dir, mode);
@@ -1509,10 +1544,286 @@ export function assetsFor(data: AssetsResponse, mode: string | null): AssetsResp
 }
 
 const BAD_REQUEST = text('要求の形式が正しくありません。', 'The request is not in the expected form.');
+const badMarket = () => ({ status: 422, body: { error: 'bad_request', message: BAD_REQUEST, lines: [BAD_REQUEST] } });
+
+// ---- marketplace の追加・削除・一覧の問い合わせ(段 M)----
+
+interface MarketHeld {
+  req: MarketPlanRequest;
+  /** 実行するまで分からなければ無い */
+  name?: string;
+  source?: Marketplace['source'];
+  already?: Marketplace;
+  kept: string[];
+  plugins: string[];
+}
+
+const MARKET_FILES: Record<MarketHarness, string[]> = {
+  claude: ['~/.claude/plugins/known_marketplaces.json', '~/.claude/settings.json'],
+  copilot: ['~/.copilot/settings.json'],
+  codex: ['~/.codex/config.toml'],
+};
+const MARKET_COPY: Record<MarketHarness, string> = {
+  claude: '~/.claude/plugins/marketplaces/',
+  copilot: '~/AppData/Local/copilot/marketplaces/',
+  codex: '~/.codex/marketplaces/',
+};
+const MARKET_CLI: Record<MarketHarness, Pick<CliCommand, 'harness' | 'program' | 'resolved' | 'runner'>> = {
+  claude: { harness: 'claude', program: 'claude', resolved: CLAUDE_EXE },
+  copilot: { harness: 'copilot', program: 'copilot', resolved: COPILOT_LOADER, runner: NODE_EXE },
+  codex: { harness: 'codex', program: 'codex', resolved: '~/AppData/Local/fixture/codex.exe' },
+};
+const MARKET_CAUTION = text(
+  'marketplace の写しには、実行されるコマンドやフックを含むプラグインが並ぶことがあります。信頼できる取得元だけを追加してください',
+  'A marketplace can list plugins that contain commands and hooks that run. Add only sources you trust',
+);
+
+const marketCommand = (h: MarketHarness, args: string[], role?: 'check'): CliCommand => ({
+  ...MARKET_CLI[h],
+  args,
+  cwd: RUN_DIR,
+  ...(role ? { role } : {}),
+});
+
+/** 取得元を acm がどう読んだか(合成) */
+function readSource(source: string, gitRef?: string): MarketPlanView['source'] {
+  const ref = gitRef ? { gitRef } : {};
+  if (/^[\w.-]+\/[\w.-]+$/.test(source))
+    return { kind: 'github', shown: source, ...ref, read: text('GitHub のリポジトリ(owner/repo)として読みました', 'Read as a GitHub repository (owner/repo)') };
+  if (/^https:\/\//i.test(source))
+    return source.toLowerCase().endsWith('.json')
+      ? { kind: 'url', shown: source, ...ref, read: text('marketplace.json の URL として読みました', 'Read as the URL of a marketplace.json') }
+      : { kind: 'git', shown: source, ...ref, read: text('Git のリポジトリの URL として読みました', 'Read as the URL of a Git repository') };
+  return { kind: 'directory', shown: source, ...ref, read: text('この PC のフォルダーとして読みました', 'Read as a folder on this PC') };
+}
+
+/** 取得元から分かる名前(フォルダーは、実行するまで分からない) */
+function nameOf(s: NonNullable<MarketPlanView['source']>): string | undefined {
+  if (s.kind === 'directory') return undefined;
+  const parts = s.shown.replace(/\/+$/, '').split('/');
+  const last = parts[parts.length - 1].replace(/\.git$/i, '');
+  return last.toLowerCase() === 'marketplace.json' ? parts[parts.length - 2] : last.replace(/\.json$/i, '');
+}
+
+const marketInputError = (code: string, ja: string, en: string) => fail(422, code, { lines: [text(ja, en)] });
+
+/** POST /api/market/plans: 計画は通信も CLI の起動もしない */
+export function makeMarketPlan(body: Record<string, unknown>, mode: string | null): { status: number; body: unknown } {
+  const harness = body.harness as MarketHarness;
+  if (!Object.hasOwn(MARKET_FILES, harness)) return badMarket();
+  const H = HARNESS_NAME[harness];
+  const cleanup = harness === 'copilot' ? (mode === 'copilotlist' ? [] : ['~/.copilot/installed-plugins/local-dev/docs-helper']) : undefined;
+  const base = { harness, plugins: [] as MarketPlanView['plugins'], cautions: [] as Text[], ...(cleanup ? { cleanup } : {}) };
+  const githubFetch = text('marketplace の取得', 'Fetching the marketplace');
+  const signIn = text('サインインの確認と、組織の marketplace の問い合わせ', 'Checking the sign-in and asking for your organization’s marketplaces');
+  let req: MarketPlanRequest;
+  let view: MarketPlanView;
+  let title: Text;
+  let commands: CliCommand[];
+  let held: Partial<MarketHeld> = {};
+
+  if (body.action === 'list') {
+    if (harness !== 'copilot') return badMarket();
+    req = { harness: 'copilot', action: 'list' };
+    title = text('Copilot に marketplace の一覧を問い合わせる', 'Ask Copilot for its list of marketplaces');
+    commands = [marketCommand('copilot', ['plugin', 'marketplace', 'list', '--json'])];
+    view = { ...base, action: 'list', writes: [], network: [{ host: 'api.github.com', what: signIn, by: 'gh' }] };
+  } else if (body.action === 'add') {
+    const source = typeof body.source === 'string' ? body.source.trim() : '';
+    const gitRef = typeof body.gitRef === 'string' && body.gitRef ? body.gitRef : undefined;
+    if (!source) return badMarket();
+    if (/^(file:|ssh:|git@|http:\/\/)/i.test(source) || source.includes('?'))
+      return marketInputError(
+        'market_source_invalid',
+        'この形の取得元は追加できません。https の URL か owner/repo、またはこの PC のフォルダーを指定してください。',
+        'acm cannot add a source of this form. Give an https URL, owner/repo, or a folder on this PC.',
+      );
+    if (source.includes('reserved'))
+      return marketInputError('market_reserved', 'この名前は、公式の marketplace のために予約されています。', 'This name is reserved for an official marketplace.');
+    const rows = marketRows(mode)[harness];
+    if (rows.some((m) => m.source.shown.toLowerCase() === source.toLowerCase()))
+      return marketInputError('market_exists', 'この取得元は、すでに登録されています。', 'This source is already registered.');
+    const read = readSource(source, gitRef)!;
+    const already = source.includes('already') ? rows.find((m) => m.layer === 'user') : undefined;
+    const name = already?.name ?? nameOf(read);
+    req = { harness, action: 'add', source, ...(gitRef ? { gitRef } : {}) };
+    title = name
+      ? text(`${H} に marketplace「${name}」を追加する`, `Add the marketplace “${name}” to ${H}`)
+      : text(`${H} に marketplace(${source})を追加する`, `Add a marketplace (${source}) to ${H}`);
+    commands = [
+      marketCommand(harness, ['plugin', 'marketplace', 'add', gitRef ? `${source}#${gitRef}` : source]),
+      ...(harness === 'copilot' ? [marketCommand('copilot', ['plugin', 'marketplace', 'list', '--json'], 'check')] : []),
+    ];
+    const local = read.kind === 'directory';
+    view = {
+      ...base,
+      action: 'add',
+      ...(name ? { name } : {}),
+      source: read,
+      writes: [
+        ...MARKET_FILES[harness].map((path) => ({
+          path,
+          what: text('marketplace の登録を足します', 'Adds the marketplace registration'),
+          change: 'edit' as const,
+        })),
+        ...(local ? [] : [{ path: `${MARKET_COPY[harness]}${name ?? ''}`, what: text('取得した写し', 'The fetched copy'), change: 'create' as const }]),
+      ],
+      network: local
+        ? []
+        : [
+            { host: new URL(read.kind === 'github' ? 'https://github.com' : read.shown).host, what: githubFetch, by: 'git' },
+            ...(harness === 'copilot' ? [{ host: 'api.github.com', what: signIn, by: 'gh' }] : []),
+          ],
+      cautions: [MARKET_CAUTION],
+    };
+    held = { name, source: read, already };
+  } else if (body.action === 'remove') {
+    const row = findMarketRow(mode, String(body.marketplaceId ?? ''));
+    if (!row || row.harness !== harness)
+      return fail(404, 'market_not_found', {
+        lines: [text('この marketplace は、もう一覧にありません。', 'This marketplace is no longer in the list.')],
+        state: REPLAN,
+      });
+    if (!row.removable) return fail(422, 'market_not_removable', { lines: row.reason ? [row.reason] : [BAD_REQUEST] });
+    const force = mode === 'marketforce' && harness === 'copilot';
+    const count = force ? 55 : row.installed.plugins;
+    const plugins: MarketPlanView['plugins'] = Array.from({ length: count }, (_, i) => ({
+      key: `${i === 0 ? 'review-kit' : `bulk-plugin-${i}`}@${row.name}`,
+      scope: 'user',
+      enabled: harness === 'codex' ? null : i % 3 !== 1,
+      installed: i % 7 !== 6,
+    }));
+    const kept = harness === 'codex';
+    req = { harness, action: 'remove', marketplaceId: row.id };
+    title = text(`${H} から marketplace「${row.name}」を削除する`, `Remove the marketplace “${row.name}” from ${H}`);
+    commands = [
+      marketCommand(harness, ['plugin', 'marketplace', 'remove', row.name, ...(force ? ['--force'] : [])]),
+      ...(harness === 'copilot' ? [marketCommand('copilot', ['plugin', 'list', '--json'], 'check')] : []),
+    ];
+    view = {
+      ...base,
+      action: 'remove',
+      name: row.name,
+      ...(force ? { force: true } : {}),
+      source: { ...row.source, read: text('登録されている取得元', 'The registered source') },
+      writes: [
+        ...MARKET_FILES[harness].map((path) => ({
+          path,
+          what: text('marketplace の登録を消します', 'Deletes the marketplace registration'),
+          change: 'edit' as const,
+        })),
+        ...(row.source.kind === 'directory'
+          ? []
+          : [{ path: `${MARKET_COPY[harness]}${row.name}`, what: text('写し', 'The copy'), change: 'delete' as const }]),
+      ],
+      plugins,
+      ...(plugins.length ? { pluginsFate: kept ? 'kept' : 'uninstalled' } : {}),
+      ...(harness === 'claude'
+        ? { otherProjects: { count: 7, shown: ['~/dev/app', '~/dev/site', '~/dev/tools', '~/work/report', '~/work/api'] } }
+        : {}),
+      ...(force ? { commentsLost: ['~/.copilot/settings.json'] } : {}),
+      network: harness === 'copilot' ? [{ host: 'api.github.com', what: signIn, by: 'gh' }] : [],
+      cautions: [],
+    };
+    held = { name: row.name, source: row.source, plugins: plugins.map((p) => p.key) };
+  } else return badMarket();
+
+  const kept = body.action === 'list' ? MARKET_FILES.copilot : MARKET_FILES[harness];
+  const plan = newPlan({
+    kind: 'market',
+    title,
+    effects: [],
+    skipped: [],
+    files: [],
+    notes: [],
+    commands,
+    market: { ...view, kept },
+  });
+  plans.set(plan.id, { plan, title, market: { req, kept, plugins: [], ...held } });
+  return { status: 200, body: plan };
+}
+
+const MARKET_NOT_RESTORABLE = text(
+  '公式の CLI で追加・削除した marketplace は、acm では戻せません。',
+  'acm cannot restore a marketplace added or removed by the official CLI.',
+);
+
+/** POST /api/plans/{id}/apply(marketplace)。失敗しても巻き戻さない */
+function applyMarket(held: MarketHeld, title: Text, dir: string, mode: string | null): { status: number; body: unknown } {
+  const { req } = held;
+  const id = dir.split('/').pop()!;
+  const record = (status: 'applied' | 'failed') =>
+    backups.unshift({
+      id,
+      createdAt: new Date().toISOString(),
+      kind: 'market',
+      restorable: false,
+      reason: MARKET_NOT_RESTORABLE,
+      title,
+      status,
+      dir,
+      files: [],
+      kept: held.kept,
+    });
+  const ok = (outcome: Record<string, unknown>) => {
+    record('applied');
+    return { status: 200, body: { ok: true, backupId: id, backupDir: dir, outcome } };
+  };
+  if (mode === 'marketfail' && req.action === 'add') {
+    record('failed');
+    return fail(502, 'cli_failed', {
+      lines: [text(`${req.harness} を実行しましたが(終了コード 1)、marketplace は追加されていません。`, `Ran ${req.harness} (exit code 1), but the marketplace was not added.`)],
+      state: NOT_UNDONE,
+      backup: cliBackup(dir),
+      cliOutput: 'Failed to add marketplace: could not clone the repository (synthetic)',
+    });
+  }
+  if (mode === 'marketfail' && req.action === 'remove' && req.harness === 'copilot') {
+    record('failed');
+    return fail(502, 'market_has_plugins', {
+      lines: [
+        text(
+          'この marketplace から入れたプラグインがあるため、Copilot が削除を断りました。',
+          'Copilot refused to remove it because plugins from this marketplace are installed.',
+        ),
+      ],
+      state: NOT_UNDONE,
+      backup: cliBackup(dir),
+      plugins: [`review-kit@${held.name}`, `chart-maker@${held.name}`],
+      manual: `copilot plugin marketplace remove ${held.name} --force`,
+    });
+  }
+  if (req.action === 'list') {
+    markMarketListed(mode);
+    return ok({ kind: 'listed' });
+  }
+  if (req.action === 'add') {
+    if (held.already) return ok({ kind: 'alreadyAdded', name: held.already.name, marketplaceId: held.already.id });
+    const name = held.name ?? 'sample-added';
+    const newId = `mk-new-${id}`;
+    const { kind, shown, gitRef } = held.source!;
+    addMarketRow(mode, {
+      id: newId,
+      harness: req.harness,
+      name,
+      source: { kind, shown, ...(gitRef ? { gitRef } : {}) },
+      fetchedAt: kind === 'directory' ? null : new Date().toISOString(),
+      fetchedBasis: kind === 'directory' ? 'inPlace' : 'recorded',
+    });
+    return ok({ kind: 'added', name, marketplaceId: newId });
+  }
+  removeMarketRow(mode, req.marketplaceId);
+  const { shown, gitRef } = held.source!;
+  return ok({
+    kind: 'removed',
+    name: held.name,
+    readd: { harness: req.harness, source: shown, ...(gitRef ? { gitRef } : {}) },
+  });
+}
 
 /**
  * 更新の API の代役(開発サーバーだけ)。vite.config.ts の plugins で devApi() より前に置く:
- * 一覧(GET /api/assets)と、確認・止める・更新の計画を受け、ほかは devApi へ回す
+ * 一覧(GET /api/assets)と、確認・止める・更新の計画・marketplace の計画を受け、ほかは devApi へ回す
  */
 export function updateDevApi(): Plugin {
   return {
@@ -1532,7 +1843,8 @@ export function updateDevApi(): Plugin {
           return send({ status: 200, body: assetsFor(fixture, mode) });
         }
         if (req.method === 'POST' && url.pathname === '/updates/cancel') return send(cancelCheck(), 100);
-        if (req.method !== 'POST' || (url.pathname !== '/updates/check' && url.pathname !== '/update-plans')) return next();
+        const paths = ['/updates/check', '/update-plans', '/market/plans'];
+        if (req.method !== 'POST' || !paths.includes(url.pathname)) return next();
         let raw = '';
         req.on('data', (c) => (raw += c));
         req.on('end', () => {
@@ -1545,6 +1857,8 @@ export function updateDevApi(): Plugin {
           if (url.pathname === '/updates/check') {
             const ids = Array.isArray(body.assetIds) ? body.assetIds.filter((x): x is string => typeof x === 'string') : undefined;
             checkUpdatesOf(fixture, { assetIds: ids }, mode).then((r) => send(r));
+          } else if (url.pathname === '/market/plans') {
+            send(makeMarketPlan(body, mode), 700);
           } else {
             send(makeUpdatePlan(fixture, String(body.assetId ?? ''), mode), 900);
           }

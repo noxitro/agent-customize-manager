@@ -11,10 +11,12 @@
 // - 公式の CLI でのプラグインの更新の失敗(P5 段 3): cli_failed(Claude Code の failureCode は行の文に入る)・
 //   cli_refused_command・cli_unexpected。偽 HOME の acm.exe と代役の CLI(failed・shown・nojson)から取った本文
 //   (バックアップの id だけ固定の値にした)。行の無い cli_timeout などは形の崩れた本文への備え
+// - marketplace の追加・削除(段 M): market_has_plugins(plugins と manual)・market_source_invalid・market_not_found。
+//   サーバーの経路より前なので、仕様の線の上の形のとおりに書いた本文
 // - 形の崩れた本文(オブジェクトでない・欄の型が違う・プロトタイプの名前のコード)
 // node が .ts の型を取り除いて読むので、ビルドせずにそのまま動く(npm run check から呼ぶ)。
 import assert from 'node:assert/strict';
-import { errorView, isRetryable, readProblem } from '../src/lib/problem.ts';
+import { errorView, isInputError, isRetryable, readProblem } from '../src/lib/problem.ts';
 
 const DIR = '~/.acm/backups/20261128-023019-e7033e';
 const RETRY = '2026-11-29T05:40:00Z';
@@ -309,6 +311,46 @@ const BODIES = {
     backupDir: DIR,
     cliOutput: 'Plugin "nojson" updated.',
   },
+  // marketplace の追加・削除(段 M)。サーバーの経路より前なので、仕様の線の上の形
+  // (plugins と manual は Problem に足す欄)のとおりに書いた本文
+  market_has_plugins: {
+    error: 'market_has_plugins',
+    message: {
+      ja: `Copilot は、導入済みのプラグインがある marketplace を外しませんでした: team-tools、docs-kit。acm は元に戻していません。書き換える前の設定は ${DIR} にあります。`,
+      en: `Copilot did not remove the marketplace because plugins are installed from it: team-tools, docs-kit. acm has not undone anything. The settings from before the change are in ${DIR}.`,
+    },
+    lines: [
+      {
+        ja: 'Copilot は、導入済みのプラグインがある marketplace を外しませんでした: team-tools、docs-kit。',
+        en: 'Copilot did not remove the marketplace because plugins are installed from it: team-tools, docs-kit.',
+      },
+    ],
+    state: { ja: 'acm は元に戻していません。', en: 'acm has not undone anything.' },
+    backup: { ja: `書き換える前の設定は ${DIR} にあります。`, en: `The settings from before the change are in ${DIR}.` },
+    backupDir: DIR,
+    cliOutput: 'Cannot remove marketplace "sample-copilot-market". Installed plugins from this marketplace: team-tools, docs-kit',
+    plugins: ['team-tools', 'docs-kit'],
+    manual: 'copilot plugin marketplace remove --force sample-copilot-market',
+  },
+  market_source_invalid: {
+    error: 'market_source_invalid',
+    message: {
+      ja: 'ユーザー情報やクエリを含む URL は受け付けません(認証情報が含まれることがあるため)。',
+      en: 'acm does not accept a URL with user information or a query (it may hold credentials).',
+    },
+    lines: [
+      {
+        ja: 'ユーザー情報やクエリを含む URL は受け付けません(認証情報が含まれることがあるため)。',
+        en: 'acm does not accept a URL with user information or a query (it may hold credentials).',
+      },
+    ],
+  },
+  market_not_found: {
+    error: 'market_not_found',
+    message: { ja: 'この marketplace は、いまの一覧にありません。計画を作り直してください。', en: 'This marketplace is not in the current list. Check again.' },
+    lines: [{ ja: 'この marketplace は、いまの一覧にありません。', en: 'This marketplace is not in the current list.' }],
+    state: { ja: '計画を作り直してください。', en: 'Check again.' },
+  },
 };
 
 const view = (body, lang = 'en') => {
@@ -324,9 +366,11 @@ const empty = {
   backup: undefined,
   backupDir: undefined,
   cliOutput: undefined,
+  plugins: [],
+  manual: undefined,
 };
-/** errorView の欄のうち、更新(P5)で足した欄の既定 */
-const noUpd = { retry: '', paths: [], pathsHead: '', hint: '' };
+/** errorView の欄のうち、更新(P5)と marketplace(段 M)で足した欄の既定 */
+const noUpd = { retry: '', paths: [], pathsHead: '', hint: '', plugins: [], pluginsHead: '', manual: '' };
 
 const cases = [
   // ---- readProblem: サーバーの本文の各欄 ----
@@ -343,6 +387,8 @@ const cases = [
         backup: b.backup,
         backupDir: DIR,
         cliOutput: b.cliOutput,
+        plugins: [],
+        manual: undefined,
       },
     });
   }],
@@ -591,10 +637,59 @@ const cases = [
       assert.equal(isRetryable(code), false, code);
     }
   }],
+  // ---- errorView: marketplace の追加・削除(段 M) ----
+  ['market_has_plugins: サーバーの行と state に、CLI が挙げたプラグイン・手で打つコマンド・--force を付け直さない文', () => {
+    const b = BODIES.market_has_plugins;
+    const { problem } = readProblem(b);
+    assert.deepEqual(problem.plugins, ['team-tools', 'docs-kit']);
+    assert.equal(problem.manual, b.manual);
+    const v = view(b);
+    assert.equal(v.head, b.lines[0].en);
+    assert.equal(v.state, 'acm has not undone anything.');
+    assert.deepEqual(v.plugins, ['team-tools', 'docs-kit']);
+    assert.equal(v.pluginsHead, '<cf.err.pluginsHead>');
+    assert.equal(v.manual, b.manual);
+    assert.equal(v.hint, '<cf.err.forceHint>');
+    assert.equal(v.backupDir, DIR);
+    assert.equal(v.out, b.cliOutput);
+    assert.equal(isRetryable('market_has_plugins'), false);
+    // 名前でないものは捨てる。ほかのコードには --force の文を足さない
+    assert.deepEqual(readProblem({ ...b, plugins: ['a', 1, null, ''] }).problem.plugins, ['a', '']);
+    assert.equal(view(BODIES.cli_failed).hint, '');
+  }],
+  ['market_source_invalid: 入力の誤り(確認の画面を開かず、フォームの入力の下に出す)。サーバーの行が見出し', () => {
+    const v = view(BODIES.market_source_invalid);
+    assert.equal(v.head, BODIES.market_source_invalid.lines[0].en);
+    assert.equal(view(BODIES.market_source_invalid, 'ja').head, BODIES.market_source_invalid.lines[0].ja);
+    for (const k of ['market_source_invalid', 'market_name_invalid', 'market_reserved', 'market_exists', 'bad_request'])
+      assert.equal(isInputError(k), true, k);
+    for (const k of ['market_not_found', 'market_not_removable', 'market_has_plugins', 'cli_not_found', 'parse', 'stale'])
+      assert.equal(isInputError(k), false, k);
+  }],
+  ['market_not_found: 作り直せば通る(「確かめ直す」)ので、サーバーの state は出さない', () => {
+    const v = view(BODIES.market_not_found);
+    assert.equal(v.head, BODIES.market_not_found.lines[0].en);
+    assert.equal(v.state, '');
+    assert.equal(isRetryable('market_not_found'), true);
+  }],
+  ['行の無い marketplace の失敗は、コードごとの画面の文', () => {
+    for (const [code, key] of [
+      ['market_source_invalid', 'cf.err.mktSource'],
+      ['market_name_invalid', 'cf.err.mktName'],
+      ['market_reserved', 'cf.err.mktReserved'],
+      ['market_exists', 'cf.err.mktExists'],
+      ['market_not_found', 'cf.err.mktNotFound'],
+      ['market_not_removable', 'cf.err.mktNotRemovable'],
+      ['market_has_plugins', 'cf.err.mktHasPlugins'],
+    ]) {
+      assert.equal(view({ error: code }).head, `<${key}>`, code);
+    }
+  }],
   // ---- isRetryable: 「確かめ直す」を出すか ----
-  ['作り直せば通るのは stale・digest_mismatch・plan_not_found・remote_moved・upstream_changed だけ(サーバーの retryable と同じ)', () => {
-    for (const k of ['stale', 'digest_mismatch', 'plan_not_found', 'remote_moved', 'upstream_changed']) assert.equal(isRetryable(k), true, k);
-    for (const k of ['cli_failed', 'verify_failed', 'rollback_failed', 'network', 'internal', 'toString', 'rate_limited', 'git_dirty'])
+  ['作り直せば通るのは stale・digest_mismatch・plan_not_found・remote_moved・upstream_changed・market_not_found だけ', () => {
+    for (const k of ['stale', 'digest_mismatch', 'plan_not_found', 'remote_moved', 'upstream_changed', 'market_not_found'])
+      assert.equal(isRetryable(k), true, k);
+    for (const k of ['cli_failed', 'verify_failed', 'rollback_failed', 'network', 'internal', 'toString', 'rate_limited', 'git_dirty', 'market_exists'])
       assert.equal(isRetryable(k), false, k);
   }],
 ];

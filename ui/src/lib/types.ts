@@ -345,6 +345,11 @@ export interface CliCommand {
   runner?: string;
   /** 起動するフォルダー(~ 表記)。無ければ acm のフォルダー */
   cwd?: string;
+  /**
+   * 段 M の marketplace の計画だけ: check は確かめのために実行するコマンド(Copilot の plugin list --json・
+   * plugin marketplace list --json)。無ければ操作そのもの(送らないサーバーでは、画面が引数から見分ける)
+   */
+  role?: 'check';
 }
 
 export interface PlanSkipped {
@@ -619,6 +624,11 @@ export interface MarketItem {
   hasDetail?: boolean;
   /** 掲載元の中での場所(skill: skills/x/SKILL.md) */
   path?: string;
+  /**
+   * 掲載を載せた marketplace の行の id(プラグインの掲載だけ。段 M の「掲載を見る」の絞り込みに使う)。
+   * 送らないサーバーでは、画面が掲載元と catalog(marketplace の名前。大文字小文字を区別しない)で照らす
+   */
+  marketplaceId?: string;
 }
 
 export interface MarketSource {
@@ -643,7 +653,26 @@ export interface MarketSource {
   add?: MarketplaceAdd;
   /** Copilot に一覧を問い合わせた結果(10 分持つ。問い合わせていなければ無い) */
   cliList?: { ranAt: string; ok: boolean; problem?: Text };
+  /**
+   * ハーネス全体の注記(claude.ai から同期したものがある、など。行の名前を前に付けた messages とは分ける。
+   * 失敗ではないので錆色にしない)
+   */
+  notes?: Text[];
+  /**
+   * そのハーネスを検出したか(プラグインの 3 つの掲載元だけ)。false なら marketplace の管理の群の見出しに
+   * 「未検出」を添える。無ければ検出したものとして扱う
+   */
+  detected?: boolean;
+  /**
+   * 見つけたハーネスの CLI(プラグインの 3 つの掲載元だけ。resolved・runner は ~ 形式で、訳さない)。
+   * 見つからない・Moved のときは送らず、理由と手で打つコマンドは add.reason・add.manual が言う
+   */
+  cli?: { resolved: string; runner?: string };
 }
+
+/** marketplace を管理するハーネス(段 M) */
+export type MarketHarness = 'claude' | 'copilot' | 'codex';
+export const MARKET_HARNESSES: MarketHarness[] = ['claude', 'copilot', 'codex'];
 
 // ---- marketplace の一覧と追加・削除(段 M)。Rust の acm_core::market::model・market::manage と 1 対 1 ----
 
@@ -756,7 +785,21 @@ export interface MarketPlanView {
   cleanup?: string[];
   /** cleanup に出しきれなかった数 */
   cleanupMore?: number;
+  /** plugins に出しきれなかった数(サーバーが切ったとき。画面も 50 件までしか出さない) */
+  pluginsMore?: number;
+  /** 実行の前に記録のためだけに写すファイル(Plan.kept。~ 形式。acm はここから戻さない) */
+  kept?: string[];
+  /**
+   * コメントのある設定ファイルで、CLI が書き直すとコメントが消えるもの(~ 形式。Copilot の settings.json。
+   * 段 M: 追加や削除は断らず、確認の画面に錆色の注意を出す)
+   */
+  commentsLost?: string[];
 }
+
+/** 適用の結果(ApplyResult.outcome) */
+export type ApplyOutcome = NonNullable<ApplyResult['outcome']>;
+/** 削除した marketplace をもう一度追加するときに送り直す取得元(ApplyResult.outcome.readd) */
+export type MarketReadd = NonNullable<ApplyOutcome['readd']>;
 
 /** GET /api/market と POST /api/market/refresh の応答 */
 export interface MarketResponse {
