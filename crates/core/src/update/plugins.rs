@@ -4,10 +4,11 @@
 //! harness's local copy of the marketplace offers, without the network and
 //! without starting a CLI:
 //!
-//! - [`marketplace_copy`] finds the copy: for Claude Code the
-//!   `installLocation` of `known_marketplaces.json` (a clone, or the folder
-//!   of a folder marketplace), for Copilot the newest copy of that name in
-//!   its cache ([`copilot_copies`], which the marketplace listing uses too);
+//! - [`marketplace_copy`] finds the copy through the lookup the marketplace
+//!   listing uses ([`crate::market::catalogs::locate`]): for Claude Code
+//!   what its kind keeps (a clone, a downloaded `marketplace.json`, or the
+//!   person's folder or file), for Copilot the newest copy of that name in
+//!   its cache ([`copilot_copies`]);
 //! - [`offered_version`] reads the version there. Only a plugin kept in a
 //!   folder of the marketplace (a relative `source`) has one: for Claude
 //!   Code the plugin's own `.claude-plugin/plugin.json` first, then the
@@ -48,6 +49,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::cli::RunOutput;
+use crate::market::catalogs::{self, linked, through_link};
 use crate::market::text::{line, opt_line};
 use crate::market::{iso, mtime_secs};
 use crate::model::{
@@ -55,7 +57,7 @@ use crate::model::{
     UpdateState,
 };
 use crate::paths::Paths;
-use crate::safefs::{ReadError, SafeFs};
+use crate::safefs::{ReadError, SafeFs, normalize};
 use crate::scan::util::{Display, iso8601, mask_user_dirs};
 use crate::text::update::{git_plan, note, plugin_plan as pp, reason};
 use crate::text::{Text, common};
@@ -178,8 +180,11 @@ const MAX_LOCAL_BYTES: u64 = 16 * 1024 * 1024;
 /// Longest version string kept.
 const MAX_VERSION: usize = 80;
 
-/// Where Copilot's copy of a marketplace keeps its `marketplace.json`.
-pub const COPILOT_FILES: [&str; 2] = [
+/// Where a Copilot marketplace keeps its `marketplace.json`, in the order
+/// of Copilot's plugin reference.
+pub const COPILOT_FILES: [&str; 4] = [
+    "marketplace.json",
+    ".plugin/marketplace.json",
     ".github/plugin/marketplace.json",
     ".claude-plugin/marketplace.json",
 ];
@@ -259,10 +264,30 @@ pub struct MarketCopy {
     pub date: Option<String>,
 }
 
+/// When Copilot last brought each copy of its cache up to date, as it
+/// records it (`marketplaces/freshness.json`: `{"<folder>": <ms>}`), by
+/// normalised folder, in Unix seconds. Its documentation does not describe
+/// the file: anything of another shape is ignored.
+pub fn copilot_freshness(paths: &Paths, read: &ReadJson<'_>) -> HashMap<String, u64> {
+    read(&paths.copilot_freshness())
+        .ok()
+        .flatten()
+        .as_ref()
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(dir, at)| {
+            let ms = at.as_u64().filter(|ms| *ms > 0)?;
+            Some((normalize(Path::new(dir)), ms / 1000))
+        })
+        .collect()
+}
+
 /// Every copy of a marketplace in Copilot's cache
 /// (`marketplaces/<key>/` and `marketplaces/_pinned/<key>/`), one per name
 /// (the newest `marketplace.json`), in the order of their names; with what
-/// could not be read, in the order it was met.
+/// could not be read, in the order it was met. A `marketplace.json` reached
+/// through a link inside the copy is not read.
 pub fn copilot_copies(paths: &Paths, read: &ReadJson<'_>) -> (Vec<MarketCopy>, Vec<Text>) {
     let mut notes = Vec::new();
     let mut copies: HashMap<String, MarketCopy> = HashMap::new();
@@ -291,9 +316,15 @@ pub fn copilot_copies(paths: &Paths, read: &ReadJson<'_>) -> (Vec<MarketCopy>, V
         }
     }
     dirs.sort();
+    let fresh = copilot_freshness(paths, read);
+    let display = Display::new(paths.home());
     for dir in dirs {
         for rel in COPILOT_FILES {
             let f = dir.join(rel);
+            if through_link(&dir, &f) {
+                notes.push(linked(&display.path(&f)));
+                break;
+            }
             match read(&f) {
                 Ok(Some(v)) => {
                     let dir_name = dir
@@ -307,6 +338,7 @@ pub fn copilot_copies(paths: &Paths, read: &ReadJson<'_>) -> (Vec<MarketCopy>, V
                         .unwrap_or(dir_name);
                     let at = mtime_secs(&f);
                     let newer = copies.get(&name.to_lowercase()).is_none_or(|c| at > c.at);
+                    let recorded = fresh.get(&normalize(&dir)).copied();
                     if newer {
                         copies.insert(
                             name.to_lowercase(),
@@ -316,7 +348,7 @@ pub fn copilot_copies(paths: &Paths, read: &ReadJson<'_>) -> (Vec<MarketCopy>, V
                                 file: f,
                                 json: v,
                                 at,
-                                date: at.and_then(iso),
+                                date: recorded.or(at).and_then(iso),
                             },
                         );
                     }
@@ -338,79 +370,19 @@ pub fn copilot_copies(paths: &Paths, read: &ReadJson<'_>) -> (Vec<MarketCopy>, V
 
 /// The local copy of the marketplace `mkt` that `harness` keeps (see the
 /// module docs): `None` when there is none, or it cannot be read (logged).
-/// The one place that decides where a copy is; the listing of
-/// marketplaces reads Copilot's copies through [`copilot_copies`] too.
+/// Where a copy is, is decided with the listing of marketplaces
+/// ([`crate::market::catalogs::locate`]).
 pub fn marketplace_copy(
     paths: &Paths,
     fs: &SafeFs,
     harness: HarnessId,
     mkt: &str,
 ) -> Option<MarketCopy> {
-    let display = Display::new(paths.home());
-    let read = |p: &Path| read_json(fs, &display, p);
-    let found = match harness {
-        HarnessId::Claude => claude_copy(paths, &read, mkt),
-        HarnessId::Copilot => {
-            let (copies, notes) = copilot_copies(paths, &read);
-            for n in notes {
-                log::info!("Copilot の marketplace の写し: {}", n.ja());
-            }
-            Ok(copies
-                .into_iter()
-                .find(|c| c.name.to_lowercase() == mkt.to_lowercase()))
-        }
-        _ => Ok(None),
-    };
-    found.unwrap_or_else(|m| {
-        log::info!("marketplace の写しを読めません: {}", m.ja());
-        None
-    })
-}
-
-/// Claude Code's copy of `mkt`: `installLocation` in
-/// `known_marketplaces.json`, with its `.claude-plugin/marketplace.json`.
-fn claude_copy(paths: &Paths, read: &ReadJson<'_>, mkt: &str) -> Result<Option<MarketCopy>, Text> {
-    let known = read(&paths.claude_known_marketplaces())?;
-    let Some(e) = known.as_ref().and_then(|v| v.get(mkt)) else {
-        return Ok(None);
-    };
-    let Some(loc) = e.get("installLocation").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    if is_network_path(loc) {
-        log::info!(
-            "marketplace「{mkt}」の写しはネットワーク上の場所にあるため読みません: {}",
-            mask_user_dirs(loc)
-        );
-        return Ok(None);
-    }
-    let root = PathBuf::from(loc);
-    if !root.is_absolute() {
-        return Ok(None);
-    }
-    let file = root.join(".claude-plugin").join("marketplace.json");
-    let Some(json) = read(&file)? else {
-        return Ok(None);
-    };
-    let at = mtime_secs(&file);
-    let date = e
-        .get("lastUpdated")
-        .and_then(Value::as_str)
-        .filter(|d| looks_iso(d))
-        .map(str::to_string)
-        .or_else(|| at.and_then(iso));
-    Ok(Some(MarketCopy {
-        name: mkt.to_string(),
-        root,
-        file,
-        json,
-        at,
-        date,
-    }))
+    catalogs::locate(paths, fs, harness, mkt)
 }
 
 /// `YYYY-MM-DDTHH:MM…`, one short line.
-fn looks_iso(s: &str) -> bool {
+pub(crate) fn looks_iso(s: &str) -> bool {
     let b = s.as_bytes();
     s.len() <= 40
         && b.len() >= 16
@@ -798,7 +770,11 @@ fn copilot_manifest(dir: &Path) -> Option<PathBuf> {
 
 /// A settings file read as the scan reads it (comments allowed): `Ok(None)`
 /// when it is missing.
-fn read_settings(fs: &SafeFs, display: &Display, path: &Path) -> Result<Option<Value>, Text> {
+pub(crate) fn read_settings(
+    fs: &SafeFs,
+    display: &Display,
+    path: &Path,
+) -> Result<Option<Value>, Text> {
     let shown = || display.path(path);
     match fs.read_all(path, MAX_LOCAL_BYTES) {
         Ok(b) => {

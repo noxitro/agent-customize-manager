@@ -331,6 +331,7 @@ pub fn parse(servers: &[Value], index: &super::installed::Index) -> Vec<MarketIt
             description: text::line(s(server, "description").unwrap_or(""), MAX_DESCRIPTION),
             version: text::opt_line(s(server, "version"), 80),
             catalog: CATALOG.to_string(),
+            marketplace_id: None,
             links,
             installed,
             category: None,

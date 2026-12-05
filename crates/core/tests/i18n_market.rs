@@ -319,6 +319,8 @@ fn broken_marketplaces_are_said_in_english() {
         &json!({"extraKnownMarketplaces": {
             "c-share": {"source": {"source": "directory", "path": r"\\unreachable-host.invalid\s"}},
             "c-npm": {"source": {"source": "npm", "package": "x"}},
+            "c-svn": {"source": {"source": "svn", "url": "svn://example.com/x"}},
+            "c-git": {"source": {"source": "git", "url": "https://example.com/x.git"}},
             "c-missing": dir("c-missing"),
             "c-json": dir("c-json"),
             "c-shape": dir("c-shape"),
@@ -347,6 +349,7 @@ fn broken_marketplaces_are_said_in_english() {
     };
     let mut toml = String::from(
         "[marketplaces.git-mk]\nsource_type = \"git\"\nsource = \"https://example.com/x\"\n\n\
+         [marketplaces.svn-mk]\nsource_type = \"svn\"\nsource = \"https://example.com/x\"\n\n\
          [marketplaces.share-mk]\nsource_type = \"local\"\nsource = '\\\\?\\UNC\\unreachable-host.invalid\\share\\m'\n\n\
          [marketplaces.no-source]\nsource_type = \"local\"\n\n",
     );
@@ -363,7 +366,14 @@ fn broken_marketplaces_are_said_in_english() {
     m.on(TREE_ANTHROPIC, ok("{}"));
     m.on(TREE_VERCEL, Err(FetchError::rate_limited(403)));
 
-    let all = messages(&load(&h, &m, t(0)));
+    let response = load(&h, &m, t(0));
+    // The rows say it too, without the marketplace's name in front.
+    for row in response.sources.iter().flat_map(|s| &s.markets) {
+        for t in row.messages.iter().chain(&row.reason) {
+            assert_english(t);
+        }
+    }
+    let all = messages(&response);
     check(
         &all,
         &[
@@ -376,7 +386,9 @@ fn broken_marketplaces_are_said_in_english() {
             "gh-timeout: 時間内に応答がありませんでした",
             "gh-shape: marketplace.json の形式が想定と違います",
             "c-share: ネットワーク上の場所にあるため読みません",
-            "c-npm: この種類の marketplace は読めません",
+            "Copilot が受け付けない種類の項目(「c-npm」)があります。このままだと、Copilot は settings.json で足した marketplace をすべて読みません",
+            "c-svn: この種類の marketplace は読めません(Copilot が受け付けるか、acm は確かめていません)",
+            "c-git: 手元に写しがありません。acm が取りに行くのは GitHub のものだけです",
             "c-json/.github/plugin/marketplace.json を読めませんでした(JSON の形式が正しくありません)",
             "c-missing: marketplace.json が見つかりません",
             "c-json: marketplace.json が見つかりません",
@@ -386,7 +398,8 @@ fn broken_marketplaces_are_said_in_english() {
             "awesome-copilot: 見つかりませんでした(HTTP 404)",
             "cache-json/.github/plugin/marketplace.json を読めませんでした(JSON の形式が正しくありません)",
             "cache-shape/.github/plugin/marketplace.json: marketplace.json の形式が想定と違います",
-            "git-mk: 種類「git」の marketplace は読めません(手元のフォルダーのものだけ対応)",
+            "git-mk: 手元に写しがありません(Codex がまだ取得していないか、消されています)",
+            "svn-mk: 種類「svn」の marketplace は読めません(手元のフォルダーと git のものだけ対応)",
             "share-mk: ネットワーク上の場所にあるため読みません",
             "no-source: 場所(source)がありません",
             "missing-mk: marketplace.json が見つかりません",
@@ -398,9 +411,9 @@ fn broken_marketplaces_are_said_in_english() {
         ],
     );
     // The names and the paths stay as they are in the English.
-    let t = find(&all, "git-mk: ");
+    let t = find(&all, "svn-mk: ");
     assert!(
-        t.en().starts_with("git-mk: ") && t.en().contains("“git”"),
+        t.en().starts_with("svn-mk: ") && t.en().contains("“svn”"),
         "{t:?}"
     );
     let t = find(&all, "mk-denied/");

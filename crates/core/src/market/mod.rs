@@ -6,7 +6,9 @@
 //! source's status and messages, never an error of the whole listing.
 //!
 //! Local copies are read before the network (Claude Code's marketplace clones
-//! and catalog, Copilot's marketplace cache, Codex's local marketplaces). The
+//! and catalog, Copilot's marketplace cache, Codex's marketplaces;
+//! [`catalogs`] says where each is, and each is a row of its source's
+//! `markets`). The
 //! network is used only through [`net::Fetch`] (allow-listed hosts, https,
 //! size and time limits) and [`cache::Cache`] (24 hours, ETag, stale copies on
 //! failure). Nothing is installed and nothing outside `~/.acm/cache` is
@@ -33,7 +35,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use crate::model::AssetsResponse;
+use crate::model::{AssetsResponse, CliState, HarnessId};
 use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs};
 use crate::scan::util::{Display, asset_id, iso8601};
@@ -154,20 +156,19 @@ impl Acc {
         }
     }
 
-    /// The row of the marketplace `name` (compared without case, as the
-    /// row ids are).
-    #[allow(dead_code)] // The skeleton of stage M's unit MF; MR reads the rows.
+    /// The row of the marketplace `name` (compared without case): the last
+    /// one added, when two names differ in case only.
     fn row_mut(&mut self, name: &str) -> Option<&mut Marketplace> {
         let key = name.to_lowercase();
         self.markets
             .iter_mut()
+            .rev()
             .find(|m| m.name.to_lowercase() == key)
     }
 
     /// Something about the marketplace `name` could not be read: said in
     /// the source's messages as before (`{name}: {what}`), and in its row
     /// without the name in front.
-    #[allow(dead_code)] // The skeleton of stage M's unit MF; MR reads the rows.
     pub fn row_fail(&mut self, name: &str, msg: Text) {
         self.fail(about(name, &msg));
         if let Some(r) = self.row_mut(name) {
@@ -177,11 +178,30 @@ impl Acc {
 
     /// A note about the marketplace `name`, in both places as
     /// [`Acc::row_fail`] puts it.
-    #[allow(dead_code)] // The skeleton of stage M's unit MF; MR reads the rows.
     pub fn row_note(&mut self, name: &str, msg: Text) {
         self.note(about(name, &msg));
         if let Some(r) = self.row_mut(name) {
             r.messages.push(msg);
+        }
+    }
+
+    /// What [`catalogs::read`] says about the marketplace `name`: a whole
+    /// sentence goes to both places as it is, the others as
+    /// [`Acc::row_fail`] and [`Acc::row_note`] put them.
+    pub fn row_say(&mut self, name: &str, say: catalogs::Say) {
+        match (say.whole, say.fails) {
+            (false, true) => self.row_fail(name, say.text),
+            (false, false) => self.row_note(name, say.text),
+            (true, fails) => {
+                if fails {
+                    self.fail(say.text.clone());
+                } else {
+                    self.note(say.text.clone());
+                }
+                if let Some(r) = self.row_mut(name) {
+                    r.messages.push(say.text);
+                }
+            }
         }
     }
 
@@ -322,7 +342,17 @@ pub async fn load<F: Fetch>(
     );
     let mut sources = Vec::new();
     let mut items = Vec::new();
-    for (acc, took) in [a, b, c, d, e] {
+    for (mut acc, took) in [a, b, c, d, e] {
+        // A marketplace is removed by its harness's CLI only.
+        if let Some(h) = acc.id.harness() {
+            let state = match h {
+                HarnessId::Claude => scan.cli.claude,
+                HarnessId::Copilot => scan.cli.copilot,
+                HarnessId::Codex => scan.cli.codex,
+                _ => CliState::Missing,
+            };
+            catalogs::apply_cli_state(acc.markets.iter_mut(), h, state);
+        }
         let (s, mut i) = acc.finish();
         log::info!(
             "マーケット {}: {:?}、{} 件、{} ms",
@@ -387,7 +417,6 @@ pub async fn detail<F: Fetch>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::HarnessId;
     use model::{
         InstalledCount, MarketFacts, MarketSourceKind, MarketplaceLayer, MarketplaceSource,
         MarketplaceState,
