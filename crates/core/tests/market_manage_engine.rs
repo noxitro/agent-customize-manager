@@ -833,10 +833,9 @@ fn plans_are_refused_until_their_unit_is_in() {
         harness: HarnessId::Copilot,
     });
     assert!(e.problem().message().en().contains("does not support"));
-    // The input check accepts nothing yet, with the code of a bad source.
+    // A source the input check refuses answers with the code of a bad source.
     let fs = acm_core::safefs::SafeFs::new(&h.paths);
-    let e =
-        manage::source::parse(&h.paths, &fs, HarnessId::Claude, "owner/repo", None).unwrap_err();
+    let e = manage::source::parse(&h.paths, &fs, HarnessId::Claude, "file:///x", None).unwrap_err();
     assert_eq!(e.code, MarketCode::SourceInvalid);
     let w: WriteError = e.into();
     assert_eq!(w.code(), "market_source_invalid");

@@ -31,9 +31,10 @@ use crate::safefs::{ReadError, SafeFs};
 use crate::scan::mcp::mask_url;
 use crate::scan::util::{Display, mask_user_dirs};
 use crate::text::{Text, common};
-use crate::update::plugins::is_network_path;
+use crate::update::plugins::{COPILOT_FILES, is_network_path};
 use crate::write::engine::WriteError;
 
+use super::super::catalogs::CODEX_FILES;
 use super::super::model::MarketSourceKind;
 use super::words;
 use super::words::input as refusal;
@@ -315,18 +316,9 @@ pub fn check_unregistered<'a>(
 pub fn manifest_candidates(harness: HarnessId) -> &'static [&'static str] {
     match harness {
         HarnessId::Claude => &[".claude-plugin/marketplace.json"],
-        HarnessId::Copilot => &[
-            "marketplace.json",
-            ".plugin/marketplace.json",
-            ".github/plugin/marketplace.json",
-            ".claude-plugin/marketplace.json",
-        ],
-        HarnessId::Codex => &[
-            ".agents/plugins/marketplace.json",
-            ".agents/plugins/api_marketplace.json",
-            ".claude-plugin/marketplace.json",
-            ".cursor-plugin/marketplace.json",
-        ],
+        // The same lists as the readers of the copies use.
+        HarnessId::Copilot => &COPILOT_FILES,
+        HarnessId::Codex => &CODEX_FILES,
         _ => &[],
     }
 }

@@ -51,7 +51,7 @@ use crate::update::plugins::{
 };
 
 use super::installed::{self, copilot_enabled};
-use super::manage::{self, source};
+use super::manage::{self, source, words};
 use super::model::{
     AutoUpdate, FetchedBasis, InstalledCount, MarketFacts, MarketSourceKind, Marketplace,
     MarketplaceLayer, MarketplaceSource, MarketplaceState,
@@ -252,18 +252,6 @@ pub fn row_id(harness: HarnessId, name: &str) -> String {
     )
 }
 
-/// Whether acm passes `name` to the CLI of `harness`: ASCII letters,
-/// digits, `.`, `_` and `-` (Codex: no `.`), starting with a letter or a
-/// digit, without `..`, at most 64 characters.
-pub fn cli_name_ok(harness: HarnessId, name: &str) -> bool {
-    let plain = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
-    let dot = harness != HarnessId::Codex;
-    (1..=64).contains(&name.len())
-        && name.as_bytes()[0].is_ascii_alphanumeric()
-        && name.bytes().all(|c| plain(c) || (dot && c == b'.'))
-        && !name.contains("..")
-}
-
 /// `true` for a location acm does not open: a network or device path, or a
 /// drive letter mapped to a share.
 fn on_network(path: &str) -> bool {
@@ -299,11 +287,7 @@ pub(crate) fn through_link(root: &Path, file: &Path) -> bool {
 
 /// Why a file of a copy is not read through a link (`p`: `~` form).
 pub(crate) fn linked(p: &str) -> Text {
-    crate::text!(
-        "{p} は読みません(写しの中のリンクを通るため)",
-        "acm does not read {p} (it is reached through a link inside the copy)",
-        p = p,
-    )
+    words::row::link_on_the_way(p)
 }
 
 /// A manifest that is not one.
@@ -348,22 +332,13 @@ fn no_source_why() -> Text {
 }
 
 fn name_reason() -> Text {
-    crate::text!(
-        "名前に acm が CLI へ渡さない文字があるため、acm では削除しません",
-        "acm does not remove it because its name has characters acm does not pass to the CLI"
-    )
+    words::row::name_not_passable()
 }
 
 fn default_reason(harness: HarnessId) -> Text {
     match harness {
-        HarnessId::Codex => crate::text!(
-            "Codex が自分で同期する既定の marketplace のため、削除できません",
-            "It cannot be removed because it is the default marketplace Codex syncs on its own"
-        ),
-        _ => crate::text!(
-            "Copilot の既定の marketplace は削除できません",
-            "Copilot’s default marketplace cannot be removed"
-        ),
+        HarnessId::Codex => words::row::codex_default(),
+        _ => words::row::copilot_default(),
     }
 }
 
@@ -549,16 +524,24 @@ impl<'a> Reader<'a> {
         new_row(harness, key, source, layer, installed)
     }
 
-    /// How to add `input` again, when it passes the input check.
+    /// How to add `input` again: only when it passes the input check and is
+    /// read back as the kind the record says (`kinds`), with nothing of the
+    /// record left out. A record with a place inside the repository
+    /// (`sub`: `path`, `sparsePaths`) cannot be written as one input.
     fn readd(
         &self,
         harness: HarnessId,
         input: Option<&str>,
         git_ref: Option<&str>,
+        kinds: &[MarketSourceKind],
+        sub: bool,
     ) -> Option<manage::Readd> {
-        let input = strip_verbatim(input?);
-        source::parse(self.paths, self.fs, harness, &input, git_ref)
+        if sub {
+            return None;
+        }
+        source::parse_recorded(self.paths, self.fs, harness, input?, git_ref)
             .ok()
+            .filter(|spec| kinds.contains(&spec.kind()))
             .map(|spec| manage::Readd::of(harness, &spec))
     }
 }
@@ -591,10 +574,7 @@ fn settle(rows: &mut [&mut Marketplace]) {
         if registered(m) && names.get(&m.name.to_lowercase()).is_some_and(|n| *n > 1) {
             m.removable = false;
             m.manual = None;
-            m.reason = Some(crate::text!(
-                "大文字と小文字だけが違う名前がほかにあるため、acm では削除しません",
-                "acm does not remove it because another name differs from it only in letter case"
-            ));
+            m.reason = Some(words::row::same_name_other_case());
         }
         let mut n = 1;
         while !ids.insert(m.id.clone()) {
@@ -677,10 +657,7 @@ fn claude(r: &Reader<'_>) -> HarnessCatalogs {
         out.rows.push(c);
     }
     if r.paths.claude_known_marketplaces_claudeai().is_file() {
-        out.notes.push(crate::text!(
-            "claude.ai から同期した marketplace があります。acm はまだ読みません(ファイルの形を確かめていないため)",
-            "There are marketplaces synced from claude.ai. acm does not read them yet (it has not checked the form of their file)"
-        ));
+        out.notes.push(words::row::claudeai_synced());
     }
     out
 }
@@ -724,6 +701,19 @@ fn claude_source(
         out.sub = sub_of(path.map(str::to_string).into_iter().chain(sparse));
     }
     out
+}
+
+/// The kinds a recorded source of type `source` may be read back as.
+fn recorded_kinds(source: Option<&str>) -> &'static [MarketSourceKind] {
+    use MarketSourceKind as K;
+    match source {
+        Some("github") => &[K::Github],
+        Some("git") => &[K::Git],
+        Some("url") => &[K::Url],
+        Some("directory") => &[K::Directory],
+        Some("file") => &[K::File],
+        _ => &[],
+    }
 }
 
 /// The declaration's `autoUpdate`, then the record's, then the default of
@@ -778,7 +768,13 @@ fn claude_known(
         Some("directory" | "file") => str_of(src, "path"),
         _ => None,
     };
-    c.row.facts.readd = r.readd(HarnessId::Claude, arg, str_of(src, "ref"));
+    c.row.facts.readd = r.readd(
+        HarnessId::Claude,
+        arg,
+        str_of(src, "ref"),
+        recorded_kinds(str_of(src, "source")),
+        c.row.source.sub.is_some(),
+    );
     // The copy the CLI takes away with the registration.
     let copies = r.paths.claude_dir().join("plugins").join("marketplaces");
     if let Some(l) = absolute(install.filter(|l| !on_network(l)))
@@ -936,39 +932,19 @@ fn claude_manifest(r: &Reader<'_>, c: &mut CatalogRead, entry: &Value) {
     }
 }
 
-/// A command for the person: `claude plugin marketplace <verb>` from acm's
-/// empty folder, where no project's settings are in reach.
-fn claude_manual(verb: &str, name: &str) -> String {
-    format!(
-        "Push-Location $HOME\\.acm\\run; claude plugin marketplace {verb} -- {name}; Pop-Location"
-    )
-}
-
 /// Whether acm removes a marketplace Claude Code has fetched.
 fn claude_removal(c: &mut CatalogRead, records: &ClaudeRecords) {
     let name = c.row.facts.key.clone();
-    if !cli_name_ok(HarnessId::Claude, &name) {
+    if !source::name_ok(HarnessId::Claude, &name) {
         c.refuse(name_reason());
     } else if !records.settings_ok {
-        c.refuse(crate::text!(
-            "Claude Code の設定(settings.json)を読めないため、acm では削除しません",
-            "acm does not remove it because it cannot read the Claude Code settings (settings.json)"
-        ));
+        c.refuse(words::reason::claude_settings_unreadable());
     } else if !records.installed_ok {
-        c.refuse(crate::text!(
-            "導入の記録(installed_plugins.json)を読めないため、acm では削除しません",
-            "acm does not remove it because it cannot read the record of installed plugins (installed_plugins.json)"
-        ));
+        c.refuse(words::reason::claude_installed_unreadable());
     } else if c.row.installed.project + c.row.installed.local > 0 {
-        c.refuse(crate::text!(
-            "プロジェクトかローカルの範囲で入れたプラグインがあるため、acm では削除しません(CLI はそれらの記録も消します)",
-            "acm does not remove it because some of its plugins are installed in a project or local scope (the CLI would remove those records too)"
-        ));
-        c.row.manual = Some(claude_manual("remove", &name));
-        c.row.messages.push(crate::text!(
-            "プロジェクトのフォルダーの中で打つと、そのプロジェクトの設定も消えます",
-            "Run inside a project’s folder, the command also removes that project’s settings"
-        ));
+        c.refuse(words::reason::project_installs());
+        c.row.manual = Some(words::manual::claude_remove(&name));
+        c.row.messages.push(words::reason::project_folder_warning());
     } else {
         c.row.removable = true;
     }
@@ -988,27 +964,10 @@ fn claude_declared(r: &Reader<'_>, alias: &str, entry: &Value) -> CatalogRead {
     c.row.default = is_official(alias, c.repo.as_deref());
     c.row.auto_update = claude_auto_update(alias, Some(entry), None);
     c.row.facts.records.push(r.paths.claude_settings());
-    c.refuse(crate::text!(
-        "設定で宣言されているだけで、Claude Code はまだ取得していないため、CLI では削除できません",
-        "It is only declared in the settings and Claude Code has not fetched it yet, so the CLI cannot remove it"
-    ));
-    c.say(
-        crate::text!(
-            "設定で宣言されているだけで、Claude Code はまだ取得していません。サインインが要るか、つながらない可能性があります",
-            "It is only declared in the settings and Claude Code has not fetched it yet. It may need you to sign in, or it may be unreachable"
-        ),
-        false,
-        false,
-    );
-    let place = format!(
-        "~/.claude/settings.json extraKnownMarketplaces.{}",
-        c.row.name
-    );
-    c.row.messages.push(crate::text!(
-        "手で直す場所: {place}",
-        "To change it yourself: {place}",
-        place = place,
-    ));
+    c.refuse(words::row::declared_only_reason());
+    c.say(words::row::declared_only(), false, false);
+    let by_hand = words::row::declared_only_by_hand("~/.claude/settings.json", &c.row.name);
+    c.row.messages.push(by_hand);
     c
 }
 
@@ -1046,14 +1005,12 @@ fn claude_directory(r: &Reader<'_>, rows: &[CatalogRead]) -> Option<CatalogRead>
     if cache.is_file() {
         c.copy_time(&cache);
     }
-    c.refuse(crate::text!(
-        "Claude Code に組み込みの marketplace のため、acm では削除しません",
-        "It is built into Claude Code, so acm does not remove it"
-    ));
-    c.row.manual = Some(claude_manual(
-        if off { "add" } else { "remove" },
-        CLAUDE_DIRECTORY,
-    ));
+    c.refuse(words::row::built_in());
+    c.row.manual = Some(if off {
+        words::manual::claude_directory_on()
+    } else {
+        words::manual::claude_directory_off()
+    });
     Some(c)
 }
 
@@ -1119,10 +1076,7 @@ fn copilot(r: &Reader<'_>) -> HarnessCatalogs {
             source,
             MarketplaceLayer::CopyOnly,
         ));
-        c.refuse(crate::text!(
-            "写しはありますが、登録されているかは分かりません(acm は config.json を読みません)",
-            "There is a copy, but acm cannot tell whether it is registered (acm does not read config.json)"
-        ));
+        c.refuse(words::row::copy_only());
         copilot_take_copy(r, &mut c, copy, &fresh);
         out.rows.push(c);
     }
@@ -1205,13 +1159,24 @@ fn copilot_registered(
     source.git_ref = text::opt_line(str_of(Some(src), "ref"), MAX_NAME);
     let mut c = CatalogRead::new(r.row(HarnessId::Copilot, alias, source, MarketplaceLayer::User));
     c.row.facts.records.push(r.paths.copilot_settings());
-    c.row.facts.readd = r.readd(HarnessId::Copilot, arg, str_of(Some(src), "ref"));
+    let kinds: &[K] = if folder {
+        &[K::Directory]
+    } else {
+        recorded_kinds(kind)
+    };
+    c.row.facts.readd = r.readd(
+        HarnessId::Copilot,
+        arg,
+        str_of(Some(src), "ref"),
+        kinds,
+        c.row.source.sub.is_some(),
+    );
     c.repo = match c.row.source.kind {
         K::Github => repo.map(str::to_string),
         K::Git | K::Url => url.and_then(text::github_repo_of),
         _ => None,
     };
-    if cli_name_ok(HarnessId::Copilot, alias) {
+    if source::name_ok(HarnessId::Copilot, alias) {
         c.row.removable = true;
     } else {
         c.refuse(name_reason());
@@ -1240,35 +1205,13 @@ fn copilot_unknown(
         copilot_take_copy(r, c, copy, fresh);
     }
     c.row.state = MarketplaceState::Unsupported;
-    let place = format!(
-        "~/.copilot/settings.json extraKnownMarketplaces.{}",
-        c.row.name
-    );
-    c.refuse(crate::text!(
-        "acm が読めない種類の項目のため、acm では削除しません。手で直す場所: {place}",
-        "acm does not remove it because it cannot read this kind of entry. To change it yourself: {place}",
-        place = place,
-    ));
+    let by_hand = words::row::unsupported_by_hand("~/.copilot/settings.json", &c.row.name);
+    c.refuse(by_hand);
     if kind == Some("npm") {
         let name = c.row.name.clone();
-        c.say(
-            crate::text!(
-                "Copilot が受け付けない種類の項目(「{name}」)があります。このままだと、Copilot は settings.json で足した marketplace をすべて読みません",
-                "There is an entry of a kind Copilot does not accept (“{name}”). As long as it is there, Copilot reads none of the marketplaces added in settings.json",
-                name = name,
-            ),
-            true,
-            false,
-        );
+        c.say(words::row::copilot_npm(&name), true, false);
     } else {
-        c.say(
-            crate::text!(
-                "この種類の marketplace は読めません(Copilot が受け付けるか、acm は確かめていません)",
-                "acm cannot read this kind of marketplace (it has not checked whether Copilot accepts it)"
-            ),
-            false,
-            false,
-        );
+        c.say(words::row::copilot_unknown_kind(), false, false);
     }
 }
 
@@ -1410,10 +1353,20 @@ fn codex_registered(r: &Reader<'_>, alias: &str, m: &toml::Value) -> CatalogRead
     );
     c.repo = github;
     c.row.facts.records.push(r.paths.codex_config());
-    if matches!(ty, "local" | "git") {
-        c.row.facts.readd = r.readd(HarnessId::Codex, src, get("ref"));
-    }
-    if cli_name_ok(HarnessId::Codex, alias) {
+    // Codex records `owner/repo` as a git URL: both read back as git.
+    let kinds: &[K] = match ty {
+        "local" => &[K::Directory],
+        "git" => &[K::Git, K::Github],
+        _ => &[],
+    };
+    c.row.facts.readd = r.readd(
+        HarnessId::Codex,
+        src,
+        get("ref"),
+        kinds,
+        c.row.source.sub.is_some(),
+    );
+    if source::name_ok(HarnessId::Codex, alias) {
         c.row.removable = true;
     } else {
         c.refuse(name_reason());
@@ -1518,11 +1471,7 @@ fn codex_personal(r: &Reader<'_>, out: &mut HarnessCatalogs, env: &Env<'_>) {
     let root = codex_personal_root(r.paths, env);
     if !names::same(&root, r.paths.home()) && r.paths.codex_dir().is_dir() {
         let shown = r.shown(&root);
-        out.notes.push(crate::text!(
-            "Codex の個人の marketplace は、環境変数 HOME の下({root})から読まれます(acm の ~ とは別の場所です)",
-            "Codex reads its personal marketplace under the environment variable HOME ({root}), which is not the ~ acm uses",
-            root = shown,
-        ));
+        out.notes.push(words::row::codex_home_differs(&shown));
     }
     if on_network(&root.to_string_lossy()) {
         return;
@@ -1543,10 +1492,7 @@ fn codex_personal(r: &Reader<'_>, out: &mut HarnessCatalogs, env: &Env<'_>) {
         CatalogRead::new(r.row(HarnessId::Codex, &name, source, MarketplaceLayer::Personal));
     c.row.fetched_basis = Some(FetchedBasis::InPlace);
     c.row.facts.root = Some(root);
-    c.refuse(crate::text!(
-        "config.toml に登録されていない個人の marketplace のため、CLI では削除できません",
-        "It is your personal marketplace, which config.toml does not register, so the CLI cannot remove it"
-    ));
+    c.refuse(words::row::codex_personal());
     if let Some(v) = v {
         c.take(v, file, None);
     }
@@ -1614,41 +1560,29 @@ impl CopilotGuard {
     /// it is).
     fn refusal(&self, name: &str) -> Option<Text> {
         let key = name.to_lowercase();
-        if !cli_name_ok(HarnessId::Copilot, name) {
+        if !source::name_ok(HarnessId::Copilot, name) {
             return Some(name_reason());
         }
         let (Some(enabled), Some(claude)) = (&self.enabled, &self.claude) else {
-            return Some(crate::text!(
-                "設定のファイルを読めないため、acm では削除しません",
-                "acm does not remove it because it cannot read a settings file"
-            ));
+            return Some(words::reason::settings_unreadable());
         };
         if enabled.contains(&key) || self.counts.get(&key).is_some_and(|n| n.plugins > 0) {
-            return Some(crate::text!(
-                "この marketplace から入れたプラグインがあるため、acm では削除しません",
-                "acm does not remove it because plugins are installed from it"
-            ));
+            return Some(words::reason::cli_only_has_plugins());
         }
-        claude.contains(&key).then(|| {
-            crate::text!(
-                "Claude Code に同じ名前の marketplace があるため、acm では削除しません(Copilot の一覧に Claude Code の宣言が出ている可能性があります)",
-                "acm does not remove it because Claude Code has a marketplace of the same name (Copilot’s list may be showing what Claude Code declares)"
-            )
-        })
+        claude
+            .contains(&key)
+            .then(words::reason::cli_only_claude_name)
     }
 }
 
 /// A row Copilot's list names that is no registration acm reads.
 fn make_cli_only(m: &mut Marketplace, guard: &CopilotGuard) {
     m.layer = MarketplaceLayer::CliOnly;
-    m.messages.push(crate::text!(
-        "古い登録(config.json)か、組織・Team の marketplace です",
-        "It is an older registration (config.json), or a marketplace of your organization or Team"
-    ));
+    m.messages.push(words::row::cli_only());
     let name = m.facts.key.clone();
     m.reason = guard.refusal(&name);
     m.removable = m.reason.is_none();
-    m.manual = (!m.removable && cli_name_ok(HarnessId::Copilot, &name))
+    m.manual = (!m.removable && source::name_ok(HarnessId::Copilot, &name))
         .then(|| format!("copilot plugin marketplace remove {name}"));
 }
 
@@ -1716,10 +1650,7 @@ pub fn overlay_copilot(
     for m in rows.iter_mut() {
         if m.layer == L::User && m.cli_listed.is_none() {
             m.cli_listed = Some(false);
-            m.messages.push(crate::text!(
-                "Copilot の一覧に出ません",
-                "It does not appear in Copilot’s list"
-            ));
+            m.messages.push(words::row::not_listed_by_copilot());
         }
     }
     settle(&mut rows.iter_mut().collect::<Vec<_>>());
@@ -1747,23 +1678,16 @@ pub fn apply_cli_state<'a>(
             CliState::Missing => {
                 m.removable = false;
                 let name = &m.facts.key;
-                if harness == HarnessId::Codex && cli_name_ok(harness, name) {
-                    m.manual = Some(format!("codex plugin marketplace remove {name}"));
-                    m.reason = Some(crate::text!(
-                        "codex の CLI が見つからないため、acm からは追加も削除もできません。codex が PATH にあれば、手で打つコマンドで削除できます",
-                        "acm cannot add or remove marketplaces because the codex CLI was not found. With codex on PATH, you can remove it with the command to run yourself"
-                    ));
+                if harness == HarnessId::Codex && source::name_ok(harness, name) {
+                    m.manual = Some(words::manual::codex_remove(name));
+                    m.reason = Some(words::reason::cli_missing_codex());
                 } else {
-                    m.reason = Some(crate::text!(
-                        "{cli} の CLI が見つからないため、acm からは追加も削除もできません",
-                        "acm cannot add or remove marketplaces because the {cli} CLI was not found",
-                        cli = program,
-                    ));
+                    m.reason = Some(words::reason::cli_missing(program));
                 }
             }
             CliState::Moved(var) => {
                 m.removable = false;
-                m.reason = Some(manage::words::cli_moved(var, program));
+                m.reason = Some(words::cli_moved(var, program));
             }
         }
     }
@@ -1834,14 +1758,14 @@ mod tests {
     #[test]
     fn names_passed_to_the_clis() {
         for ok in ["tools", "a.b_c-1", "9x"] {
-            assert!(cli_name_ok(HarnessId::Claude, ok), "{ok}");
-            assert!(cli_name_ok(HarnessId::Copilot, ok), "{ok}");
+            assert!(source::name_ok(HarnessId::Claude, ok), "{ok}");
+            assert!(source::name_ok(HarnessId::Copilot, ok), "{ok}");
         }
-        assert!(cli_name_ok(HarnessId::Codex, "a_b-1"));
-        assert!(!cli_name_ok(HarnessId::Codex, "a.b"));
+        assert!(source::name_ok(HarnessId::Codex, "a_b-1"));
+        assert!(!source::name_ok(HarnessId::Codex, "a.b"));
         let long = "x".repeat(65);
         for bad in ["", "-x", ".x", "a..b", "a b", "a;b", "a/b", "名前", &long] {
-            assert!(!cli_name_ok(HarnessId::Claude, bad), "{bad:?}");
+            assert!(!source::name_ok(HarnessId::Claude, bad), "{bad:?}");
         }
     }
 

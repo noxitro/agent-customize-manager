@@ -478,6 +478,26 @@ pub struct SourceStatus {
     /// Copilot's own list, when it was asked for in the last 10 minutes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cli_list: Option<CliListInfo>,
+    /// Notes about the harness as a whole (what acm cannot list there);
+    /// they are in `messages` too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Text>,
+    /// Whether the harness was found (the plugin sources only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected: Option<bool>,
+    /// The harness's CLI, when it can be used (the plugin sources only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli: Option<MarketCli>,
+}
+
+/// The CLI a marketplace's plan would run (`~` form, never translated).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MarketCli {
+    pub resolved: String,
+    /// The program that runs `resolved` when that is another one
+    /// (`node.exe` for an npm shim).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
 }
 
 /// `GET /api/market` and `POST /api/market/refresh`.

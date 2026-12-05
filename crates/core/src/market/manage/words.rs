@@ -365,7 +365,7 @@ pub mod row {
     pub fn declared_only() -> Text {
         text!(
             "設定で宣言されているだけで、Claude Code はまだ取得していません。サインインが要るか、つながらない可能性があります",
-            "It is only declared in the settings, and Claude Code has not fetched it yet. It may need a sign-in, or the source may not be reachable"
+            "It is only declared in the settings and Claude Code has not fetched it yet. It may need you to sign in, or it may be unreachable"
         )
     }
 
@@ -406,8 +406,8 @@ pub mod row {
     /// Two entries whose names differ only in case share one row id.
     pub fn same_name_other_case() -> Text {
         text!(
-            "大文字小文字だけが違う名前の項目があるため、acm では削除しません",
-            "acm does not remove it because another entry has the same name in a different case"
+            "大文字と小文字だけが違う名前がほかにあるため、acm では削除しません",
+            "acm does not remove it because another name differs from it only in letter case"
         )
     }
 
@@ -427,19 +427,12 @@ pub mod row {
         )
     }
 
-    /// Copilot: a copy in its cache, registration unknown (a message).
+    /// Copilot: a copy in its cache, registration unknown (why it is not
+    /// removed).
     pub fn copy_only() -> Text {
         text!(
             "写しはありますが、登録されているかは分かりません(acm は config.json を読みません)",
             "There is a copy, but acm cannot tell whether it is registered (acm does not read config.json)"
-        )
-    }
-
-    /// Copilot: why a copy only is not removed.
-    pub fn copy_only_reason() -> Text {
-        text!(
-            "登録されているか分からない写しのため、acm では削除しません",
-            "acm does not remove it because it cannot tell whether this copy is registered"
         )
     }
 
@@ -468,12 +461,11 @@ pub mod row {
         )
     }
 
-    /// Copilot: another kind acm has not tried.
-    pub fn copilot_unknown_kind(name: &str) -> Text {
+    /// Another kind acm has not tried (said behind the marketplace's name).
+    pub fn copilot_unknown_kind() -> Text {
         text!(
-            "「{name}」の種類を Copilot が受け付けるか、acm は確かめていません",
-            "acm has not checked whether Copilot accepts the kind of “{name}”",
-            name = one(name),
+            "この種類の marketplace は読めません(Copilot が受け付けるか、acm は確かめていません)",
+            "acm cannot read this kind of marketplace (it has not checked whether Copilot accepts it)"
         )
     }
 
@@ -487,12 +479,19 @@ pub mod row {
         )
     }
 
-    /// acm's fetch without a sign-in was answered 404 or 403.
-    pub fn inaccessible() -> Text {
-        text!(
-            "acm からは取得できませんでした。非公開か、存在しない可能性があります。Copilot はサインインしていれば取得できることがあります",
-            "acm could not fetch it. It may be private or may not exist. Copilot may be able to fetch it when you are signed in"
-        )
+    /// acm's fetch without a sign-in was answered 404 or 403 (Copilot may
+    /// still fetch it with a sign-in).
+    pub fn inaccessible(harness: HarnessId) -> Text {
+        match harness {
+            HarnessId::Copilot => text!(
+                "acm からは取得できませんでした。非公開か、存在しない可能性があります。Copilot はサインインしていれば取得できることがあります",
+                "acm could not fetch it. It may be private or may not exist. Copilot may be able to fetch it if you are signed in"
+            ),
+            _ => text!(
+                "acm からは取得できませんでした。非公開か、存在しない可能性があります",
+                "acm could not fetch it. It may be private or may not exist"
+            ),
+        }
     }
 
     /// Codex's curated default.
@@ -520,11 +519,11 @@ pub mod row {
         )
     }
 
-    /// A link on the way to the manifest inside a copy.
+    /// A file of a copy reached through a link inside it.
     pub fn link_on_the_way(p: &str) -> Text {
         text!(
-            "{p}: 写しの中のリンクを通るため、読みません",
-            "{p}: acm does not read it because a link inside the copy leads there",
+            "{p} は読みません(写しの中のリンクを通るため)",
+            "acm does not read {p} (it is reached through a link inside the copy)",
             p = one(p),
         )
     }
@@ -541,6 +540,38 @@ pub mod reason {
             "{cli} の CLI が見つからないため、acm からは追加も削除もできません",
             "acm cannot add or remove marketplaces because the {cli} CLI was not found",
             cli = one(cli),
+        )
+    }
+
+    /// Codex has no CLI on `PATH`, for a row acm could otherwise remove.
+    pub fn cli_missing_codex() -> Text {
+        text!(
+            "codex の CLI が見つからないため、acm からは追加も削除もできません。codex が PATH にあれば、手で打つコマンドで削除できます",
+            "acm cannot add or remove marketplaces because the codex CLI was not found. With codex on PATH, you can remove it with the command to run yourself"
+        )
+    }
+
+    /// A settings file acm needs for the decision cannot be read.
+    pub fn settings_unreadable() -> Text {
+        text!(
+            "設定のファイルを読めないため、acm では削除しません",
+            "acm does not remove it because it cannot read a settings file"
+        )
+    }
+
+    /// Claude Code's `settings.json` cannot be read.
+    pub fn claude_settings_unreadable() -> Text {
+        text!(
+            "Claude Code の設定(settings.json)を読めないため、acm では削除しません",
+            "acm does not remove it because it cannot read the Claude Code settings (settings.json)"
+        )
+    }
+
+    /// Claude Code's record of installed plugins cannot be read.
+    pub fn claude_installed_unreadable() -> Text {
+        text!(
+            "導入の記録(installed_plugins.json)を読めないため、acm では削除しません",
+            "acm does not remove it because it cannot read the record of installed plugins (installed_plugins.json)"
         )
     }
 
@@ -576,7 +607,7 @@ pub mod reason {
     pub fn project_folder_warning() -> Text {
         text!(
             "プロジェクトのフォルダーの中で打つと、そのプロジェクトの設定も消えます",
-            "Run inside a project folder, it also removes that project’s settings"
+            "Run inside a project’s folder, the command also removes that project’s settings"
         )
     }
 
@@ -601,8 +632,8 @@ pub mod reason {
     /// use.
     pub fn cli_only_claude_name() -> Text {
         text!(
-            "同じ名前が Claude Code の設定にあるため、acm では削除しません(Copilot がそちらのファイルを書き換えるおそれがあります)",
-            "acm does not remove it because Claude Code’s settings use the same name (Copilot could rewrite those files)"
+            "Claude Code に同じ名前の marketplace があるため、acm では削除しません(Copilot の一覧に Claude Code の宣言が出ている可能性があります)",
+            "acm does not remove it because Claude Code has a marketplace of the same name (Copilot’s list may be showing what Claude Code declares)"
         )
     }
 
@@ -891,42 +922,6 @@ pub mod plan {
     }
 
     // ---- cautions -----------------------------------------------------------------
-
-    /// Every Copilot plan (its CLI clears on any command).
-    pub fn copilot_cleanup() -> Text {
-        text!(
-            "directory の marketplace から入れたプラグインの写しと config.json の記録を、Copilot が片付けることがあります",
-            "Copilot may clear the copies of plugins installed from directory marketplaces, and their records in config.json"
-        )
-    }
-
-    /// No copy found that the clean-up could remove.
-    pub fn copilot_cleanup_none() -> Text {
-        text!(
-            "ファイルから分かる、片付けの対象になりうる写しはありません",
-            "acm finds no copy on this PC that the clean-up could remove"
-        )
-    }
-
-    /// An app of the same harness writes the same files.
-    pub fn close_app(harness: HarnessId) -> Text {
-        text!(
-            "{harness} アプリが動いていると、書き込みがぶつかることがあります。閉じてから実行すると確実です",
-            "If the {harness} app is running, its writes may collide with these. To be safe, close it before running this",
-            harness = harness,
-        )
-    }
-
-    /// Copilot rewrites its settings.json without the comments; `backup` is
-    /// where the file is copied first.
-    pub fn comments_will_go(p: &str, backup: &str) -> Text {
-        text!(
-            "Copilot の CLI は {p} を書き直すので、コメントが消えます。元のファイルは {backup} に写します",
-            "The Copilot CLI rewrites {p}, so its comments are lost. acm copies the original file to {backup} first",
-            p = one(p),
-            backup = one(backup),
-        )
-    }
 
     /// Claude Code's default marketplace is removed.
     pub fn claude_official_removal() -> Text {

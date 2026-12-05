@@ -31,9 +31,11 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::engine::{Change, CliCommand, Effect, Format, Plan, PlanKind, Role, Skipped, Snap};
+use super::engine::{
+    Change, CliCommand, Effect, Expect, Format, Plan, PlanKind, Role, Skipped, Snap,
+};
 use crate::market::manage::{
-    MarketAction, MarketPlanInfo, PluginsFate, WriteChange, words as market_words,
+    MarketAction, MarketPlanInfo, MarketRole, PluginsFate, WriteChange, words as market_words,
 };
 use crate::market::model::MarketSourceKind;
 use crate::model::{HarnessId, Scope, UpdateMethod};
@@ -109,7 +111,7 @@ pub struct PlanView {
     pub notes: Vec<Text>,
     /// External commands the plan runs, as they will be started.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub commands: Vec<CliCommand>,
+    pub commands: Vec<CommandView>,
     /// Some value in `files[].lines` is hidden ([`MASK`]).
     pub masked: bool,
     /// What an update plan is about (P5; `kind` is `update`).
@@ -118,6 +120,30 @@ pub struct PlanView {
     /// What a marketplace's plan is about (stage M; `kind` is `market`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub market: Option<MarketPlanView>,
+}
+
+/// One of `PlanView.commands` (`CliCommand` in `ui/src/lib/types.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommandView {
+    #[serde(flatten)]
+    pub command: CliCommand,
+    /// `check`: a command of a marketplace's plan that only checks (stage
+    /// M); absent for the operation itself and for every other plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<&'static str>,
+}
+
+fn command_view(c: &CliCommand, paths: &Paths, home: &Display) -> CommandView {
+    CommandView {
+        role: match &c.expect {
+            Expect::Market(m) if m.role == MarketRole::Check => Some("check"),
+            _ => None,
+        },
+        command: CliCommand {
+            args: c.args.iter().map(|a| shown_arg(paths, home, a)).collect(),
+            ..c.clone()
+        },
+    }
 }
 
 /// Other projects named at most.
@@ -141,7 +167,11 @@ pub struct MarketPlanView {
     /// What the CLI is expected to rewrite.
     pub writes: Vec<MarketWriteView>,
     /// The plugins a removal takes along, or leaves (`plugins_fate`).
+    /// At most [`MAX_FOLDER_PATHS`]; the others are counted in
+    /// `plugins_more`.
     pub plugins: Vec<MarketPluginView>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub plugins_more: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugins_fate: Option<PluginsFate>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -155,6 +185,13 @@ pub struct MarketPlanView {
     pub cleanup: Vec<String>,
     #[serde(skip_serializing_if = "is_zero")]
     pub cleanup_more: u32,
+    /// The files copied before the run for the record only
+    /// ([`Plan::kept`]; acm restores nothing from them).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
+    /// The settings files whose comments the CLI's rewrite loses.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub comments_lost: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -941,31 +978,20 @@ fn plugin_view(p: &PluginPlanInfo) -> PluginPlanView {
     }
 }
 
-/// The cautions of a marketplace's plan: the ones its harness always
-/// needs, and the plan's own between them.
+/// The cautions of a marketplace's plan, each once. What the screen says
+/// from the view's other fields (the copies Copilot may clear, the comments
+/// that are lost, closing the app) is not among them.
 fn market_cautions(m: &MarketPlanInfo) -> Vec<Text> {
-    let mut all = Vec::new();
-    // Copilot's CLI may clear copies on any command, the list included.
-    if m.harness == HarnessId::Copilot {
-        all.push(market_words::plan::copilot_cleanup());
-        if m.cleanup.is_empty() {
-            all.push(market_words::plan::copilot_cleanup_none());
-        }
-    }
-    all.extend(m.cautions.iter().cloned());
-    if matches!(m.harness, HarnessId::Copilot | HarnessId::Codex) {
-        all.push(market_words::plan::close_app(m.harness));
-    }
-    let mut out: Vec<Text> = Vec::with_capacity(all.len());
-    for c in all {
-        if !out.contains(&c) {
-            out.push(c);
+    let mut out: Vec<Text> = Vec::with_capacity(m.cautions.len());
+    for c in &m.cautions {
+        if !out.contains(c) {
+            out.push(c.clone());
         }
     }
     out
 }
 
-fn market_view(m: &MarketPlanInfo, home: &Display) -> MarketPlanView {
+fn market_view(m: &MarketPlanInfo, kept: &[PathBuf], home: &Display) -> MarketPlanView {
     let path = |p: &PathBuf| {
         crate::market::text::line(&mask_user_dirs(&home.path(p)), MAX_FOLDER_PATH_CHARS)
     };
@@ -998,6 +1024,7 @@ fn market_view(m: &MarketPlanInfo, home: &Display) -> MarketPlanView {
         plugins: m
             .plugins
             .iter()
+            .take(MAX_FOLDER_PATHS)
             .map(|d| MarketPluginView {
                 key: one(&d.key),
                 scope: d.scope,
@@ -1006,6 +1033,7 @@ fn market_view(m: &MarketPlanInfo, home: &Display) -> MarketPlanView {
                 installed: d.installed,
             })
             .collect(),
+        plugins_more: count(m.plugins.len().saturating_sub(MAX_FOLDER_PATHS)),
         plugins_fate: m.plugins_fate,
         other_projects: m.other_projects.as_ref().map(|o| MarketOtherProjectsView {
             count: o.count,
@@ -1023,6 +1051,8 @@ fn market_view(m: &MarketPlanInfo, home: &Display) -> MarketPlanView {
         cautions: market_cautions(m),
         cleanup: m.cleanup.iter().take(MAX_FOLDER_PATHS).map(path).collect(),
         cleanup_more: count(m.cleanup.len().saturating_sub(MAX_FOLDER_PATHS)),
+        kept: kept.iter().map(path).collect(),
+        comments_lost: m.comments_lost.iter().map(path).collect(),
     }
 }
 
@@ -1083,17 +1113,17 @@ pub fn view(paths: &Paths, plan: &Plan) -> PlanView {
         commands: plan
             .commands
             .iter()
-            .map(|c| CliCommand {
-                args: c.args.iter().map(|a| shown_arg(paths, &home, a)).collect(),
-                ..c.clone()
-            })
+            .map(|c| command_view(c, paths, &home))
             .collect(),
         masked,
         update: plan
             .update
             .as_ref()
             .map(|u| update_view(u, &plan.changes, &home)),
-        market: plan.market.as_ref().map(|m| market_view(m, &home)),
+        market: plan
+            .market
+            .as_ref()
+            .map(|m| market_view(m, &plan.kept, &home)),
     }
 }
 

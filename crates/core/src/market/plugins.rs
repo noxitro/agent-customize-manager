@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use super::cache::{Cache, Cached, Entry, Got, unix};
 use super::catalogs::{self, CatalogFetch, CatalogRead, fill_fetched, shape_why, through_link};
+use super::manage::words;
 use super::model::{
     FetchedBasis, Link, LinkKind, MarketItem, MarketKind, MarketplaceState, SourceId,
 };
@@ -25,7 +26,6 @@ use super::net::{Fetch, FetchError};
 use super::text::{self, MAX_DESCRIPTION, MAX_NAME};
 use super::{Acc, Ctx, about, iso, item_id, mtime_secs, previous_copy};
 use crate::model::HarnessId;
-use crate::text::Text;
 
 /// Where a Codex plugin keeps its manifest, in Codex's order (its root
 /// `plugin.json` counts only with a schema of its own, which acm does not
@@ -380,19 +380,6 @@ fn refused(e: Option<&FetchError>) -> bool {
     matches!(e, Some(FetchError::NotFound | FetchError::Status(403)))
 }
 
-fn inaccessible(harness: HarnessId) -> Text {
-    match harness {
-        HarnessId::Copilot => crate::text!(
-            "acm からは取得できませんでした。非公開か、存在しない可能性があります。Copilot はサインインしていれば取得できることがあります",
-            "acm could not fetch it. It may be private or may not exist. Copilot may be able to fetch it if you are signed in"
-        ),
-        _ => crate::text!(
-            "acm からは取得できませんでした。非公開か、存在しない可能性があります",
-            "acm could not fetch it. It may be private or may not exist"
-        ),
-    }
-}
-
 /// Lists one marketplace: its row, and its listings from the local manifest
 /// or from GitHub.
 async fn list_one<F: Fetch>(
@@ -466,7 +453,7 @@ async fn list_one<F: Fetch>(
             });
             if c.got == Got::Stale {
                 row.state = if refused(c.error.as_ref()) {
-                    row.messages.push(inaccessible(harness));
+                    row.messages.push(words::row::inaccessible(harness));
                     MarketplaceState::Inaccessible
                 } else {
                     MarketplaceState::Stale
@@ -481,7 +468,7 @@ async fn list_one<F: Fetch>(
             let row = &mut acc.markets[at];
             if refused(Some(&e)) {
                 row.state = MarketplaceState::Inaccessible;
-                row.messages.push(inaccessible(harness));
+                row.messages.push(words::row::inaccessible(harness));
             } else {
                 row.state = MarketplaceState::NotFetched;
                 row.messages.push(e.text());
@@ -503,7 +490,7 @@ async fn list<F: Fetch>(
         acc.fail(m);
     }
     for m in found.notes {
-        acc.note(m);
+        acc.harness_note(m);
     }
     for read in found.rows {
         list_one(ctx, &mut acc, src, harness, read, catalog).await;

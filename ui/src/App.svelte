@@ -658,6 +658,11 @@
           {narrow}
           bind:overlayOpen={marketOverlay}
           onclearquery={() => (queries.explore = '')}
+          onapplied={refresh}
+          onbackups={() => {
+            remember();
+            backupsOpen = true;
+          }}
         />
       {:else}
         <div

@@ -40,11 +40,12 @@ use crate::paths::Paths;
 use crate::safefs::{ReadError, SafeFs};
 use crate::scan::util::{Display, asset_id, iso8601};
 use crate::text::{Localize, Text, common};
+use crate::write::engine::CliCommand;
 use cache::{Cache, Cached, Got};
 use installed::Index;
 use model::{
-    Limited, MarketDetail, MarketItem, MarketResponse, Marketplace, Origin, SourceId, SourceState,
-    SourceStatus,
+    Limited, MarketCli, MarketDetail, MarketItem, MarketResponse, Marketplace, Origin, SourceId,
+    SourceState, SourceStatus,
 };
 use net::Fetch;
 
@@ -138,6 +139,8 @@ pub(crate) struct Acc {
     pub limited: Option<Limited>,
     /// The marketplaces of a plugin source, one row each (stage M).
     pub markets: Vec<Marketplace>,
+    /// Notes about the harness as a whole.
+    notes: Vec<Text>,
 }
 
 impl Acc {
@@ -153,7 +156,15 @@ impl Acc {
             failed: false,
             limited: None,
             markets: Vec::new(),
+            notes: Vec::new(),
         }
+    }
+
+    /// A note about the harness as a whole: in the source's messages as
+    /// before, and on its own for the marketplaces' screen.
+    pub fn harness_note(&mut self, msg: Text) {
+        self.notes.push(msg.clone());
+        self.note(msg);
     }
 
     /// The row of the marketplace `name` (compared without case): the last
@@ -288,6 +299,9 @@ impl Acc {
             markets: self.markets,
             add: None,
             cli_list: None,
+            notes: self.notes,
+            detected: None,
+            cli: None,
         };
         (status, items)
     }
@@ -343,6 +357,8 @@ pub async fn load<F: Fetch>(
     let mut sources = Vec::new();
     let mut items = Vec::new();
     for (mut acc, took) in [a, b, c, d, e] {
+        let mut found = None;
+        let mut cli = None;
         // A marketplace is removed by its harness's CLI only.
         if let Some(h) = acc.id.harness() {
             let state = match h {
@@ -352,8 +368,18 @@ pub async fn load<F: Fetch>(
                 _ => CliState::Missing,
             };
             catalogs::apply_cli_state(acc.markets.iter_mut(), h, state);
+            found = scan
+                .harnesses
+                .iter()
+                .find(|x| x.id == h)
+                .map(|x| x.detected);
+            if state == CliState::Ready {
+                cli = manage::program_of(h).and_then(|program| cli_shown(paths, program));
+            }
         }
-        let (s, mut i) = acc.finish();
+        let (mut s, mut i) = acc.finish();
+        s.detected = found;
+        s.cli = cli;
         log::info!(
             "マーケット {}: {:?}、{} 件、{} ms",
             s.id.slug(),
@@ -365,6 +391,14 @@ pub async fn load<F: Fetch>(
         items.append(&mut i);
     }
     MarketResponse { sources, items }
+}
+
+/// The file the command `program` resolves to, as the marketplaces' screen
+/// shows it. Files only: nothing is started.
+fn cli_shown(paths: &Paths, program: &str) -> Option<MarketCli> {
+    let spec = crate::cli::resolve_in(program, &paths.cli_search()).ok()?;
+    let (resolved, runner) = CliCommand::launch_shown(paths, &spec);
+    Some(MarketCli { resolved, runner })
 }
 
 /// The on-demand part of a listing (skills: the SKILL.md). Items without a
@@ -478,7 +512,7 @@ mod tests {
     fn a_source_without_rows_keeps_its_shape() {
         let (s, _) = Acc::new(SourceId::CodexPlugins).finish();
         let v = serde_json::to_value(&s).unwrap();
-        for k in ["markets", "add", "cliList"] {
+        for k in ["markets", "add", "cliList", "notes", "detected", "cli"] {
             assert!(v.get(k).is_none(), "{k}: {v}");
         }
     }

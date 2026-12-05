@@ -28,9 +28,9 @@
 //! offers the opposite operation instead.
 //!
 //! The foundation (unit MF) fixes the shapes and the common checks here.
-//! The plans and checks of each harness ([`claude`], [`copilot`],
-//! [`codex`]) and the input check ([`source`]) are skeletons that refuse
-//! until units MC, MP, MX and MV.
+//! The input check ([`source`]) and the sentences ([`words`]) are in; the
+//! plans and checks of each harness ([`claude`], [`copilot`], [`codex`])
+//! are skeletons that refuse until units MC, MP and MX.
 
 pub mod claude;
 pub mod codex;
@@ -369,6 +369,10 @@ pub struct MarketPlanInfo {
     /// Copilot: the copies of plugins from directory marketplaces its CLI
     /// may clear on any command (stage M's decision P0-1).
     pub cleanup: Vec<PathBuf>,
+    /// The settings files with comments that the CLI rewrites, so that the
+    /// comments are lost (stage M's decision S4: the plan is made, and the
+    /// confirmation warns).
+    pub comments_lost: Vec<PathBuf>,
 }
 
 /// The state [`precheck`] found right before a command ran, for

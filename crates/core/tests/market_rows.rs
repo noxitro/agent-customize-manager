@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use acm_core::market::catalogs::{self, CopilotGuard, CopilotListed};
+use acm_core::market::manage;
 use acm_core::market::model::{
     AutoUpdate, FetchedBasis, InstalledCount, MarketResponse, MarketSourceKind, Marketplace,
     MarketplaceLayer, MarketplaceState, SourceId, SourceState, SourceStatus,
@@ -94,8 +95,9 @@ impl Home {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         fs::create_dir_all(&home).unwrap();
+        // No CLI of this PC is looked up from these tests.
         Home {
-            paths: Paths::from_home(&home),
+            paths: Paths::from_home(&home).with_cli_path(""),
             home,
             _tmp: tmp,
         }
@@ -353,12 +355,13 @@ fn claude_rows_say_each_kind_where_it_is() {
     assert_eq!(p.installed, count(1, 0, 1, 1));
     assert!(!p.removable);
     assert!(reason(p).contains("プロジェクトかローカルの範囲"), "{p:?}");
+    // The command moves into acm's empty folder, and runs nothing when the
+    // move fails.
     assert_eq!(
         p.manual.as_deref(),
-        Some(
-            "Push-Location $HOME\\.acm\\run; claude plugin marketplace remove -- proj; Pop-Location"
-        )
+        Some(manage::words::manual::claude_remove("proj").as_str())
     );
+    assert!(p.manual.as_deref().unwrap().contains("-ErrorAction Stop"));
     assert!(said(p, "そのプロジェクトの設定も消えます"));
 
     let n = row(&rows, "npm-one");
@@ -386,7 +389,10 @@ fn claude_rows_say_each_kind_where_it_is() {
     assert_eq!((dir.layer, dir.state), (L::BuiltIn, S::Off));
     assert_eq!(dir.plugins, None);
     assert!(!dir.removable);
-    assert!(dir.manual.as_deref().unwrap().contains(" add -- "));
+    assert_eq!(
+        dir.manual.as_deref(),
+        Some("claude plugin marketplace add anthropic-plugin-directory")
+    );
 
     let all = catalogs::read(&h.paths, &SafeFs::new(&h.paths), HarnessId::Claude);
     assert!(all.notes.iter().any(|t| t.ja().contains("claude.ai")));
@@ -434,6 +440,39 @@ fn the_listing_fills_the_rows_and_points_listings_at_them() {
         (MarketplaceState::Stale, Some(FetchedBasis::Cache))
     );
     assert!(said(tools, "前回の取得分"));
+}
+
+/// What the marketplaces' screen needs besides the rows: the harness's own
+/// notes apart from the rows' messages, whether it was found, its CLI; and
+/// an addition is offered again only for a record one input can say.
+#[test]
+fn the_source_says_the_harness_and_the_rows_what_can_be_added_again() {
+    let h = claude_home();
+    let r = h.load(&Mock::default(), t(0), false);
+    let s = src(&r, SourceId::ClaudePlugins);
+    assert!(s.notes.iter().any(|n| n.ja().contains("claude.ai")));
+    assert!(s.messages.iter().any(|n| n.ja().contains("claude.ai")));
+    assert_eq!(s.detected, Some(true));
+    // No `claude` on this fake home's PATH: nothing to resolve.
+    assert_eq!(s.cli, None);
+    let other = src(&r, SourceId::McpRegistry);
+    assert_eq!((other.detected, other.cli.as_ref()), (None, None));
+
+    let readd = |name: &str| {
+        row(&s.markets, name)
+            .facts
+            .readd
+            .as_ref()
+            .map(|a| a.source().to_string())
+    };
+    assert_eq!(
+        readd("claude-plugins-official").as_deref(),
+        Some("anthropics/claude-plugins-official")
+    );
+    assert!(readd("folder").is_some());
+    // A place inside the repository and a masked-away URL cannot be said.
+    assert_eq!(readd("sub"), None);
+    assert_eq!(readd("npm-one"), None);
 }
 
 #[test]

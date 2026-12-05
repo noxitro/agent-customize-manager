@@ -168,18 +168,28 @@ fn the_rows_and_the_reasons_read_in_english() {
         ("name_not_passable", row::name_not_passable()),
         ("copilot_default", row::copilot_default()),
         ("copy_only", row::copy_only()),
-        ("copy_only_reason", row::copy_only_reason()),
         ("cli_only", row::cli_only()),
         ("not_listed_by_copilot", row::not_listed_by_copilot()),
         ("copilot_npm", row::copilot_npm("pkg")),
-        ("copilot_unknown_kind", row::copilot_unknown_kind("x")),
+        ("copilot_unknown_kind", row::copilot_unknown_kind()),
         ("unsupported_by_hand", row::unsupported_by_hand(file, "x")),
-        ("inaccessible", row::inaccessible()),
+        ("inaccessible", row::inaccessible(COPILOT)),
+        ("inaccessible claude", row::inaccessible(CLAUDE)),
         ("codex_default", row::codex_default()),
         ("codex_personal", row::codex_personal()),
         ("codex_home_differs", row::codex_home_differs("D:/home")),
         ("link_on_the_way", row::link_on_the_way("~/copy")),
         ("cli_missing", reason::cli_missing("Codex")),
+        ("cli_missing_codex", reason::cli_missing_codex()),
+        ("settings_unreadable", reason::settings_unreadable()),
+        (
+            "claude_settings_unreadable",
+            reason::claude_settings_unreadable(),
+        ),
+        (
+            "claude_installed_unreadable",
+            reason::claude_installed_unreadable(),
+        ),
         ("codex_on_path", reason::codex_on_path()),
         ("not_strict", reason::not_strict(file, "JSON")),
         ("project_installs", reason::project_installs()),
@@ -193,7 +203,6 @@ fn the_rows_and_the_reasons_read_in_english() {
 
 #[test]
 fn the_confirmation_reads_in_english() {
-    let p = "~/.copilot/settings.json";
     let mut all = vec![
         ("claude_clone", plan::claude_clone()),
         ("claude_download", plan::claude_download()),
@@ -232,11 +241,6 @@ fn the_confirmation_reads_in_english() {
         ("net_copilot_api", plan::net_copilot_api()),
         ("net_codex_clone", plan::net_codex_clone()),
         ("net_codex_maybe", plan::net_codex_maybe()),
-        ("copilot_cleanup", plan::copilot_cleanup()),
-        ("copilot_cleanup_none", plan::copilot_cleanup_none()),
-        ("close_app copilot", plan::close_app(COPILOT)),
-        ("close_app codex", plan::close_app(CODEX)),
-        ("comments_will_go", plan::comments_will_go(p, "~/.acm/b")),
         ("claude_official_removal", plan::claude_official_removal()),
         ("claude_may_add_again", plan::claude_may_add_again()),
         ("git_copy_goes", plan::git_copy_goes("~/copy")),
@@ -443,6 +447,7 @@ fn info(harness: HarnessId) -> MarketPlanInfo {
         network: Vec::new(),
         cautions: Vec::new(),
         cleanup: Vec::new(),
+        comments_lost: Vec::new(),
     }
 }
 
@@ -486,10 +491,11 @@ fn full_info(home: &Path) -> MarketPlanInfo {
         cleanup: (0..display::MAX_FOLDER_PATHS + 3)
             .map(|i| home.join("copies").join(format!("c{i}")))
             .collect(),
+        comments_lost: Vec::new(),
     }
 }
 
-fn view_of(paths: &Paths, market: Option<MarketPlanInfo>) -> Value {
+fn plan_of(market: Option<MarketPlanInfo>) -> Plan {
     let mut p = Plan::new(
         PlanKind::Market,
         words::not_yet(),
@@ -503,7 +509,11 @@ fn view_of(paths: &Paths, market: Option<MarketPlanInfo>) -> Value {
     if let Some(m) = market {
         p = p.with_market(m);
     }
-    serde_json::to_value(display::view(paths, &p)).unwrap()
+    p
+}
+
+fn view_of(paths: &Paths, market: Option<MarketPlanInfo>) -> Value {
+    serde_json::to_value(display::view(paths, &plan_of(market))).unwrap()
 }
 
 /// The keys of `interface MarketPlanView` in `ui/src/lib/types.ts` (the
@@ -518,6 +528,16 @@ fn ts_keys() -> BTreeSet<String> {
         .expect("MarketPlanView in types.ts");
     let block = &ts[start..];
     let block = &block[..block.find("\n}").unwrap()];
+    // Only the declarations: the comments hold words with colons too.
+    let block: String = block
+        .split("/*")
+        .enumerate()
+        .map(|(i, part)| match part.split_once("*/") {
+            Some((_, rest)) if i > 0 => rest,
+            _ => part,
+        })
+        .collect();
+    let block = block.as_str();
     let mut keys = BTreeSet::new();
     let b = block.as_bytes();
     let mut i = 0;
@@ -561,7 +581,19 @@ fn json_keys(v: &Value, out: &mut BTreeSet<String>) {
 fn the_view_has_the_shape_of_types_ts() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::from_home(tmp.path());
-    let v = view_of(&paths, Some(full_info(tmp.path())));
+    let mut full = full_info(tmp.path());
+    full.comments_lost = vec![paths.copilot_settings()];
+    full.plugins
+        .extend((0..display::MAX_FOLDER_PATHS + 1).map(|i| Dependent {
+            key: format!("p{i}@tools"),
+            scope: None,
+            project: None,
+            enabled: None,
+            installed: false,
+        }));
+    let mut plan_ = plan_of(Some(full));
+    plan_.kept = vec![paths.copilot_settings()];
+    let v = serde_json::to_value(display::view(&paths, &plan_)).unwrap();
     let market = &v["market"];
     let mut keys = BTreeSet::new();
     json_keys(market, &mut keys);
@@ -586,6 +618,11 @@ fn the_view_has_the_shape_of_types_ts() {
             "change": "edit",
         })
     );
+    assert_eq!(
+        market["plugins"].as_array().unwrap().len(),
+        display::MAX_FOLDER_PATHS
+    );
+    assert_eq!(market["pluginsMore"], 2);
     assert_eq!(
         market["plugins"][0],
         json!({
@@ -648,51 +685,43 @@ fn a_user_folder_outside_the_home_is_hidden() {
 }
 
 #[test]
-fn the_cautions_a_harness_always_needs() {
+fn the_cautions_are_the_plans_own_each_once() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::from_home(tmp.path());
     let cautions = |m: MarketPlanInfo| view_of(&paths, Some(m))["market"]["cautions"].clone();
     let list = |all: &[Text]| serde_json::to_value(all).unwrap();
     let own = plan::copilot_force_config();
 
-    // Every Copilot plan warns of the clean-up, the list included.
+    // The screen says the clean-up, the lost comments and closing the app
+    // from the other fields: the server adds no caution of its own.
     for action in [MarketAction::Add, MarketAction::Remove, MarketAction::List] {
         let mut m = info(COPILOT);
         m.action = action;
-        assert_eq!(
-            cautions(m),
-            list(&[
-                plan::copilot_cleanup(),
-                plan::copilot_cleanup_none(),
-                plan::close_app(COPILOT),
-            ])
-        );
+        assert_eq!(cautions(m), list(&[]));
     }
-    // With copies to lose, no sentence says there are none, and one the
-    // plan has already is not repeated.
     let mut m = info(COPILOT);
-    m.cleanup = vec![tmp.path().join("copy")];
-    m.cautions = vec![
-        plan::copilot_cleanup(),
-        own.clone(),
-        plan::close_app(COPILOT),
-    ];
-    assert_eq!(
-        cautions(m),
-        list(&[
-            plan::copilot_cleanup(),
-            own.clone(),
-            plan::close_app(COPILOT),
-        ])
-    );
-
+    m.cautions = vec![own.clone(), own.clone()];
+    assert_eq!(cautions(m), list(&[own]));
     let mut m = info(CODEX);
     m.cautions = vec![plan::codex_plugins_stay()];
+    assert_eq!(cautions(m), list(&[plan::codex_plugins_stay()]));
+}
+
+/// The files copied for the record and the settings whose comments are lost,
+/// in the `~` form.
+#[test]
+fn the_kept_files_and_the_lost_comments_are_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths::from_home(tmp.path());
+    let settings = paths.copilot_settings();
+    let mut m = info(COPILOT);
+    m.comments_lost = vec![settings.clone()];
+    let mut p = plan_of(Some(m));
+    p.kept = vec![settings];
+    let v = serde_json::to_value(display::view(&paths, &p)).unwrap();
+    assert_eq!(v["market"]["kept"], json!(["~/.copilot/settings.json"]));
     assert_eq!(
-        cautions(m),
-        list(&[plan::codex_plugins_stay(), plan::close_app(CODEX)])
+        v["market"]["commentsLost"],
+        json!(["~/.copilot/settings.json"])
     );
-    let mut m = info(CLAUDE);
-    m.cautions = vec![plan::old_cache_goes()];
-    assert_eq!(cautions(m), list(&[plan::old_cache_goes()]));
 }
