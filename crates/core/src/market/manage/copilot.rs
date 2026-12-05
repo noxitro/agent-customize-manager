@@ -54,7 +54,9 @@ use crate::text::update::{git_plan, plugin_plan as pp};
 use crate::text::{Text, common};
 use crate::update::OutcomeKind;
 use crate::update::plugins::{copilot_directory_markets, is_copilot_directory_source};
-use crate::write::engine::{self, CliCommand, Expect, Outcome, Plan, PlanKind, Snap, WriteError};
+use crate::write::engine::{
+    self, CliCommand, Expect, Outcome, Plan, PlanKind, PluginsRefusal, Snap, WriteError,
+};
 use crate::write::subject::{MarketSubject, Subject};
 
 use super::super::catalogs::{self, COPILOT_DEFAULT, CopilotGuard, CopilotListed};
@@ -1390,10 +1392,16 @@ fn verify_remove(
         let printed = format!("{}\n{}", out.stderr, out.stdout);
         if printed.contains(REFUSAL) {
             // acm does not add `--force` by itself (S12).
-            return Err(failed(
-                MarketCode::HasPlugins.as_str(),
-                words::fail::has_plugins(&plugins_in_refusal(&printed)),
-            ));
+            let plugins = plugins_in_refusal(&printed);
+            return Err(WriteError::HasPlugins {
+                reason: words::fail::has_plugins(&plugins),
+                refused: Box::new(PluginsRefusal {
+                    plugins,
+                    manual: words::manual::copilot_remove_force(name),
+                }),
+                output: None,
+                dir: String::new(),
+            });
         }
         return Err(failed("cli_failed", why));
     }
@@ -1502,6 +1510,17 @@ fn with_cleared(e: WriteError, notes: &[Text]) -> WriteError {
             code,
             reason: join(&reason),
             paths,
+        },
+        WriteError::HasPlugins {
+            reason,
+            refused,
+            output,
+            dir,
+        } => WriteError::HasPlugins {
+            reason: join(&reason),
+            refused,
+            output,
+            dir,
         },
         e => e,
     }

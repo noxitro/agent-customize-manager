@@ -1375,6 +1375,12 @@ pub mod manual {
         format!("copilot plugin marketplace remove --force {}", arg(name))
     }
 
+    /// The addition with the source left to fill in, for a CLI acm cannot
+    /// use (`program` is `claude`, `copilot` or `codex`).
+    pub fn add_template(program: &str) -> String {
+        format!("{program} plugin marketplace add <source>")
+    }
+
     /// `source` as the CLI takes it ([`crate::market::manage::source`]).
     pub fn codex_add(source: &str, git_ref: Option<&str>) -> String {
         let mut command = format!("codex plugin marketplace add {}", arg(source));

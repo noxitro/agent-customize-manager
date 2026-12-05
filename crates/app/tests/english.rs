@@ -27,7 +27,13 @@
 //! - the updates of plugins by their official CLIs (P5d), with the stand-in
 //!   CLIs (`common::PluginHome`): every plan, every answer of the CLIs,
 //!   what stops one before it starts, the backups and their refused
-//!   restore plans, and the plans without the CLI.
+//!   restore plans, and the plans without the CLI;
+//! - the marketplaces (stage M, `common::PluginHome`): the rows with their
+//!   notes and what can be added, a removal plan or its refusal of every
+//!   row, every way an addition is refused, applications that work, fail or
+//!   do too much, a stale one, Copilot's list (held, and failed), the
+//!   backups and their refused restore plans, and all of it without the
+//!   CLIs.
 //!
 //! Every sentence (`{"ja": "…", "en": "…"}`) is walked: when the Japanese
 //! holds Japanese, the English is there, holds none and is not the
@@ -1363,4 +1369,279 @@ async fn plugin_updates_read_in_english() {
         assert!(e.codes.contains(code), "{code} not seen: {:?}", e.codes);
     }
     assert!(e.sentences > 60, "{} sentences", e.sentences);
+}
+
+/// Every row of the marketplaces, as the listing has it now.
+async fn market_rows(c: &Client, e: &mut English, what: &str) -> Vec<(String, Value)> {
+    let res = c.get("/api/market").await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let market = json(&res);
+    e.check(&format!("{what}: market"), &market, &[]);
+    let mut rows = Vec::new();
+    for s in market["sources"].as_array().unwrap() {
+        let harness = match s["id"].as_str().unwrap() {
+            "claude-plugins" => "claude",
+            "copilot-plugins" => "copilot",
+            "codex-plugins" => "codex",
+            _ => continue,
+        };
+        for r in s["markets"].as_array().into_iter().flatten() {
+            rows.push((harness.to_string(), r.clone()));
+        }
+    }
+    rows
+}
+
+/// One marketplace's plan or its refusal, walked.
+async fn market_walk(c: &Client, e: &mut English, body: Value) -> (u16, Value) {
+    let res = c.post("/api/market/plans", &body).await;
+    let v = json(&res);
+    e.check(&format!("market plan of {body}"), &v, &[]);
+    (res.status, v)
+}
+
+/// Applies a marketplace's plan and walks its answer.
+async fn market_apply(c: &Client, e: &mut English, what: &str, plan: &Value) {
+    let res = c.apply(plan).await;
+    let v = json(&res);
+    e.check(what, &v, &[]);
+    if res.status != 200 && v["error"] != "stale" {
+        names_the_backup(e, what, &v);
+    }
+}
+
+#[tokio::test]
+async fn marketplaces_read_in_english() {
+    let h = PluginHome::new("english-", cli_stub::install);
+    // A row of every kind: declared only, from npm, of a kind acm does not
+    // know, and one only Copilot's CLI knows.
+    let file = h.paths.claude_settings();
+    let mut settings: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    settings["extraKnownMarketplaces"]["declared"] =
+        j!({"source": {"source": "github", "repo": "owner/declared"}});
+    fs::write(&file, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
+    let file = h.paths.copilot_settings();
+    let mut settings: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    settings["extraKnownMarketplaces"]["from-npm"] =
+        j!({"source": {"source": "npm", "package": "some-package"}});
+    settings["extraKnownMarketplaces"]["odd"] = j!({"source": {"source": "odd"}});
+    fs::write(&file, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
+    w(
+        &h.home,
+        ".codex/config.toml",
+        "[marketplaces.\"has.dot\"]\nsource_type = \"git\"\nsource = \"https://example.com/x.git\"\n",
+    );
+    fs::create_dir_all(h.paths.copilot_config().parent().unwrap()).unwrap();
+    fs::write(
+        h.paths.copilot_config(),
+        r#"{"marketplaces":{"old-market":{"source":"github","repo":"owner/old-market"}}}"#,
+    )
+    .unwrap();
+
+    let srv = start_with_home(LONG, h.paths.clone()).await;
+    let c = Client::new(&srv).await;
+    let mut e = English::default();
+
+    // Before Copilot was asked: what each row's removal says.
+    for (harness, r) in market_rows(&c, &mut e, "before").await {
+        let body = j!({"harness": harness, "action": "remove", "marketplaceId": r["id"]});
+        market_walk(&c, &mut e, body).await;
+    }
+
+    // Additions refused, for what was typed and for what is there.
+    let long = "x".repeat(5000);
+    let manifests = [
+        ".claude-plugin/marketplace.json",
+        ".github/plugin/marketplace.json",
+        ".agents/plugins/marketplace.json",
+    ];
+    let folder = |name: &str, body: Option<Value>| -> String {
+        let dir = h.h(&format!("sources/{name}"));
+        fs::create_dir_all(&dir).unwrap();
+        if let Some(body) = body {
+            for m in manifests {
+                w(&dir, m, &body.to_string());
+            }
+        }
+        dir.to_string_lossy().into_owned()
+    };
+    let named = |name: &str| Some(j!({"name": name, "owner": {"name": "o"}, "plugins": []}));
+    let typed = [
+        String::new(),
+        long,
+        "a\u{7}b".to_string(),
+        "-x".to_string(),
+        "file:///C:/x".to_string(),
+        "http://example.com/x".to_string(),
+        "git@example.com:o/r".to_string(),
+        "ssh://example.com/o/r".to_string(),
+        "ftp://example.com/x".to_string(),
+        "./relative".to_string(),
+        "~/somewhere".to_string(),
+        "what is this".to_string(),
+        "o/r#main".to_string(),
+        "https://user:SECRET@example.com/x".to_string(),
+        "https://example.com/x#part".to_string(),
+        "https://example.com/../x".to_string(),
+        "https://".to_string(),
+        r"\\server\share".to_string(),
+        r"\\?\C:\x".to_string(),
+        r"C:\x\..\y".to_string(),
+        h.h("not-there").to_string_lossy().into_owned(),
+        folder("no-manifest", None),
+        folder("no-name", Some(j!({"plugins": []}))),
+        folder("no-plugins", Some(j!({"name": "x"}))),
+        folder("bad-name", named("has space")),
+        folder("dotted", named("has.dot2")),
+        folder("reserved", named("awesome-copilot")),
+        folder("official", named("claude-plugins-official")),
+        folder("taken-c", named("market")),
+        folder("taken-g", named("cmarket")),
+    ];
+    for harness in ["claude", "copilot", "codex"] {
+        for source in &typed {
+            let body = j!({"harness": harness, "action": "add", "source": source});
+            let (_, v) = market_walk(&c, &mut e, body).await;
+            assert!(!v.to_string().contains("SECRET"), "{v}");
+        }
+        for body in [
+            j!({"harness": harness, "action": "add", "source": "o/r", "gitRef": "-x"}),
+            j!({"harness": harness, "action": "add", "source": "o/r", "gitRef": "main"}),
+            j!({"harness": harness, "action": "add", "source": folder("plain", named("plain")), "gitRef": "main"}),
+            j!({"harness": harness, "action": "add", "source": "https://example.com/marketplace.json"}),
+            j!({"harness": harness, "action": "remove", "marketplaceId": "0123456789abcdef"}),
+            j!({"harness": harness, "action": "list"}),
+            j!({"harness": harness, "action": "add"}),
+        ] {
+            market_walk(&c, &mut e, body).await;
+        }
+    }
+    market_walk(
+        &c,
+        &mut e,
+        j!({"harness": "opencode", "action": "add", "source": "o/r"}),
+    )
+    .await;
+
+    // Applications that work, say it was there, fail, or do something else.
+    // The first word of the repository's name drives the stand-in.
+    for harness in ["claude", "copilot", "codex"] {
+        for word in [
+            "ok", "already", "invalid", "notconf", "perm", "unknown", "extra", "noop", "deps",
+            "team", "oldjson",
+        ] {
+            // A name Copilot's list answers in words would fail the whole
+            // list: it comes last, on its own.
+            if harness == "copilot" && word == "oldjson" {
+                continue;
+            }
+            let source = format!("acme/{word}-{harness}");
+            let body = j!({"harness": harness, "action": "add", "source": source});
+            let (status, plan) = market_walk(&c, &mut e, body).await;
+            if status == 200 {
+                market_apply(&c, &mut e, &format!("add {source}"), &plan).await;
+            }
+        }
+    }
+
+    // A plan overtaken by a change, and a wrong approval.
+    let body = j!({"harness": "claude", "action": "add", "source": folder("late", named("late"))});
+    let (_, plan) = market_walk(&c, &mut e, body.clone()).await;
+    let res = c
+        .post(
+            &format!("/api/plans/{}/apply", plan["id"].as_str().unwrap()),
+            &j!({"digest": "0".repeat(64)}),
+        )
+        .await;
+    e.check("a wrong approval", &json(&res), &[]);
+    // That plan is used up.
+    let (_, plan) = market_walk(&c, &mut e, body).await;
+    // The name is registered by someone else meanwhile.
+    let file = h.paths.claude_known_marketplaces();
+    let mut known: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    known["late"] = j!({"source": {"source": "github", "repo": "o/late"},
+        "installLocation": h.h(".claude/plugins/marketplaces/late")});
+    fs::write(&file, serde_json::to_vec_pretty(&known).unwrap()).unwrap();
+    market_apply(&c, &mut e, "a stale addition", &plan).await;
+
+    // Copilot's list: held, laid over the rows, and their removals.
+    let list = j!({"harness": "copilot", "action": "list"});
+    let (status, plan) = market_walk(&c, &mut e, list.clone()).await;
+    assert_eq!(status, 200, "{plan}");
+    market_apply(&c, &mut e, "Copilot's list", &plan).await;
+    let rows = market_rows(&c, &mut e, "with the list").await;
+    assert!(
+        rows.iter().any(|(_, r)| r["layer"] == "cliOnly"),
+        "{rows:?}"
+    );
+    let mut removals = Vec::new();
+    for (harness, r) in rows {
+        let body = j!({"harness": harness, "action": "remove", "marketplaceId": r["id"]});
+        let (status, _) = market_walk(&c, &mut e, body.clone()).await;
+        if status == 200 {
+            removals.push(body);
+        }
+    }
+    // Each removal planned anew: the one before it changed the files.
+    for body in removals {
+        let (status, plan) = market_walk(&c, &mut e, body.clone()).await;
+        if status == 200 {
+            market_apply(&c, &mut e, &format!("{body}"), &plan).await;
+        }
+    }
+
+    // A list Copilot answers in words.
+    let file = h.paths.copilot_settings();
+    let mut settings: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    settings["extraKnownMarketplaces"]["oldjson-x"] =
+        j!({"source": {"source": "github", "repo": "owner/x"}});
+    fs::write(&file, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
+    let (_, plan) = market_walk(&c, &mut e, list.clone()).await;
+    market_apply(&c, &mut e, "a list in words", &plan).await;
+    market_rows(&c, &mut e, "with the failed list").await;
+
+    let backups = json(&c.get("/api/backups").await);
+    e.check("backups of marketplaces", &backups, &[]);
+    for b in backups["backups"].as_array().unwrap() {
+        let id = b["id"].as_str().unwrap();
+        let res = c
+            .post_empty(&format!("/api/backups/{id}/restore-plan"))
+            .await;
+        assert_eq!(res.status, 422, "{id}: {}", res.text());
+        e.check(&format!("restore plan of {id}"), &json(&res), &[]);
+    }
+
+    // Without the CLIs (another server on the same home).
+    let srv = start_with_home(LONG, h.paths.clone().with_cli_path("")).await;
+    let c = Client::new(&srv).await;
+    for (harness, r) in market_rows(&c, &mut e, "without the CLIs").await {
+        let body = j!({"harness": harness, "action": "remove", "marketplaceId": r["id"]});
+        market_walk(&c, &mut e, body).await;
+    }
+    for harness in ["claude", "copilot", "codex"] {
+        let body = j!({"harness": harness, "action": "add", "source": "o/r"});
+        market_walk(&c, &mut e, body).await;
+    }
+    market_walk(&c, &mut e, list).await;
+
+    e.assert_clean();
+    for code in [
+        "market_source_invalid",
+        "market_name_invalid",
+        "market_reserved",
+        "market_exists",
+        "market_not_found",
+        "market_not_removable",
+        "market_has_plugins",
+        "cli_not_found",
+        "cli_failed",
+        "cli_unexpected",
+        "unsupported",
+        "not_restorable",
+        "stale",
+        "bad_request",
+    ] {
+        assert!(e.codes.contains(code), "{code} not seen: {:?}", e.codes);
+    }
+    assert!(e.sentences > 200, "{} sentences", e.sentences);
 }

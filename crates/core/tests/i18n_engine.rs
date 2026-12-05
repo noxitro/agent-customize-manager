@@ -18,7 +18,7 @@ use acm_core::scan;
 use acm_core::text::{Describe, Problem, Text, has_japanese};
 use acm_core::write::display;
 use acm_core::write::engine::{
-    self, Change, Format, Hooks, LinkKind, Plan, PlanKind, Role, Snap, WriteError,
+    self, Change, Format, Hooks, LinkKind, Plan, PlanKind, PluginsRefusal, Role, Snap, WriteError,
 };
 use acm_core::write::subject::{Subject, ToggleSubject};
 use acm_core::write::toggle::{self, Request};
@@ -75,10 +75,11 @@ fn variant_index(e: &WriteError) -> usize {
         WriteError::CliStart { .. } => 10,
         WriteError::RollbackFailed { .. } => 11,
         WriteError::Refused { .. } => 12,
+        WriteError::HasPlugins { .. } => 13,
     }
 }
 
-const VARIANTS: usize = 13;
+const VARIANTS: usize = 14;
 
 /// One or more of each variant, with ASCII arguments.
 fn samples() -> Vec<WriteError> {
@@ -146,6 +147,18 @@ fn samples() -> Vec<WriteError> {
                 "acm cannot restore an update made by the official CLI (it would disagree with the CLI’s own records)"
             ),
             paths: Vec::new(),
+        },
+        WriteError::HasPlugins {
+            reason: acm_core::text!(
+                "Copilot は、導入済みのプラグインがある marketplace を外しませんでした: alpha",
+                "Copilot did not remove the marketplace because plugins are installed from it: alpha"
+            ),
+            refused: Box::new(PluginsRefusal {
+                plugins: vec!["alpha".into()],
+                manual: "copilot plugin marketplace remove --force tools".into(),
+            }),
+            output: Some("Cannot remove marketplace".into()),
+            dir: DIR.into(),
         },
     ]
 }

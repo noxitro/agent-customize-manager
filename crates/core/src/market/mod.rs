@@ -43,6 +43,7 @@ use crate::text::{Localize, Text, common};
 use crate::write::engine::CliCommand;
 use cache::{Cache, Cached, Got};
 use installed::Index;
+use manage::copilot::ListAnswer;
 use model::{
     Limited, MarketCli, MarketDetail, MarketItem, MarketResponse, Marketplace, Origin, SourceId,
     SourceState, SourceStatus,
@@ -359,6 +360,7 @@ pub async fn load<F: Fetch>(
     for (mut acc, took) in [a, b, c, d, e] {
         let mut found = None;
         let mut cli = None;
+        let mut add = None;
         // A marketplace is removed by its harness's CLI only.
         if let Some(h) = acc.id.harness() {
             let state = match h {
@@ -368,6 +370,7 @@ pub async fn load<F: Fetch>(
                 _ => CliState::Missing,
             };
             catalogs::apply_cli_state(acc.markets.iter_mut(), h, state);
+            add = catalogs::add_info(h, state);
             found = scan
                 .harnesses
                 .iter()
@@ -380,6 +383,7 @@ pub async fn load<F: Fetch>(
         let (mut s, mut i) = acc.finish();
         s.detected = found;
         s.cli = cli;
+        s.add = add;
         log::info!(
             "マーケット {}: {:?}、{} 件、{} ms",
             s.id.slug(),
@@ -391,6 +395,33 @@ pub async fn load<F: Fetch>(
         items.append(&mut i);
     }
     MarketResponse { sources, items }
+}
+
+/// Lays Copilot's own list, asked for and still held by the server, over
+/// the rows of its source in a listing just loaded (and says when it was
+/// asked, or why there is no list). `state` is the scan's of Copilot's CLI.
+/// Reads files only: no network, no program started.
+pub fn lay_copilot_list(
+    paths: &Paths,
+    res: &mut MarketResponse,
+    answer: &ListAnswer,
+    state: CliState,
+) {
+    let Some(source) = res
+        .sources
+        .iter_mut()
+        .find(|s| s.id == SourceId::CopilotPlugins)
+    else {
+        return;
+    };
+    source.cli_list = Some(answer.info());
+    let Ok(list) = &answer.result else {
+        return;
+    };
+    let guard = catalogs::CopilotGuard::read(paths, &SafeFs::new(paths));
+    let rows = std::mem::take(&mut source.markets);
+    source.markets = catalogs::overlay_copilot(rows, list, &guard);
+    catalogs::apply_cli_state(source.markets.iter_mut(), HarnessId::Copilot, state);
 }
 
 /// The file the command `program` resolves to, as the marketplaces' screen

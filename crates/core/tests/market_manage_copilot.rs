@@ -690,9 +690,18 @@ fn a_refusal_for_plugins_is_not_forced() {
     let plan = h.remove_plan("deps-tools", None);
     let e = h.fail(&plan, "market_has_plugins");
     assert!(message(&e).contains("alpha"), "{e}");
-    let WriteError::Cli { output, .. } = &e else {
+    let WriteError::HasPlugins {
+        refused, output, ..
+    } = &e
+    else {
         panic!("{e}");
     };
+    let (plugins, manual) = (&refused.plugins, &refused.manual);
+    assert_eq!(plugins, &["alpha", "beta"]);
+    assert_eq!(
+        manual,
+        "copilot plugin marketplace remove --force deps-tools"
+    );
     assert_eq!(
         copilot::plugins_in_refusal(output.as_deref().unwrap()),
         ["alpha", "beta"]

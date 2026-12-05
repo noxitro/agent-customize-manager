@@ -53,8 +53,8 @@ use crate::update::plugins::{
 use super::installed::{self, copilot_enabled};
 use super::manage::{self, source, words};
 use super::model::{
-    AutoUpdate, FetchedBasis, InstalledCount, MarketFacts, MarketSourceKind, Marketplace,
-    MarketplaceLayer, MarketplaceSource, MarketplaceState,
+    AddForm, AutoUpdate, FetchedBasis, InstalledCount, MarketFacts, MarketSourceKind, Marketplace,
+    MarketplaceAdd, MarketplaceLayer, MarketplaceSource, MarketplaceState,
 };
 use super::text::{self, MAX_NAME};
 use super::{iso, mtime_secs};
@@ -1691,6 +1691,33 @@ pub fn apply_cli_state<'a>(
             }
         }
     }
+}
+
+/// Whether acm can add a marketplace to `harness` with its CLI as the scan
+/// found it, in which forms, and when it cannot, why and the command for
+/// the person. `None` for a harness acm manages no marketplaces of.
+pub fn add_info(harness: HarnessId, state: CliState) -> Option<MarketplaceAdd> {
+    let program = manage::program_of(harness)?;
+    let mut forms = vec![AddForm::OwnerRepo, AddForm::Https, AddForm::Folder];
+    if harness == HarnessId::Claude {
+        forms.push(AddForm::JsonFile);
+    }
+    let reason = match state {
+        CliState::Ready => None,
+        CliState::Missing if harness == HarnessId::Codex => {
+            Some(words::reason::codex_cli_missing_add())
+        }
+        CliState::Missing => Some(words::reason::cli_missing(program)),
+        CliState::Moved(var) => Some(words::cli_moved(var, program)),
+    };
+    Some(MarketplaceAdd {
+        can: reason.is_none(),
+        manual: reason
+            .is_some()
+            .then(|| words::manual::add_template(program)),
+        reason,
+        forms,
+    })
 }
 
 // ---- the one lookup of a copy ---------------------------------------------------

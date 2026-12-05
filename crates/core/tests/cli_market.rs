@@ -100,7 +100,9 @@ fn english<'a>(texts: impl IntoIterator<Item = &'a Text>) -> String {
 fn said(e: &WriteError) -> (String, String) {
     let problem = e.problem();
     let output = match e {
-        WriteError::Cli { output, .. } => output.clone().unwrap_or_default(),
+        WriteError::Cli { output, .. } | WriteError::HasPlugins { output, .. } => {
+            output.clone().unwrap_or_default()
+        }
         _ => String::new(),
     };
     (english(&problem.lines), output)

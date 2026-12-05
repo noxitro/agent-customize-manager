@@ -12,8 +12,11 @@
 //!
 //! acm reaches the network only when the person asks, and never at start-up:
 //!
-//! - the marketplace endpoints (`/api/market*`), when the Browse screen asks
-//!   (opening it, "refresh", or opening a skill's detail);
+//! - the Browse screen's listing, when it asks (`GET /api/market` on opening
+//!   it and after a marketplace was applied, reusing copies younger than 24
+//!   hours; `POST /api/market/refresh`) and a skill's detail
+//!   (`GET /api/market/items/{id}`). `POST /api/market/plans` is not one of
+//!   them (see below);
 //! - the updates (P5): `POST /api/updates/check` (a check, one asset or all)
 //!   and `POST /api/update-plans` (the plan of one update). acm itself asks
 //!   GitHub only, for the lock-file skills ([`AppState::github`]); the git
@@ -22,12 +25,24 @@
 //!   writes the new commits' objects into the tree's `.git` and no ref).
 //!   The plugins are compared with local copies (no network), and their
 //!   plans read files only;
-//! - the writes that start an official CLI (`claude` or `copilot`): a
-//!   plugin's switch (P4b, `plugin enable|disable`) and its update (P5d,
-//!   `plugin update`, in `~/.acm/run`). The CLI may ask its own services,
-//!   and an update fetches the new version from the plugin's source, all
-//!   outside acm's allow list; the update's plan names those hosts before
-//!   the person approves it.
+//! - the writes that start an official CLI (`claude`, `copilot` or
+//!   `codex`): a plugin's switch (P4b, `plugin enable|disable`), its update
+//!   (P5d, `plugin update`) and a marketplace's plan (stage M, `plugin
+//!   marketplace add|remove`, and for Copilot its own list and the checks
+//!   around a removal), the last two in `~/.acm/run`. The CLI may ask its
+//!   own services, an update fetches the new version from the plugin's
+//!   source and an addition clones the marketplace, all outside acm's allow
+//!   list; the update's and the marketplace's plans name those hosts before
+//!   the person approves them.
+//!
+//! Marketplaces (stage M): `POST /api/market/plans` makes the plan of an
+//! addition, a removal or the question to Copilot from a fresh scan and the
+//! files as they are — no network, no program started — and
+//! `POST /api/plans/{id}/apply` applies it like any plan. acm does not
+//! restore its backup (`not_restorable`). What Copilot answers about its own
+//! list is held in memory for [`COPILOT_LIST_TTL`] and laid over its rows
+//! (`GET /api/market`) and its plans; any application that ran Copilot's CLI
+//! (a switch and an update too) lets it go.
 //!
 //! `GET /api/assets` only lays the stored results of the checks over the
 //! list (`~/.acm/cache/updates.json`); it starts no program and asks no one.
@@ -77,10 +92,12 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use acm_core::market::manage::copilot::{self, ListAnswer};
+use acm_core::market::manage::{self, MarketPlanRequest};
 use acm_core::market::model::MarketResponse;
 use acm_core::market::net::{HttpFetcher, Policy};
 use acm_core::market::{self};
-use acm_core::model::{AssetsResponse, UpdateCode};
+use acm_core::model::{AssetsResponse, MarketCode, UpdateCode};
 use acm_core::paths::Paths;
 use acm_core::safefs::ReadError;
 use acm_core::scan::{self, util::is_asset_id};
@@ -119,6 +136,10 @@ const SCAN_REUSE: Duration = Duration::from_secs(10 * 60);
 /// How long a plan waits for its approval.
 pub const PLAN_TTL: Duration = Duration::from_secs(15 * 60);
 
+/// How long what Copilot answered about its own marketplaces is used (stage
+/// M).
+pub const COPILOT_LIST_TTL: Duration = Duration::from_secs(10 * 60);
+
 /// Plans kept waiting at most (the oldest go first).
 pub const MAX_PLANS: usize = 32;
 
@@ -150,6 +171,15 @@ pub struct AppState {
     fetcher: Option<HttpFetcher>,
     /// Last marketplace listing; also serialises loads and refreshes.
     market: tokio::sync::Mutex<Option<Arc<MarketResponse>>>,
+    /// Set when a marketplace's plan was applied: the listing in `market` is
+    /// from before it and is not used again. A flag of its own, so the
+    /// application never waits for a load in progress.
+    market_old: AtomicBool,
+    /// What Copilot last answered about its own marketplaces, and when
+    /// ([`AppState::held_copilot_list`]).
+    copilot_list: Mutex<Option<(Instant, ListAnswer)>>,
+    /// How long that answer is used ([`COPILOT_LIST_TTL`]).
+    copilot_list_ttl: Duration,
     /// Network client of the update checks and plans of the lock-file
     /// skills (built without connecting).
     update_fetcher: Option<HttpFetcher>,
@@ -240,6 +270,42 @@ impl AppState {
 
     fn forget_scan(&self) {
         *self.last_scan.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The held answer of Copilot's own list (poisoning does not matter: one
+    /// value, replaced whole).
+    fn copilot_list(&self) -> MutexGuard<'_, Option<(Instant, ListAnswer)>> {
+        self.copilot_list.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What Copilot answered about its own marketplaces, while it is recent
+    /// enough ([`COPILOT_LIST_TTL`]).
+    fn held_copilot_list(&self) -> Option<ListAnswer> {
+        let mut held = self.copilot_list();
+        if held
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() >= self.copilot_list_ttl)
+        {
+            *held = None;
+        }
+        held.as_ref().map(|(_, answer)| answer.clone())
+    }
+
+    /// What applying `plan` leaves out of date, called before the write lock
+    /// is let go. `ran` is `false` when it stopped before any command was
+    /// started. A marketplace's plan makes the held listing old. A command of
+    /// Copilot's CLI (a switch, an update or a marketplace's) lets the held
+    /// list go, since the CLI may have changed what it listed; a list that
+    /// was just asked for takes its place (an answer, or why there is none).
+    fn after_apply(&self, plan: &Plan, ran: bool) {
+        if matches!(plan.subject, Some(Subject::Market(_))) {
+            self.market_old.store(true, Ordering::SeqCst);
+        }
+        let copilot_ran = ran && plan.commands.iter().any(|c| c.program == "copilot");
+        if copilot_ran {
+            let answer = copilot::take_answer(&self.paths);
+            *self.copilot_list() = answer.map(|a| (Instant::now(), a));
+        }
     }
 
     /// Keeps `plan` for its approval, the oldest going first past the
@@ -488,6 +554,8 @@ pub struct Options {
     /// Write hooks (a disk that changes a file behind acm's back, ...).
     pub hooks: Hooks,
     pub plan_ttl: Duration,
+    /// How long Copilot's own list is used ([`COPILOT_LIST_TTL`]).
+    pub copilot_list_ttl: Duration,
     /// Runs (off the async thread) before each save of the preferences.
     pub before_prefs_save: Option<BeforePrefsSave>,
     /// Where the updates ask GitHub (a local stand-in); GitHub itself when
@@ -502,6 +570,7 @@ impl Default for Options {
         Self {
             hooks: Hooks::default(),
             plan_ttl: PLAN_TTL,
+            copilot_list_ttl: COPILOT_LIST_TTL,
             before_prefs_save: None,
             github: None,
             github_policy: None,
@@ -573,6 +642,9 @@ pub async fn start_with_options(
         last_scan: Mutex::new(None),
         fetcher,
         market: tokio::sync::Mutex::new(None),
+        market_old: AtomicBool::new(false),
+        copilot_list: Mutex::new(None),
+        copilot_list_ttl: options.copilot_list_ttl,
         update_fetcher,
         github: options.github.unwrap_or_else(GithubBase::production),
         updates: tokio::sync::Mutex::new(()),
@@ -651,6 +723,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/market", get(market_list))
         .route("/api/market/refresh", post(market_refresh))
         .route("/api/market/items/{id}", get(market_item))
+        .route("/api/market/plans", post(create_market_plan))
         .route("/api/plans", post(create_plan))
         .route("/api/plans/{id}/apply", post(apply_plan))
         .route("/api/updates/check", post(check_updates))
@@ -674,9 +747,9 @@ fn is_api(path: &str) -> bool {
 }
 
 /// The error body of every API: the code, the whole message and its parts
-/// (`state`, `left`, `backup` and `backupDir`, `cliOutput`, `paths` and
-/// `retryAt` only when they have a value). Sentences are
-/// `{"ja": "…", "en": "…"}`.
+/// (`state`, `left`, `backup` and `backupDir`, `cliOutput`, `paths`,
+/// `retryAt`, `plugins` and `manual` only when they have a value).
+/// Sentences are `{"ja": "…", "en": "…"}`.
 fn problem_response(status: StatusCode, code: &str, p: &Problem) -> Response {
     let mut b = json!({ "error": code, "message": p.message(), "lines": p.lines });
     if let Some(s) = &p.state {
@@ -697,6 +770,12 @@ fn problem_response(status: StatusCode, code: &str, p: &Problem) -> Response {
     }
     if let Some(t) = &p.retry_at {
         b["retryAt"] = json!(t);
+    }
+    if !p.plugins.is_empty() {
+        b["plugins"] = json!(p.plugins);
+    }
+    if let Some(m) = &p.manual {
+        b["manual"] = json!(m);
     }
     (status, Json(b)).into_response()
 }
@@ -933,7 +1012,9 @@ fn no_network() -> Response {
 }
 
 /// Loads the listings (`force`: ignore the 24-hour reuse) and remembers them.
-/// Loads are serialised, so a double click does not fetch twice.
+/// Loads are serialised, so a double click does not fetch twice. Copilot's
+/// own list, when it was asked for recently, is laid over its rows (files
+/// only).
 async fn market_load(
     state: &Arc<AppState>,
     force: bool,
@@ -942,12 +1023,19 @@ async fn market_load(
     let Some(fetcher) = &state.fetcher else {
         return Err(Box::new(no_network()));
     };
+    // A marketplace applied from here on makes this listing old again.
+    state.market_old.store(false, Ordering::SeqCst);
     let scan = state.scan().await.map_err(|e| {
         log::error!("資産の走査が異常終了しました: {e}");
         Box::new(scan_failed())
     })?;
     let started = Instant::now();
-    let res = Arc::new(market::load(&state.paths, fetcher, &scan, SystemTime::now(), force).await);
+    let mut res = market::load(&state.paths, fetcher, &scan, SystemTime::now(), force).await;
+    // Read after the load: a list let go meanwhile is not laid over.
+    if let Some(answer) = state.held_copilot_list() {
+        market::lay_copilot_list(&state.paths, &mut res, &answer, scan.cli.copilot);
+    }
+    let res = Arc::new(res);
     log::info!(
         "マーケットを読みました({} 件、{} ms{})",
         res.items.len(),
@@ -958,8 +1046,9 @@ async fn market_load(
     Ok(res)
 }
 
-/// `GET /api/market`: every source's listings and status. Copies younger than
-/// 24 hours are reused without the network.
+/// `GET /api/market`: every source's listings and status, and the
+/// marketplaces of the plugin sources (`markets`, `add`, `cliList`). Copies
+/// younger than 24 hours are reused without the network.
 async fn market_list(State(state): State<Arc<AppState>>) -> Response {
     let mut held = state.market.lock().await;
     match market_load(&state, false, &mut held).await {
@@ -997,6 +1086,10 @@ async fn market_item(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<St
     }
     let item = {
         let mut held = state.market.lock().await;
+        // A listing from before a marketplace was added or removed is let go.
+        if state.market_old.load(Ordering::SeqCst) {
+            *held = None;
+        }
         let find = |r: &MarketResponse| r.items.iter().find(|i| i.id == id).cloned();
         match held.as_deref().and_then(find) {
             Some(i) => Some(i),
@@ -1013,6 +1106,32 @@ async fn market_item(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<St
         return no_network();
     };
     Json(market::detail(&state.paths, fetcher, &item, SystemTime::now()).await).into_response()
+}
+
+/// `POST /api/market/plans` `{harness, action: "add" | "remove" | "list", …}`
+/// ([`MarketPlanRequest`]): the plan of a marketplace's operation (a
+/// `PlanView` of kind `market`), kept for its approval like any plan;
+/// `POST /api/plans/{id}/apply` applies it. Made from a fresh scan, the files
+/// as they are and the held list of Copilot: no network, no program started.
+async fn create_market_plan(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    let Ok(req) = serde_json::from_slice::<MarketPlanRequest>(&body) else {
+        return bad_request();
+    };
+    let held = state.held_copilot_list().and_then(|a| a.result.ok());
+    let paths = state.paths.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        let scan = scan::scan(&paths);
+        manage::plan(&paths, &scan, &req, held.as_deref())
+    })
+    .await;
+    match made {
+        Ok(Ok(plan)) => plan_response(&state, plan),
+        Ok(Err(e)) => {
+            log::info!("marketplace の計画を作りませんでした({}): {e}", e.code());
+            describe_error(&e)
+        }
+        Err(_) => internal(),
+    }
 }
 
 async fn shutdown(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -1153,6 +1272,9 @@ fn write_status(code: &str) -> StatusCode {
     if let Some(c) = UpdateCode::parse(code) {
         return update_status(c);
     }
+    if let Some(c) = MarketCode::parse(code) {
+        return market_status(c);
+    }
     match code {
         "not_found" | "plan_not_found" => StatusCode::NOT_FOUND,
         "stale" | "digest_mismatch" | "nothing_to_do" => StatusCode::CONFLICT,
@@ -1197,6 +1319,23 @@ fn update_status(c: UpdateCode) -> StatusCode {
         | UpdateCode::GitFilter
         | UpdateCode::GitShallow
         | UpdateCode::CliRefusedCommand => StatusCode::UNPROCESSABLE_ENTITY,
+    }
+}
+
+/// The status of the codes of the marketplaces (every one, with no
+/// wildcard, as [`update_status`]). Their other codes are the writes' and
+/// the updates' (`stale`, `not_restorable`, `cli_failed`, ...).
+fn market_status(c: MarketCode) -> StatusCode {
+    match c {
+        // A new plan gets through once the list is read again.
+        MarketCode::NotFound => StatusCode::NOT_FOUND,
+        // Copilot's CLI answered with a refusal, like `cli_failed`.
+        MarketCode::HasPlugins => StatusCode::BAD_GATEWAY,
+        MarketCode::SourceInvalid
+        | MarketCode::NameInvalid
+        | MarketCode::Reserved
+        | MarketCode::Exists
+        | MarketCode::NotRemovable => StatusCode::UNPROCESSABLE_ENTITY,
     }
 }
 
@@ -1334,10 +1473,13 @@ async fn apply_plan(
 /// ([`apply_plan`]), so the lock, the write and what follows it are one
 /// step that a client hanging up does not cut short: the next write and
 /// the shutdown wait for the end of this one. Nothing stops it on the way
-/// (`POST /api/updates/cancel` stops checks only): an update by an official
-/// CLI holds the lock until the CLI ends or reaches its own time limit.
-/// An applied update is then recorded in `updates.json` ([`record_update`]),
-/// after the write lock is let go. `None` when the write stopped (a panic).
+/// (`POST /api/updates/cancel` stops checks only): an update or a
+/// marketplace's plan by an official CLI holds the lock until the CLI ends
+/// or reaches its own time limit. Before the lock is let go, what the write
+/// made old is let go too ([`AppState::after_apply`]; Copilot's answer to a
+/// list is taken and held there). An applied update is then recorded in
+/// `updates.json` ([`record_update`]), after the write lock is let go.
+/// `None` when the write stopped (a panic).
 async fn apply_locked(
     state: Arc<AppState>,
     plan: Arc<Plan>,
@@ -1349,6 +1491,15 @@ async fn apply_locked(
         let p = plan.clone();
         let applied = tokio::task::spawn_blocking(move || engine::apply(&paths, &p, &hooks)).await;
         state.forget_scan();
+        // These three are of before any command; everything else (a panic
+        // included) may have started one.
+        let ran = !matches!(
+            applied,
+            Ok(Err(engine::WriteError::Stale(_)
+                | engine::WriteError::StaleLaunch(_)
+                | engine::WriteError::CliStart { .. }))
+        );
+        state.after_apply(&plan, ran);
         state.touch();
         applied.ok()
     };
@@ -1929,7 +2080,7 @@ async fn static_handler(State(state): State<Arc<AppState>>, req: Request) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use acm_core::write::engine::WriteError;
+    use acm_core::write::engine::{PluginsRefusal, WriteError};
 
     async fn body(res: Response) -> serde_json::Value {
         let b = axum::body::to_bytes(res.into_body(), usize::MAX)
@@ -2017,6 +2168,46 @@ mod tests {
     }
 
     const INDEX: &str = "<!doctype html>\n<html lang=\"ja\">\n  <head>\n    <meta charset=\"utf-8\" />\n  </head>\n  <body></body>\n</html>\n";
+
+    /// Every code of the marketplaces has its status, and Copilot's refusal
+    /// carries the plugins and the command apart.
+    #[tokio::test]
+    async fn the_codes_of_marketplaces_have_their_statuses() {
+        for c in MarketCode::ALL {
+            let want = match c {
+                MarketCode::NotFound => 404,
+                MarketCode::HasPlugins => 502,
+                _ => 422,
+            };
+            assert_eq!(write_status(c.as_str()).as_u16(), want, "{}", c.as_str());
+        }
+        assert_eq!(write_status("not_restorable").as_u16(), 422);
+        for code in ["cli_not_found", "cli_unsupported", "parse", "unsupported"] {
+            assert_eq!(write_status(code).as_u16(), 422, "{code}");
+        }
+
+        let res = describe_error(&WriteError::HasPlugins {
+            reason: text!("外しませんでした", "It was not removed"),
+            refused: Box::new(PluginsRefusal {
+                plugins: vec!["alpha".into()],
+                manual: "copilot plugin marketplace remove --force tools".into(),
+            }),
+            output: Some("out".into()),
+            dir: "~/.acm/backups/x".into(),
+        });
+        assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+        let v = body(res).await;
+        assert_eq!(v["error"], "market_has_plugins");
+        assert_eq!(v["plugins"], json!(["alpha"]));
+        assert_eq!(
+            v["manual"],
+            "copilot plugin marketplace remove --force tools"
+        );
+        assert_eq!(v["cliOutput"], "out");
+        assert_eq!(v["state"]["en"], "acm has not undone anything.");
+        let v = body(bad_request()).await;
+        assert!(v.get("plugins").is_none() && v.get("manual").is_none());
+    }
 
     #[test]
     fn the_index_carries_the_saved_language_and_preferences() {

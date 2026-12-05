@@ -1,5 +1,10 @@
 //! `/api/market*` behind the guard, offline (the server may reach no host).
+//! A marketplace's plan is made from files alone. The CLIs on the `PATH`
+//! are the stand-ins of `crates/core/tests/cli_stub`, and nothing here
+//! starts one.
 
+#[path = "../../core/tests/cli_stub/mod.rs"]
+mod cli_stub;
 mod common;
 
 use std::fs;
@@ -50,7 +55,9 @@ async fn market_api_is_guarded_and_works_offline() {
     let mut before = Vec::new();
     tree(&home, &mut before);
 
-    let srv = start_with_home(LONG, Paths::from_home(&home)).await;
+    let stub = tmp.path().join("stub-bin");
+    let paths = Paths::from_home(&home).with_cli_path(cli_stub::install(&stub));
+    let srv = start_with_home(LONG, paths.clone()).await;
     let port = srv.port;
 
     // No session: refused before anything is loaded.
@@ -128,6 +135,62 @@ async fn market_api_is_guarded_and_works_offline() {
     )
     .await;
     assert_eq!(res.status, 200, "{}", res.text());
+
+    // What the plugin sources say about managing them: the rows, what can
+    // be added, and no answer of Copilot's list (nobody asked).
+    let body = json(&get("/api/market").await);
+    let sources = body["sources"].as_array().unwrap();
+    for s in sources {
+        let plugins = s["id"].as_str().unwrap().ends_with("-plugins");
+        assert_eq!(s.get("add").is_some(), plugins, "{s}");
+        assert!(s.get("cliList").is_none(), "{s}");
+        if plugins {
+            assert_eq!(s["add"]["can"], true, "{s}");
+        }
+    }
+    let mk = sources
+        .iter()
+        .find(|s| s["id"] == "claude-plugins")
+        .unwrap()["markets"][0]
+        .clone();
+    assert_eq!(mk["name"], "mk", "{mk}");
+    assert_eq!(mk["removable"], true, "{mk}");
+
+    // A marketplace's plan: behind the guard, POST only, and made without
+    // the network (which the server may not reach anyway).
+    let url = "/api/market/plans";
+    let res = send(port, Request::new("POST", url, port)).await;
+    assert_eq!(res.status, 401);
+    let res = send(
+        port,
+        Request::new("POST", url, port)
+            .header("Cookie", cookie.clone())
+            .header("Origin", "https://evil.example"),
+    )
+    .await;
+    assert_eq!(res.status, 403);
+    assert_eq!(get("/api/market/plans").await.status, 405);
+    for body in [
+        serde_json::json!({"harness": "claude", "action": "remove", "marketplaceId": mk["id"]}),
+        serde_json::json!({"harness": "claude", "action": "add", "source": "fake-owner/other"}),
+        serde_json::json!({"harness": "copilot", "action": "add", "source": "fake-owner/other"}),
+        serde_json::json!({"harness": "codex", "action": "add", "source": "https://example.com/x.git"}),
+        serde_json::json!({"harness": "copilot", "action": "list"}),
+    ] {
+        let mut req = Request::new("POST", url, port)
+            .header("Cookie", cookie.clone())
+            .header("Origin", format!("http://127.0.0.1:{port}"))
+            .header("Content-Type", "application/json");
+        req.body = Box::leak(serde_json::to_vec(&body).unwrap().into_boxed_slice());
+        let res = send(port, req).await;
+        assert_eq!(res.status, 200, "{body}: {}", res.text());
+        assert_eq!(json(&res)["kind"], "market", "{}", res.text());
+    }
+    assert!(
+        !stub.join("node_modules/stub/calls.log").exists(),
+        "a CLI was started"
+    );
+    assert!(!paths.backups_dir().exists(), "a plan wrote a backup");
 
     // Nothing outside ~/.acm was written.
     let mut after = Vec::new();

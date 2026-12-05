@@ -468,6 +468,12 @@ pub struct Problem {
     /// acm does not ask again before this time (ISO 8601; the screen
     /// writes it in its own time zone): a rate limit.
     pub retry_at: Option<String>,
+    /// The plugins an external CLI named as why it refused (stage M:
+    /// Copilot's `market_has_plugins`; names, never translated). The
+    /// sentence of [`Problem::lines`] names them too.
+    pub plugins: Vec<String>,
+    /// A command for the person to run (never translated).
+    pub manual: Option<String>,
 }
 
 /// The backup folder of a failed write.

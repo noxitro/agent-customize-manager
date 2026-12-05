@@ -54,6 +54,16 @@ pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 /// One application at a time in this process.
 static APPLY_LOCK: Mutex<()> = Mutex::new(());
 
+/// What a CLI's refusal for installed plugins gave (kept apart so
+/// [`WriteError`] stays small).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginsRefusal {
+    /// The names the refusal gave.
+    pub plugins: Vec<String>,
+    /// The command for the person.
+    pub manual: String,
+}
+
 /// Why a write (or a plan of one) failed. The screen gets its
 /// [`Describe::problem`]; `Display` is the Japanese message (logs, tests).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +89,17 @@ pub enum WriteError {
         code: &'static str,
         reason: Text,
         /// What the CLI printed (summarised, home shown as `~`).
+        output: Option<String>,
+        /// The backup folder (`~` form).
+        dir: String,
+    },
+    /// Copilot did not remove a marketplace because plugins are installed
+    /// from it (stage M, `market_has_plugins`): as [`WriteError::Cli`], with
+    /// the names its refusal gave and the command for the person (acm does
+    /// not add `--force` by itself).
+    HasPlugins {
+        reason: Text,
+        refused: Box<PluginsRefusal>,
         output: Option<String>,
         /// The backup folder (`~` form).
         dir: String,
@@ -120,10 +141,33 @@ impl WriteError {
             WriteError::Verify(_) => "verify_failed",
             WriteError::Backup(_) => "backup_failed",
             WriteError::RollbackFailed { .. } => "rollback_failed",
+            WriteError::HasPlugins { .. } => crate::model::MarketCode::HasPlugins.as_str(),
             WriteError::Cli { code, .. }
             | WriteError::CliStart { code, .. }
             | WriteError::Refused { code, .. } => code,
         }
+    }
+}
+
+/// A failure of an external CLI that ran: nothing is put back, and the
+/// copies from before are in `dir`.
+fn cli_problem(reason: &Text, output: &Option<String>, dir: &str) -> Problem {
+    Problem {
+        lines: vec![reason.as_sentence()],
+        state: Some(crate::text!(
+            "acm は元に戻していません。",
+            "acm has not undone anything."
+        )),
+        backup: Some(BackupAt {
+            dir: dir.to_string(),
+            text: crate::text!(
+                "書き換える前の設定は {dir} にあります。",
+                "The settings from before the change are in {dir}.",
+                dir = dir,
+            ),
+        }),
+        cli_output: output.clone(),
+        ..Problem::default()
     }
 }
 
@@ -190,22 +234,16 @@ impl Describe for WriteError {
                 output,
                 dir,
                 ..
+            } => cli_problem(reason, output, dir),
+            WriteError::HasPlugins {
+                reason,
+                refused,
+                output,
+                dir,
             } => Problem {
-                lines: vec![reason.as_sentence()],
-                state: Some(crate::text!(
-                    "acm は元に戻していません。",
-                    "acm has not undone anything."
-                )),
-                backup: Some(BackupAt {
-                    dir: dir.clone(),
-                    text: crate::text!(
-                        "書き換える前の設定は {dir} にあります。",
-                        "The settings from before the change are in {dir}.",
-                        dir = dir,
-                    ),
-                }),
-                cli_output: output.clone(),
-                ..Problem::default()
+                plugins: refused.plugins.clone(),
+                manual: Some(refused.manual.clone()),
+                ..cli_problem(reason, output, dir)
             },
             WriteError::CliStart { reason, .. } => Problem {
                 lines: vec![reason.as_sentence()],
@@ -2147,6 +2185,17 @@ fn with_backup(e: WriteError, dir: &str, summary: &str) -> WriteError {
         } => WriteError::Cli {
             code,
             reason,
+            output: output.or_else(|| (!summary.is_empty()).then(|| summary.to_string())),
+            dir: if d.is_empty() { dir.to_string() } else { d },
+        },
+        WriteError::HasPlugins {
+            reason,
+            refused,
+            output,
+            dir: d,
+        } => WriteError::HasPlugins {
+            reason,
+            refused,
             output: output.or_else(|| (!summary.is_empty()).then(|| summary.to_string())),
             dir: if d.is_empty() { dir.to_string() } else { d },
         },
