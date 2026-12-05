@@ -1,5 +1,5 @@
-//! Stand-in `claude` and `copilot` for tests: `stub.js` behind npm-style
-//! shims, found through a test `PATH` (never the real CLIs).
+//! Stand-in `claude`, `copilot` and `codex` for tests: `stub.js` behind
+//! npm-style shims, found through a test `PATH` (never the real CLIs).
 #![allow(dead_code)]
 
 use std::ffi::OsString;
@@ -55,13 +55,13 @@ pub fn install_script(dir: &Path, name: &str, js: &str) -> OsString {
     std::env::join_paths([dir.to_path_buf(), node_dir()]).unwrap()
 }
 
-/// Installs the stand-in `claude` and `copilot` in `dir`; returns the test
-/// `PATH` (that folder, then node's).
+/// Installs the stand-in `claude`, `copilot` and `codex` in `dir`; returns
+/// the test `PATH` (that folder, then node's).
 pub fn install(dir: &Path) -> OsString {
     let stub = include_str!("stub.js");
     let pkg = dir.join("node_modules").join("stub");
     fs::create_dir_all(&pkg).unwrap();
-    for name in ["claude", "copilot"] {
+    for name in ["claude", "copilot", "codex"] {
         fs::write(pkg.join(format!("{name}.js")), stub).unwrap();
         fs::write(
             dir.join(format!("{name}.cmd")),

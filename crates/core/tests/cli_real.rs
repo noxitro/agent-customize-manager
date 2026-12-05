@@ -14,7 +14,10 @@
 //!   calls and gives nothing back, and the folders of the real `gh` are left
 //!   out of `PATH` (when the CLI itself is in such a folder, the test is
 //!   skipped). A test checks that the stand-in was called and that no token
-//!   reached it;
+//!   reached it. Copilot 1.0.118 starts no `gh` here (1.0.114 did), so the
+//!   marketplace measurements check that no `gh` answered it instead
+//!   (`gh_stayed_away`), and the update tests that expect the call do not
+//!   pass with that version;
 //! - the whole test folder is hashed before and after each run, and what a
 //!   CLI wrote must lie where its documented writes go: every run of a CLI
 //!   (`Real::run`), every switch and every update through acm takes the
@@ -376,6 +379,26 @@ impl Real {
         extra: &[(&str, &str)],
         allowed: &[&str],
     ) -> (RunOutput, Duration) {
+        let keys: Vec<&str> = extra.iter().map(|(k, _)| *k).collect();
+        let label = if keys.is_empty() {
+            label.to_string()
+        } else {
+            format!("{label} {keys:?}")
+        };
+        let (out, took, _) = self.run_with(&label, program, args, &self.env(extra), allowed);
+        (out, took)
+    }
+
+    /// As [`Real::run`], with the whole environment given; also returns
+    /// what changed.
+    fn run_with(
+        &self,
+        label: &str,
+        program: &str,
+        args: &[&str],
+        env: &ChildEnv,
+        allowed: &[&str],
+    ) -> (RunOutput, Duration, Changes) {
         let before = tree(&self.root.0);
         let started = Instant::now();
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -383,7 +406,7 @@ impl Real {
             program,
             &args,
             &self.paths.cli_search(),
-            &self.env(extra),
+            env,
             RunLimits {
                 timeout: Duration::from_secs(300),
                 keep_tail: true,
@@ -393,9 +416,8 @@ impl Real {
         .unwrap_or_else(|e| panic!("{label}: {e}"));
         let took = started.elapsed();
         let ch = Changes::of(&before, &tree(&self.root.0));
-        let extra: Vec<&str> = extra.iter().map(|(k, _)| *k).collect();
         eprintln!(
-            "== {label}: {program} {args:?} {extra:?} -> exit {:?} in {:.1} s",
+            "== {label}: {program} {args:?} -> exit {:?} in {:.1} s",
             out.code,
             took.as_secs_f64()
         );
@@ -407,7 +429,7 @@ impl Real {
         }
         ch.print();
         ch.assert_within(label, allowed);
-        (out, took)
+        (out, took, ch)
     }
 
     /// git with acm's environment for a fake home (no system or person's
@@ -1122,4 +1144,311 @@ fn real_copilot_cli_updates_in_a_home_that_is_a_git_working_tree() {
     assert_eq!(applied.outcome.unwrap().kind, OutcomeKind::Updated);
     r.run_dir_is_empty("copilot");
     r.gh_was_called_without_a_token();
+}
+
+// ---- marketplaces (stage M) ------------------------------------------------------------
+
+/// A marketplace command of Copilot as acm starts it
+/// (`Paths::market_cli_env`, in `~/.acm/run`). Prints every path it changed
+/// (the unpacked package left aside) and the gh calls so far.
+fn copilot_market_command(r: &Real, label: &str, args: &[&str]) -> RunOutput {
+    let mut env = r.paths.market_cli_env("copilot");
+    env.cwd = Some(r.run_dir());
+    let (out, _, ch) = r.run_with(label, "copilot", args, &env, COPILOT_WRITES);
+    let shown = |list: &[String]| -> Vec<String> {
+        list.iter()
+            .filter(|p| !p.starts_with("home/AppData/Local/copilot/pkg/") && !p.starts_with("tmp/"))
+            .cloned()
+            .collect()
+    };
+    eprintln!(
+        "   all changes but pkg and tmp: + {:?} ~ {:?} - {:?}",
+        shown(&ch.added),
+        shown(&ch.changed),
+        shown(&ch.removed)
+    );
+    eprintln!("   gh calls so far: {}", r.gh_calls().len());
+    out
+}
+
+/// What the person would lose: the names in Copilot's `settings.json`
+/// (never `config.json`) and the folders under `installed-plugins`.
+fn copilot_state(r: &Real, label: &str) -> String {
+    let settings: serde_json::Value = fs::read_to_string(r.paths.copilot_settings())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let names = |key: &str| -> Vec<String> {
+        settings
+            .get(key)
+            .and_then(|v| v.as_object())
+            .map(|m| m.iter().map(|(k, v)| format!("{k}={v}")).collect())
+            .unwrap_or_default()
+    };
+    let installed: Vec<String> = tree(&r.paths.copilot_installed_plugins())
+        .into_iter()
+        .filter(|(_, v)| v != "dir")
+        .map(|(k, v)| format!("{k} [{v}]"))
+        .collect();
+    let markets: Vec<String> = settings
+        .get("extraKnownMarketplaces")
+        .and_then(|v| v.as_object())
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    let state = format!(
+        "marketplaces {markets:?}; enabledPlugins {:?}; installed-plugins {installed:?}",
+        names("enabledPlugins")
+    );
+    eprintln!("   {label}: {state}");
+    state
+}
+
+/// The three commands of the measurement (P0-1): the list, adding another
+/// folder and removing another name; the state of the installed plugins
+/// after each.
+fn three_market_commands(r: &Real, label: &str) {
+    let other = r.root.0.join("othermkt");
+    copilot_market(&other, "othermkt", "oplug", "0.1.0");
+    let shown = other.to_string_lossy().into_owned();
+    let before = copilot_state(r, &format!("{label}: before"));
+    for (step, args) in [
+        (
+            "list --json",
+            vec!["plugin", "marketplace", "list", "--json"],
+        ),
+        (
+            "add another folder",
+            vec!["plugin", "marketplace", "add", &shown],
+        ),
+        (
+            "remove another name",
+            vec!["plugin", "marketplace", "remove", "othermkt"],
+        ),
+    ] {
+        let out = copilot_market_command(r, &format!("{label}: {step}"), &args);
+        assert_eq!(out.code, Some(0), "{out:?}");
+        let after = copilot_state(r, &format!("{label}: after {step}"));
+        let strip = |s: &str| {
+            s.replace("\"othermkt\", ", "")
+                .replace(", \"othermkt\"", "")
+        };
+        eprintln!(
+            "   {label}: after {step}, plugins and their entries {}",
+            if strip(&after) == strip(&before) {
+                "unchanged"
+            } else {
+                "CHANGED"
+            }
+        );
+    }
+}
+
+/// No `gh` answered Copilot, and the stand-in is the `gh` of the market
+/// environment. Copilot 1.0.114 started the stand-in; 1.0.118 starts no `gh`
+/// here (its log says "Failed to run `gh auth token`" with an empty program
+/// path), so every line of its logs about that command must be such a
+/// failure, and the positive control starts `gh` the way acm would.
+fn gh_stayed_away(r: &Real) {
+    let mut failed = 0;
+    let logs = r.paths.copilot_dir().join("logs");
+    for e in fs::read_dir(logs)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+    {
+        for line in fs::read_to_string(e.path()).unwrap_or_default().lines() {
+            if line.contains("gh auth token") {
+                // The line is not printed: it comes from the CLI's own log.
+                assert!(line.contains("Failed to run"), "a gh answered Copilot");
+                failed += 1;
+            }
+        }
+    }
+    eprintln!(
+        "   gh: {failed} failed attempt(s) in Copilot's logs, {} call(s) of the stand-in",
+        r.gh_calls().len()
+    );
+    let mut env = r.paths.market_cli_env("copilot");
+    env.cwd = Some(r.run_dir());
+    let (out, _, _) = r.run_with(
+        "positive control of the gh stand-in",
+        "gh",
+        &["auth", "token"],
+        &env,
+        COPILOT_WRITES,
+    );
+    assert_eq!(out.code, Some(1), "{out:?}");
+    r.gh_was_called_without_a_token();
+}
+
+/// P0-1 (a): a plugin installed by the real CLI from a directory
+/// marketplace (Copilot keeps its own record). The install copies nothing
+/// (measured in stage 3), so a copy is left under `installed-plugins`.
+#[test]
+fn real_copilot_marketplace_commands_with_a_directory_plugin() {
+    let Some(r) = real(&["copilot"]) else {
+        return;
+    };
+    fs::create_dir_all(r.paths.copilot_dir()).unwrap();
+    let dmkt = r.root.0.join("dirmkt");
+    copilot_market(&dmkt, "dirmkt", "dplug", "0.1.0");
+    let shown = dmkt.to_string_lossy().into_owned();
+    for args in [
+        vec!["plugin", "marketplace", "add", shown.as_str()],
+        vec!["plugin", "install", "dplug@dirmkt"],
+    ] {
+        let out = copilot_market_command(&r, "setup", &args);
+        assert_eq!(out.code, Some(0), "{out:?}");
+    }
+    let copy = r.paths.copilot_installed_plugins().join("dirmkt/dplug");
+    eprintln!(
+        "   the install made a copy under installed-plugins: {}",
+        copy.exists()
+    );
+    if !copy.exists() {
+        write(
+            &copy.join("plugin.json"),
+            r#"{"name":"dplug","description":"probe","version":"0.1.0"}"#,
+        );
+    }
+    three_market_commands(&r, "directory");
+    let out = copilot_market_command(&r, "directory: plugin list", &["plugin", "list", "--json"]);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    copilot_state(&r, "directory: after plugin list");
+    let (out, _) = r.run("version", "copilot", &["--version"], &[], COPILOT_WRITES);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    gh_stayed_away(&r);
+    r.run_dir_is_empty("copilot marketplace (directory)");
+}
+
+/// P0-1 (a) with a git marketplace: a bare repository on this computer, a
+/// plugin installed from it (its copy and record made by the CLI). Then the
+/// same marketplace turned into a directory one in `settings.json`, so a
+/// copy with a record belongs to a directory marketplace.
+#[test]
+fn real_copilot_marketplace_commands_with_a_git_plugin() {
+    let Some(r) = real(&["copilot", "git"]) else {
+        return;
+    };
+    fs::create_dir_all(r.paths.copilot_dir()).unwrap();
+    let work = r.root.0.join("gitmkt");
+    copilot_market(&work, "gitmkt", "probe-plugin", "0.1.0");
+    r.git(&work, &["init", "-q"]);
+    r.git(&work, &["add", "-A"]);
+    r.git(&work, &["commit", "-q", "-m", "0.1.0"]);
+    let bare = r.root.0.join("gitmkt.git");
+    r.git(
+        &r.root.0,
+        &["clone", "-q", "--bare", "gitmkt", "gitmkt.git"],
+    );
+    // `marketplace add` reads a `file://` URL as a path, so the record is
+    // written as Copilot writes a git one.
+    let settings = r.paths.copilot_settings();
+    let record = |source: serde_json::Value| {
+        let mut s: serde_json::Value = fs::read_to_string(&settings)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        s["extraKnownMarketplaces"]["gitmkt"] = serde_json::json!({ "source": source });
+        write(&settings, &serde_json::to_string_pretty(&s).unwrap());
+    };
+    record(serde_json::json!({"source": "git", "url": file_url(&bare)}));
+    let out = copilot_market_command(&r, "setup", &["plugin", "install", "probe-plugin@gitmkt"]);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    three_market_commands(&r, "git");
+    // The record now says a directory (as a copy from before Copilot read
+    // directory marketplaces in place would look).
+    record(serde_json::json!({"source": "directory", "path": work.to_string_lossy()}));
+    three_market_commands(&r, "git turned directory");
+    let out = copilot_market_command(&r, "list at the end", &["plugin", "list", "--json"]);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    copilot_state(&r, "git turned directory: after plugin list");
+    gh_stayed_away(&r);
+    r.run_dir_is_empty("copilot marketplace (git)");
+}
+
+/// P1-2 item 4: the fake home is a git working tree and Claude's user
+/// settings declare a marketplace. From `~/.acm/run`, as acm starts it,
+/// Copilot's list must not name it (it would read `~/.claude/settings.json`
+/// as the project's).
+#[test]
+fn real_copilot_marketplace_list_in_a_git_home_skips_claudes_declaration() {
+    let Some(r) = real(&["copilot", "git"]) else {
+        return;
+    };
+    let name = "acm-declared-by-claude";
+    let declared = r.root.0.join("declaredmkt");
+    copilot_market(&declared, name, "cplug", "0.1.0");
+    write(
+        &r.paths.claude_dir().join("settings.json"),
+        &serde_json::json!({"extraKnownMarketplaces": {name: {"source": {
+            "source": "directory",
+            "path": declared.to_string_lossy(),
+        }}}})
+        .to_string(),
+    );
+    // A control: the same in the work tree's own Copilot settings.
+    let repo_name = "acm-declared-by-repo";
+    let by_repo = r.root.0.join("repomkt");
+    copilot_market(&by_repo, repo_name, "rplug", "0.1.0");
+    write(
+        &r.home.join(".github/copilot/settings.json"),
+        &serde_json::json!({"extraKnownMarketplaces": {repo_name: {"source": {
+            "source": "directory",
+            "path": by_repo.to_string_lossy(),
+        }}}})
+        .to_string(),
+    );
+    write(&r.home.join(".gitignore"), "AppData/\n");
+    r.git(&r.home, &["init", "-q"]);
+    fs::create_dir_all(r.paths.copilot_dir()).unwrap();
+    let dmkt = r.root.0.join("dirmkt");
+    copilot_market(&dmkt, "dirmkt", "dplug", "0.1.0");
+    let shown = dmkt.to_string_lossy().into_owned();
+    for args in [
+        vec!["plugin", "marketplace", "add", shown.as_str()],
+        vec!["plugin", "install", "dplug@dirmkt"],
+    ] {
+        let out = copilot_market_command(&r, "setup", &args);
+        assert_eq!(out.code, Some(0), "{out:?}");
+    }
+    // Positive control: without the ceiling, from the home itself and from
+    // `~/.acm/run`.
+    for (label, cwd) in [
+        ("in the home", r.home.clone()),
+        ("in ~/.acm/run", r.run_dir()),
+    ] {
+        let mut env = r.paths.cli_env();
+        env.cwd = Some(cwd);
+        let (out, _, _) = r.run_with(
+            &format!("no ceiling, {label}"),
+            "copilot",
+            &["plugin", "marketplace", "list", "--json"],
+            &env,
+            COPILOT_WRITES,
+        );
+        assert_eq!(out.code, Some(0), "{out:?}");
+        eprintln!(
+            "   no ceiling, {label}: names Claude's declaration: {}, the repository's: {}",
+            out.stdout.contains(name),
+            out.stdout.contains(repo_name)
+        );
+    }
+    let out = copilot_market_command(
+        &r,
+        "as acm starts it",
+        &["plugin", "marketplace", "list", "--json"],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    eprintln!(
+        "   as acm starts it: names Claude's declaration: {}, the repository's: {}",
+        out.stdout.contains(name),
+        out.stdout.contains(repo_name)
+    );
+    assert!(
+        !out.stdout.contains(name),
+        "P1-2 item 4: Copilot read ~/.claude/settings.json as the project's"
+    );
+    gh_stayed_away(&r);
+    r.run_dir_is_empty("copilot marketplace (git home)");
 }

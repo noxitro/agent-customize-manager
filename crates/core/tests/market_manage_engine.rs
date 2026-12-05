@@ -38,7 +38,7 @@ struct Home {
     stub: PathBuf,
 }
 
-/// A fake home whose CLIs are the stand-ins (`claude`, `copilot`).
+/// A fake home whose CLIs are the stand-ins (`claude`, `copilot`, `codex`).
 fn home() -> Home {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
@@ -732,6 +732,8 @@ fn the_files_of_stage_m() {
 #[test]
 fn codex_is_found_on_the_path_only() {
     let h = home();
+    // Without the stand-in `codex` on the `PATH`.
+    fs::remove_file(h.stub.join("codex.cmd")).unwrap();
     let r = acm_core::scan::scan(&h.paths);
     assert_eq!(r.cli.codex, CliState::Missing);
     assert_eq!(r.cli.claude, CliState::Ready);
