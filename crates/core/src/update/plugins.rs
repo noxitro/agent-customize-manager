@@ -482,8 +482,11 @@ pub struct OfferedPlugin {
 }
 
 /// The plugin `name` of `harness` as the copy keeps it, when its `source`
-/// is a folder of the copy (see the module docs); `None` otherwise, or
-/// when its manifest cannot be read.
+/// is a folder of the copy (see the module docs); `None` otherwise, when
+/// its manifest cannot be read, or when a link inside the copy is on the
+/// way to its folder or its manifest (stage M: a copy is any repository
+/// the person added, so a link in it may point anywhere; as the listing of
+/// marketplaces does, [`through_link`]).
 pub fn offered_plugin(
     fs: &SafeFs,
     display: &Display,
@@ -501,9 +504,25 @@ pub fn offered_plugin(
         // A folder outside the copy (or a name acm does not use).
         return None;
     }
+    let refused = |p: &Path| {
+        let through = through_link(&copy.root, p);
+        if through {
+            log::info!(
+                "プラグインの写しを読みません: {}",
+                linked(&display.path(p)).ja()
+            );
+        }
+        through
+    };
     let mut found: Option<(PathBuf, Option<Value>)> = None;
     'dirs: for dir in &dirs {
+        if refused(dir) {
+            return None;
+        }
         for m in manifests(harness, dir) {
+            if refused(&m) {
+                return None;
+            }
             match read_json(fs, display, &m) {
                 Ok(Some(v)) => {
                     found = Some((dir.clone(), Some(v)));
@@ -958,12 +977,18 @@ fn field_names(v: &Value) -> (Vec<String>, bool) {
 fn servers(
     fs: &SafeFs,
     display: &Display,
+    root: &Path,
     dir: &Path,
     manifest: Option<&Value>,
     field: &str,
     default: &str,
 ) -> (Vec<String>, bool) {
     let from_file = |file: &Path| -> Option<(Vec<String>, bool)> {
+        // A file reached through a link inside the copy is not read: its
+        // servers have no names acm knows.
+        if through_link(root, file) {
+            return Some((Vec::new(), true));
+        }
         match read_json(fs, display, file) {
             Ok(Some(v)) => {
                 let inner = v.get(field).unwrap_or(&v);
@@ -989,17 +1014,29 @@ fn servers(
     from_file(&dir.join(default)).unwrap_or_default()
 }
 
-/// What the plugin folder of `offered` holds that runs or reaches out (see
-/// [`PluginBrings`]).
+/// What the plugin folder of `offered`, below the copy `root`, holds that
+/// runs or reaches out (see [`PluginBrings`]). Not known when a link inside
+/// the copy is on the way to one of the places looked at.
 fn brings_of(
     fs: &SafeFs,
     display: &Display,
+    root: &Path,
     harness: HarnessId,
     offered: &OfferedPlugin,
 ) -> PluginBrings {
     let Some(dir) = offered.dir.as_deref() else {
         return PluginBrings::default();
     };
+    let places = [
+        "hooks/hooks.json",
+        "hooks.json",
+        ".mcp.json",
+        ".lsp.json",
+        "bin",
+    ];
+    if places.iter().any(|p| through_link(root, &dir.join(p))) {
+        return PluginBrings::default();
+    }
     let m = offered.manifest.as_ref();
     let present = |rel: &str| dir.join(rel).exists();
     // The default places: `hooks/hooks.json`, `.mcp.json` and `.lsp.json`
@@ -1008,8 +1045,8 @@ fn brings_of(
     let hooks = m.and_then(|m| m.get("hooks")).is_some_and(|h| !h.is_null())
         || present("hooks/hooks.json")
         || (harness == HarnessId::Copilot && present("hooks.json"));
-    let (mcp_servers, mcp_unnamed) = servers(fs, display, dir, m, "mcpServers", ".mcp.json");
-    let (lsp_servers, lsp_unnamed) = servers(fs, display, dir, m, "lspServers", ".lsp.json");
+    let (mcp_servers, mcp_unnamed) = servers(fs, display, root, dir, m, "mcpServers", ".mcp.json");
+    let (lsp_servers, lsp_unnamed) = servers(fs, display, root, dir, m, "lspServers", ".lsp.json");
     let dependencies = m
         .and_then(|m| m.get("dependencies"))
         .map(|d| field_names(d).0)
@@ -1293,8 +1330,9 @@ pub fn plan(ctx: &CheckCtx<'_>, scan: &AssetsResponse, asset: &Asset) -> Result<
         .is_some_and(|o| o.version.as_deref() == Some(from.as_str()));
     let brings = offered
         .as_ref()
+        .zip(copy.as_ref())
         .filter(|_| !copy_same)
-        .map(|o| brings_of(&fs, &display, f.harness, o))
+        .map(|(o, c)| brings_of(&fs, &display, &c.root, f.harness, o))
         .unwrap_or_default();
     // What the new version may bring (`brings`) and the copies Copilot may
     // clear (`cleanup`) are said by the screen from `plugin`; the cautions
@@ -2231,6 +2269,43 @@ mod tests {
             marketplace: Some("market".into()),
             from_directory: false,
         }
+    }
+
+    /// What a plugin brings is not read through a link inside its copy:
+    /// not known for a linked place, its names unknown for a linked file
+    /// the manifest names (P2-22).
+    #[test]
+    fn what_a_plugin_brings_is_not_read_through_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let paths = Paths::from_home(&home);
+        let fs = SafeFs::new(&paths);
+        let display = Display::new(&home);
+        let root = home.join("copy");
+        let dir = root.join("plugins").join("p");
+        let outside = home.join("elsewhere");
+        for d in [&dir, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(outside.join("hooks.json"), "{}").unwrap();
+        std::fs::write(outside.join("servers.json"), r#"{"mcpServers":{"far":{}}}"#).unwrap();
+        let offered = |manifest: Option<Value>| OfferedPlugin {
+            dir: Some(dir.clone()),
+            manifest,
+            version: None,
+        };
+        let of = |o: &OfferedPlugin| brings_of(&fs, &display, &root, HarnessId::Claude, o);
+        assert!(of(&offered(None)).known);
+
+        // A file the manifest names, in a linked folder.
+        junction::create(&outside, dir.join("conf")).unwrap();
+        let named = of(&offered(Some(json!({"mcpServers": "./conf/servers.json"}))));
+        assert!(named.known && named.mcp_unnamed, "{named:?}");
+        assert!(named.mcp_servers.is_empty(), "{named:?}");
+
+        // A default place that is a link: nothing is said to be known.
+        junction::create(&outside, dir.join("hooks")).unwrap();
+        assert_eq!(of(&offered(None)), PluginBrings::default());
     }
 
     #[test]

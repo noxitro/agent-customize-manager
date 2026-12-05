@@ -366,6 +366,48 @@ fn where_the_copy_of_a_marketplace_is() {
     assert!(notes.is_empty());
 }
 
+/// A copy may be any repository the person added (stage M), so a link in
+/// it may point anywhere: a plugin reached through one is not read, and the
+/// check says nothing about it (P2-22).
+#[test]
+fn a_plugin_reached_through_a_link_in_its_copy_is_not_read() {
+    let h = home();
+    let copy = h.h(".claude/plugins/marketplaces/market");
+    let outside = h.h("elsewhere");
+    write_json(
+        &outside.join(".claude-plugin/plugin.json"),
+        &json!({"name": "demo", "version": "7.7.7"}),
+    );
+    // The plugin's folder is a link, then only the folder of its manifest.
+    let plugin = copy.join("plugins/demo");
+    fs::remove_dir_all(&plugin).unwrap();
+    junction::create(&outside, &plugin).unwrap();
+    let manifest_dir = copy.join("plugins/same/.claude-plugin");
+    fs::remove_dir_all(&manifest_dir).unwrap();
+    junction::create(outside.join(".claude-plugin"), &manifest_dir).unwrap();
+
+    let fs_ = SafeFs::new(&h.paths);
+    let display = acm_core::scan::util::Display::new(&h.home);
+    let c = plugins::marketplace_copy(&h.paths, &fs_, HarnessId::Claude, "market").unwrap();
+    for name in ["demo", "same"] {
+        assert_eq!(
+            plugins::offered_plugin(&fs_, &display, &c, HarnessId::Claude, name),
+            None,
+            "{name}"
+        );
+        assert_eq!(
+            plugins::offered_version(&fs_, &display, &c, HarnessId::Claude, name),
+            None,
+            "{name}"
+        );
+    }
+    // The others of the copy are still read.
+    assert_eq!(
+        plugins::offered_version(&fs_, &display, &c, HarnessId::Claude, "entry-only").as_deref(),
+        Some("3.0.0")
+    );
+}
+
 /// Claude Code keeps something else per kind of source: a downloaded
 /// `marketplace.json`, the person's own file, or a clone read at the path
 /// the source names. The check finds the same copy as the listing.
