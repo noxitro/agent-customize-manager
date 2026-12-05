@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import Icon from './Icon.svelte';
   import Mark from './Mark.svelte';
   import Modal from './Modal.svelte';
   import Switch from './Switch.svelte';
@@ -33,6 +34,19 @@
     ['help.upd.undo', 'help.upd.undoBody'],
     ['help.upd.cannot', 'help.upd.cannotBody'],
   ] as const satisfies readonly (readonly [Key, Key])[];
+
+  /** marketplace の状態の見本(管理の画面と同じ線の形。bad: 錆色の破線と警告の記号) */
+  const marketStates: { label: Key; body: Key; look: 'quiet' | 'dotted' | 'dashed' | 'bad' }[] = [
+    { label: 'mkt.st.ok', body: 'help.mkt.st.ok', look: 'quiet' },
+    { label: 'mkt.st.stale', body: 'help.mkt.st.stale', look: 'dotted' },
+    { label: 'mkt.st.notFetched', body: 'help.mkt.st.notFetched', look: 'quiet' },
+    { label: 'mkt.st.inaccessible', body: 'help.mkt.st.inaccessible', look: 'bad' },
+    { label: 'mkt.st.missing', body: 'help.mkt.st.missing', look: 'bad' },
+    { label: 'mkt.st.invalid', body: 'help.mkt.st.invalid', look: 'bad' },
+    { label: 'mkt.st.unsupported', body: 'help.mkt.st.unsupported', look: 'quiet' },
+    { label: 'mkt.st.networkPath', body: 'help.mkt.st.networkPath', look: 'quiet' },
+    { label: 'mkt.st.off', body: 'help.mkt.st.off', look: 'dashed' },
+  ];
 
   let headingEl: HTMLHeadingElement | undefined = $state();
 
@@ -128,6 +142,33 @@
             {#if label === 'help.upd.net' && queries}<span class="block">{t('help.upd.count', { n: queries.github, g: queries.git })}</span>{/if}
           </dd>
         {/each}
+      </dl>
+    </dd>
+
+    <dt>{t('help.mkt')}</dt>
+    <dd>
+      <dl class="sub">
+        <dt>{t('help.mkt.list')}</dt>
+        <dd>{t('help.mkt.listBody')}</dd>
+        <dt>{t('help.mkt.marks')}</dt>
+        <dd>{t('help.mkt.marksBody')}</dd>
+        <dt>{t('help.mkt.states')}</dt>
+        <dd>
+          <dl class="sub states">
+            {#each marketStates as s (s.label)}
+              <dt>
+                <span class="st {s.look}">{#if s.look === 'bad'}<Icon name="alert" size={12} />{/if}{t(s.label)}</span>
+              </dt>
+              <dd>{t(s.body)}</dd>
+            {/each}
+          </dl>
+        </dd>
+        <dt>{t('help.mkt.run')}</dt>
+        <dd>{t('help.mkt.runBody')}</dd>
+        <dt>{t('help.mkt.undo')}</dt>
+        <dd>{t('help.mkt.undoBody')}</dd>
+        <dt>{t('help.mkt.limits')}</dt>
+        <dd>{t('help.mkt.limitsBody')}</dd>
       </dl>
     </dd>
 
@@ -241,6 +282,16 @@
   .quiet {
     font-weight: 400;
     color: var(--ink-2);
+  }
+  .bad {
+    color: var(--warn);
+    border-bottom: 2px dashed currentColor;
+    white-space: nowrap;
+  }
+  .bad :global(svg) {
+    display: inline;
+    vertical-align: -1px;
+    margin-right: 3px;
   }
   .marks {
     display: grid;

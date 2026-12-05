@@ -7,7 +7,16 @@
   import { gitOnly, isCliMethod, updateLabel } from './labels';
   import { errorView, isRetryable, type Problem } from './problem';
   import { sentence, tx } from './text';
-  import { HARNESS_NAME, type ApplyResult, type HarnessId, type Plan, type UpdateMethod } from './types';
+  import {
+    HARNESS_NAME,
+    type ApplyResult,
+    type CliCommand,
+    type HarnessId,
+    type MarketHarness,
+    type MarketPlanRequest,
+    type Plan,
+    type UpdateMethod,
+  } from './types';
 
   let {
     heading,
@@ -22,15 +31,18 @@
     onbackups,
     onapplied,
     onauth,
+    marketAction,
+    onmarket,
+    canUndoAdd,
   }: {
     heading: string;
     /** 見出しの下に添える文(どのバックアップへ戻すのか、など) */
     sub?: string;
     /**
      * どの操作の確認か(主ボタンの名前に使う)。toggle: スイッチ / restore: バックアップから戻す /
-     * undo: 適用の直後の「元に戻す」/ update: 資産の更新(P5)
+     * undo: 適用の直後の「元に戻す」/ update: 資産の更新(P5)/ market: marketplace の追加・削除・一覧の問い合わせ(段 M)
      */
-    action: 'toggle' | 'restore' | 'undo' | 'update';
+    action: 'toggle' | 'restore' | 'undo' | 'update' | 'market';
     /** 更新の方法(計画を読むまでの文に使う。git は計画を作るときにコミットを取得する) */
     method?: UpdateMethod;
     /** 資産の id から名前を引く(同じ作業ツリーで変わる、ほかの資産を名前で出す) */
@@ -45,8 +57,16 @@
     /** 適用に失敗した後の「バックアップを開く」 */
     onbackups?: () => void;
     /** 適用できた(一覧を読み直す) */
-    onapplied: () => void;
+    onapplied: (r: ApplyResult) => void;
     onauth: () => void;
+    /** marketplace のどの操作か(計画を読むまでの文と、作れなかったときの見出しに使う。段 M) */
+    marketAction?: 'add' | 'remove' | 'list';
+    /** 適用の後の逆の操作(「追加を取り消す」「もう一度追加する」)の確認へ進む */
+    onmarket?: (req: MarketPlanRequest, kind: 'undoAdd' | 'readd') => void;
+    /**
+     * 足した行を取り消せるか(計画を作ったときの一覧に無かった名前だけ。もともとあった登録を、取り消しで消さないため)
+     */
+    canUndoAdd?: (name: string | undefined) => boolean;
   } = $props();
 
   type Phase = 'loading' | 'ready' | 'planError' | 'applying' | 'done' | 'failed';
@@ -60,7 +80,7 @@
 
   function toErr(e: unknown) {
     if (e instanceof WriteError) return { code: e.code, problem: e.problem };
-    return { code: 'internal', problem: { lines: [], left: [], paths: [] } };
+    return { code: 'internal', problem: { lines: [], left: [], paths: [], plugins: [] } };
   }
 
   async function load() {
@@ -85,7 +105,7 @@
     try {
       result = await applyPlan(plan);
       phase = 'done';
-      onapplied();
+      onapplied(result);
     } catch (e) {
       if (e instanceof AuthError) return onauth();
       err = toErr(e);
@@ -121,6 +141,45 @@
 
   /** 更新の計画の中身(kind が update のとき。更新を戻す計画でもサーバーが付けることがある) */
   const u = $derived(plan?.update);
+  // ---- marketplace(段 M) ----
+  /** marketplace の計画の中身(kind が market のとき)。acm は書かず、CLI が書き換え、acm では戻せない */
+  const mp = $derived(plan?.market);
+  /** 操作(計画を読むまでは開いた側が渡したもの) */
+  const mAct = $derived(mp?.action ?? marketAction);
+  /** 外れる・残るプラグインの段を出すか(削除と、サーバーが挙げたとき) */
+  const mPluginsShown = $derived(!!mp && (mp.action === 'remove' || mp.plugins.length > 0));
+  /** 残る(Codex)か、外れるか */
+  const mKept = $derived(mp?.pluginsFate === 'kept' || (!mp?.pluginsFate && mp?.harness === 'codex'));
+  /** 画面に出すプラグインは 50 件まで */
+  const MAX_PLUGINS = 50;
+  const mPlugins = $derived(mp?.plugins.slice(0, MAX_PLUGINS) ?? []);
+  const mPluginsMore = $derived((mp?.plugins.length ?? 0) - mPlugins.length + (mp?.pluginsMore ?? 0));
+  /** 確かめのために実行するコマンド(サーバーの role。送らないサーバーでは引数から見分ける) */
+  const isCheck = (c: CliCommand): boolean =>
+    !!mp && mp.action !== 'list' && (c.role === 'check' || (c.args.includes('list') && c.args.includes('--json')));
+  const WHAT: Record<'create' | 'edit' | 'delete', Key> = { create: 'cf.act.create', edit: 'cf.act.edit', delete: 'cf.act.delete' };
+  /** CLI が書き直してコメントが消えるファイル(錆色の注意) */
+  const mComments = $derived(mp?.commentsLost ?? []);
+  /** Copilot と Codex は、アプリが動いていると書き込みがぶつかることがある */
+  const mApp = $derived<MarketHarness | null>(mp && (mp.harness === 'copilot' || mp.harness === 'codex') ? mp.harness : null);
+  const mCautions = $derived(!!mp && (mComments.length > 0 || mApp != null || mp.cautions.length > 0));
+  /** 適用の結果(marketplace の分) */
+  const outcome = $derived(result?.outcome);
+  /** 「追加を取り消す」: この操作で足した行があるときだけ(すでに登録されていたときは出さない) */
+  const undoAdd = $derived.by((): MarketPlanRequest | null => {
+    if (!mp || !onmarket || outcome?.kind !== 'added' || !outcome.marketplaceId) return null;
+    if (canUndoAdd && !canUndoAdd(outcome.name ?? mp.name)) return null;
+    return { harness: mp.harness as MarketHarness, action: 'remove', marketplaceId: outcome.marketplaceId };
+  });
+  /** 「もう一度追加する」: 削除の後、サーバーが追加し直せる取得元を返したときだけ */
+  const readd = $derived.by((): MarketPlanRequest | null => {
+    const r = outcome?.kind === 'removed' ? outcome.readd : undefined;
+    if (!r || !onmarket) return null;
+    return { harness: r.harness as MarketHarness, action: 'add', source: r.source, ...(r.gitRef ? { gitRef: r.gitRef } : {}) };
+  });
+  /** 削除で外れたプラグインがある(もう一度追加しても戻らない) */
+  const mUninstalled = $derived(!!mp && mp.action === 'remove' && !mKept && mp.plugins.length > 0);
+
   /** 実行するコマンドがすべて git(git の更新と、その取り消し) */
   const git = $derived(gitOnly(plan?.commands));
   /**
@@ -171,12 +230,14 @@
    * 書き換える前の設定ファイルを記録のために写すだけで、acm はそこから戻さないので、そのことを言う
    */
   const errBackup = $derived(
-    errView?.backup && errView.backupDir && (git || cliUpdate)
-      ? t(git ? 'cf.doneGit' : 'cf.doneCli', { dir: errView.backupDir })
+    errView?.backup && errView.backupDir && (git || cliUpdate || action === 'market')
+      ? t(git ? 'cf.doneGit' : cliUpdate ? 'cf.doneCli' : 'cf.mkt.doneBackup', { dir: errView.backupDir })
       : (errView?.backup ?? ''),
   );
   /** 見出しはサーバーの題名(計画を読むまでは、開いた側が渡した同じ形の題名) */
-  const title = $derived((u || gitUndo) && plan ? tx(plan.title) || heading : heading);
+  const title = $derived((u || gitUndo || mp) && plan ? tx(plan.title) || heading : heading);
+  /** marketplace の見出しの下: ハーネスと取得元(訳さない) */
+  const marketSub = $derived(mp?.source?.shown ? `${HARNESS_NAME[mp.harness]}${t('sep.dot')}${mp.source.shown}` : '');
   /** 同じ作業ツリーで変わる、ほかの資産(サーバーが id で送る。更新する資産は除く。名前を引けないものは数だけ) */
   const affected = $derived.by(() => {
     const ids = (u?.affectedAssets ?? []).filter((id) => id !== plan?.assetId);
@@ -222,7 +283,9 @@
   const cleanupShown = $derived(!!pu && (pu.cleanup.length > 0 || (pu.cleanupEntries?.length ?? 0) > 0));
   /** 進行中の文(CLI の更新は依存のパッケージを入れるので長くかかることがある) */
   const running = $derived(
-    plan?.commands?.length
+    mp
+      ? t(mp.action === 'add' ? 'cf.mkt.runningAdd' : mp.action === 'remove' ? 'cf.mkt.runningRemove' : 'cf.mkt.runningList')
+      : plan?.commands?.length
       ? plan.commands.every((c) => c.program === 'git')
         ? t('cf.runningGit')
         : cliUpdate
@@ -250,6 +313,12 @@
    * CLI の計画は外部のプログラムを動かすので、仕組みも名前に入れる。
    */
   const applyLabel = $derived.by(() => {
+    // marketplace は CLI を動かすので、仕組みも名前に入れる。--force の削除はプラグインごと外すことも言う
+    if (mp) {
+      if (mp.action === 'add') return t('cf.doMarketAdd');
+      if (mp.action === 'list') return t('cf.doMarketList');
+      return t(mp.force ? 'cf.doMarketRemoveForce' : 'cf.doMarketRemove');
+    }
     // git の更新の取り消しは git reset --keep を動かすので、仕組みも名前に入れる
     if (action === 'undo') return t(gitUndo ? 'cf.doGitUndo' : 'cf.undo');
     if (action === 'restore' || plan?.kind === 'restore') return t(gitUndo ? 'cf.doGitRestore' : 'cf.doRestore');
@@ -275,6 +344,21 @@
         !!u?.otherFiles ||
         gitUndo ||
         masked),
+  );
+
+  /** 計画を作れなかったときの見出し */
+  const planFailed = $derived<Key>(
+    action === 'update'
+      ? 'cf.planFailedUpdate'
+      : action === 'toggle'
+        ? 'cf.planFailedTitle'
+        : action !== 'market'
+          ? 'cf.planFailedRestore'
+          : mAct === 'add'
+            ? 'cf.mkt.planFailedAdd'
+            : mAct === 'list'
+              ? 'cf.mkt.planFailedList'
+              : 'cf.mkt.planFailedRemove',
   );
 
   onMount(() => {
@@ -320,10 +404,11 @@
         : phase === 'failed'
           ? t('cf.failedTitle')
           : phase === 'planError'
-            ? t(action === 'update' ? 'cf.planFailedUpdate' : action === 'toggle' ? 'cf.planFailedTitle' : 'cf.planFailedRestore')
+            ? t(planFailed)
             : title}
     </h2>
     {#if phase === 'done' || phase === 'failed' || phase === 'planError'}<p class="sub">{title}</p>{/if}
+    {#if marketSub && phase !== 'done'}<p class="sub mono-sub" translate="no">{marketSub}</p>{/if}
     {#if sub && phase !== 'done'}<p class="sub">{sub}</p>{/if}
   </header>
 
@@ -334,7 +419,9 @@
       <p class="msg">{running}</p>
     {:else if phase === 'done' && result}
       <!-- git はファイルを写さない(バックアップには元のコミットの記録だけを残す)。公式の CLI の更新は写しても戻せない -->
-      <p class="msg ok">{t(git ? 'cf.doneGit' : cliUpdate ? 'cf.doneCli' : 'cf.doneBackup', { dir: result.backupDir })}</p>
+      <p class="msg ok">
+        {t(git ? 'cf.doneGit' : cliUpdate ? 'cf.doneCli' : mp ? 'cf.mkt.doneBackup' : 'cf.doneBackup', { dir: result.backupDir })}
+      </p>
     {/if}
   </div>
   {#if (phase === 'failed' || phase === 'planError') && errView}
@@ -345,7 +432,13 @@
         {#each errView.detail as line, i (i)}<p class="detail">{line}</p>{/each}
         {#if errView.retry}<p class="detail">{errView.retry}</p>{/if}
         {#if errView.state}<p class="detail">{errView.state}</p>{/if}
+        {#if errView.plugins.length}
+          <!-- CLI が理由に挙げたプラグイン(Copilot の market_has_plugins) -->
+          <p class="detail">{errView.pluginsHead}</p>
+          <ul class="left" translate="no">{#each errView.plugins as p, i (i)}<li>{p}</li>{/each}</ul>
+        {/if}
         {#if errView.hint}<p class="detail">{errView.hint}</p>{/if}
+        {#if errView.manual}<code class="out" translate="no">{errView.manual}</code>{/if}
         {#if errView.paths.length}
           <!-- 該当するファイル(git の未コミットの変更など)。元に戻していないパスとは別の見出しで出す -->
           <p class="detail">{errView.pathsHead}</p>
@@ -364,13 +457,26 @@
     </div>
   {/if}
 
-  {#if plan && phase === 'done' && (plan.effects.length || u || doneRange || result?.notes?.length)}
+  {#if plan && phase === 'done' && (plan.effects.length || u || doneRange || mp || result?.notes?.length)}
     <!-- 適用した後: 何が変わったかだけを残す -->
     <dl class="kv">
-      {#if plan.effects.length || u || doneRange}
+      {#if plan.effects.length || u || doneRange || mp}
         <dt>{t('cf.changed')}</dt>
         <dd>
-          {#if u}
+          {#if mp}
+            {@const n = outcome?.name ?? mp.name}
+            <!-- すでに登録されていたのは失敗ではない(錆色にしない) -->
+            {#if outcome?.kind === 'alreadyAdded'}
+              <p>{t('cf.mkt.already')}</p>
+            {:else if mp.action === 'add'}
+              <p>{n ? t('cf.mkt.added', { name: n }) : t('cf.mkt.addedNoName')}</p>
+            {:else if mp.action === 'list'}
+              <p>{t('cf.mkt.listed')}</p>
+            {:else}
+              <p>{t('cf.mkt.removed', { name: n ?? '' })}</p>
+              {#if readd && mUninstalled}<p class="note">{t('cf.mkt.readdNote')}</p>{/if}
+            {/if}
+          {:else if u}
             {#if result?.outcome?.kind === 'upToDate'}
               <!-- すでに最新だったのは失敗ではない(錆色にしない)。Copilot の CLI は版が同じでも中身を入れ替えることが
                    あるので、「何も変わっていない」とは言わず、CLI の答えとして言う(前後の中身はサーバーの補足が言う) -->
@@ -398,6 +504,27 @@
 
   {#if plan && phase !== 'done'}
     <dl class="kv">
+      {#if mp}
+        <!-- marketplace: 取得元と名前(一覧の問い合わせには無い) -->
+        {#if mp.source}
+          <dt>{t('cf.mkt.source')}</dt>
+          <dd>
+            <p>{t(`mkt.kind.${mp.source.kind}`)}</p>
+            <p><span class="path strong" translate="no">{mp.source.shown}</span></p>
+            {#if mp.source.gitRef}
+              <p class="note branch">{t('cf.mkt.ref')}<span class="path ink" translate="no">{mp.source.gitRef}</span></p>
+            {/if}
+            <p class="note">{tx(mp.source.read)}</p>
+          </dd>
+        {/if}
+        {#if mp.action !== 'list'}
+          <dt>{t('cf.mkt.name')}</dt>
+          <dd>
+            {#if mp.name}<span class="strong" translate="no">{mp.name}</span>{:else}<span class="note">{t('cf.mkt.nameUnknown')}</span>{/if}
+          </dd>
+        {/if}
+      {/if}
+
       {#if u}
         <!-- 更新: 更新元・版の前後・影響するハーネス(切り替えの「有効 → 無効」の代わり) -->
         <dt>{t('cf.upd.source')}</dt>
@@ -473,6 +600,7 @@
           <ol class="cmds">
             {#each plan.commands as c, i (i)}
               <li>
+                {#if isCheck(c)}<p class="check-head">{t('cf.mkt.check')}</p>{/if}
                 <code translate="no"><span class="prog">{c.program}</span> {c.args.join(' ')}</code>
                 <!-- 括弧・パス・ラベルを並べて描く(span の間に空白を入れない) -->
                 <p class="resolved">{t('cf.resolved')}<span class="path" translate="no">{c.resolved}</span>{#if c.runner}<span class="runner">{t('cf.runByPre')}<span class="rpath" translate="no">{c.runner}</span>{t('cf.runByPost')}</span>{/if}</p>
@@ -496,7 +624,117 @@
         </dd>
       {/if}
 
-      {#if changesShown}
+      {#if mp}
+        <!-- 書き換えるもの(すべて予想)。Copilot は、片付けうる directory の marketplace の写しもここに出す -->
+        <dt>{t('cf.mkt.writes')}</dt>
+        <dd>
+          {#if mp.writes.length}
+            <ul class="mwrites">
+              {#each mp.writes as w, i (i)}
+                <li>
+                  <p class="fhead">
+                    <span class="path strong" translate="no">{w.path}</span><span class="act"
+                      >{t(WHAT[w.change])}{t('sep.dot')}{t('cf.predicted')}</span
+                    >
+                  </p>
+                  <p class="note">{tx(w.what)}</p>
+                </li>
+              {/each}
+            </ul>
+            <p class="note">{t('cf.mkt.writesNote')}</p>
+          {:else}
+            <p class="note">{t('cf.mkt.noWrites')}</p>
+          {/if}
+          {#if mp.harness === 'copilot'}
+            {#if mp.cleanup?.length}
+              <div class="warn">
+                <Icon name="alert" size={13} />
+                <div>
+                  <p>{t('cf.mkt.cleanup')}</p>
+                  <p class="sub-head">{t('cf.upd.cleanupCopies')}</p>
+                  <ul class="plist cleanup-copies" translate="no">{#each mp.cleanup as c, i (i)}<li>{c}</li>{/each}</ul>
+                  {#if mp.cleanupMore}<p class="note">{t('cf.upd.more', { n: mp.cleanupMore })}</p>{/if}
+                </div>
+              </div>
+            {:else}
+              <p class="note">{t('cf.mkt.cleanupNone')}</p>
+            {/if}
+          {/if}
+        </dd>
+
+        {#if mPluginsShown}
+          <dt>{t(mKept ? 'cf.mkt.stay' : 'cf.mkt.uninstalled')}</dt>
+          <dd>
+            {#if mPlugins.length}
+              <ul class="mplugins">
+                {#each mPlugins as p, i (i)}
+                  <li>
+                    <span class="path strong" translate="no">{p.key}</span>
+                    {#if p.scope}<span class="note">{t(`scope.${p.scope}`)}</span>{/if}
+                    <span class="note"
+                      >{p.enabled === true ? t('cf.state.on') : p.enabled === false ? t('cf.state.off') : t('cf.mkt.noSwitch')}</span
+                    >
+                    {#if !p.installed}<span class="note">{t('cf.mkt.switchOnly')}</span>{/if}
+                    {#if p.project}<span class="path project" translate="no">{p.project}</span>{/if}
+                  </li>
+                {/each}
+              </ul>
+              {#if mPluginsMore > 0}<p class="note">{t('cf.upd.more', { n: mPluginsMore })}</p>{/if}
+            {:else}
+              <p class="note">{t('cf.mkt.noPlugins')}</p>
+            {/if}
+          </dd>
+        {/if}
+
+        {#if mp.otherProjects?.count}
+          <dt>{t('cf.mkt.otherProjects')}</dt>
+          <dd>
+            <p>{mp.otherProjects.count === 1 ? t('cf.mkt.otherOne') : t('cf.mkt.other', { n: mp.otherProjects.count })}</p>
+            <ul class="plist" translate="no">{#each mp.otherProjects.shown as p, i (i)}<li>{p}</li>{/each}</ul>
+            {#if mp.otherProjects.count > mp.otherProjects.shown.length}
+              <p class="note">{t('cf.upd.more', { n: mp.otherProjects.count - mp.otherProjects.shown.length })}</p>
+            {/if}
+          </dd>
+        {/if}
+
+        <dt>{t('cf.upd.network')}</dt>
+        <dd>
+          {#if mp.network.length}
+            <ul class="net">
+              {#each mp.network as n, i (i)}
+                <li>
+                  <span class="path strong" translate="no">{n.host}</span><span>{tx(n.what)}</span><span class="note"
+                    >{t('cf.mkt.by', { by: n.by })}</span
+                  >
+                </li>
+              {/each}
+            </ul>
+            <p class="note">{t('cf.mkt.outside')}</p>
+          {:else}
+            <p class="note">{t('cf.mkt.noNetwork')}</p>
+          {/if}
+        </dd>
+
+        {#if mCautions}
+          <dt>{t('cf.mkt.cautions')}</dt>
+          <dd>
+            {#each mComments as file, i (i)}
+              <!-- コメントは戻らないので、錆色の注意にする -->
+              <p class="warn">
+                <Icon name="alert" size={13} /><span
+                  >{t('cf.mkt.comments', { cli: HARNESS_NAME[mp.harness], file, backup: plan.backupDir })}</span
+                >
+              </p>
+            {/each}
+            <ul class="notes">
+              {#each mp.cautions as c, i (i)}<li>{tx(c)}</li>{/each}
+              {#if mApp}<li>{t('cf.mkt.appRunning', { app: HARNESS_NAME[mApp] })}</li>{/if}
+            </ul>
+          </dd>
+        {/if}
+      {/if}
+
+      {#if changesShown && !mp}
       <dt>{u || gitUndo ? t('cf.upd.changes') : t('cf.files')}</dt>
       <dd>
         {#if pu}
@@ -694,11 +932,18 @@
       <dt>{t('cf.backup')}</dt>
       <dd>
         <span class="path" translate="no">{plan.backupDir}</span>
+        {#if mp?.kept?.length}
+          <!-- CLI が書き換える前に、記録のためだけに写すファイル -->
+          <p class="note">{t('cf.mkt.kept')}</p>
+          <ul class="plist" translate="no">{#each mp.kept as k, i (i)}<li>{k}</li>{/each}</ul>
+        {/if}
         <!-- CLI の計画は自動では戻さず、戻すときも CLI を使わない。その限界をここ 1 か所で言う -->
         <!-- 更新は、戻せる範囲(full / git / none)を方法ごとにここ 1 か所で言う。git の取り消しはファイルを写さない -->
         <!-- やり直し(取り消しの記録から戻す早送り)は、git の更新と同じく reset --keep でまた取り消せる -->
         <p class="note">
-          {gitReset
+          {mp
+            ? t(mp.action === 'list' ? 'cf.mkt.undoNoneList' : 'cf.mkt.undoNone')
+            : gitReset
             ? t('cf.gitRestoreBackup')
             : gitUndo
               ? t('cf.upd.undoGit')
@@ -732,6 +977,15 @@
         {@const id = result.backupId}
         <button type="button" class="plain" onclick={() => onundo(id)}><Icon name="history" size={14} />{t('cf.undo')}</button>
       {/if}
+      <!-- marketplace は acm では戻せないので、逆の操作の確認へ進む -->
+      {#if phase === 'done' && undoAdd}
+        {@const req = undoAdd}
+        <button type="button" class="plain" onclick={() => onmarket?.(req, 'undoAdd')}>{t('cf.mkt.undoAdd')}</button>
+      {/if}
+      {#if phase === 'done' && readd}
+        {@const req = readd}
+        <button type="button" class="plain" onclick={() => onmarket?.(req, 'readd')}>{t('cf.mkt.addAgain')}</button>
+      {/if}
     {/if}
   </footer>
 </Modal>
@@ -758,6 +1012,11 @@
   }
   .status:empty {
     display: none;
+  }
+  .mono-sub {
+    font-family: var(--mono);
+    font-size: var(--fs-1);
+    overflow-wrap: anywhere;
   }
   .msg {
     padding: 10px 0 2px;
@@ -1214,6 +1473,50 @@
     border-style: dashed;
     color: var(--ink-3);
   }
+  /* ---- marketplace(段 M) ---- */
+  .check-head {
+    font-size: var(--fs-1);
+    font-weight: 800;
+    margin-bottom: 2px;
+  }
+  .mwrites,
+  .mplugins {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .mwrites li,
+  .mplugins li {
+    padding: 3px 0;
+    border-bottom: 1px solid var(--hair);
+  }
+  .mwrites li:last-child,
+  .mplugins li:last-child {
+    border-bottom: 0;
+  }
+  .mwrites .note {
+    margin-top: 0;
+  }
+  .mwrites + .note {
+    margin-top: 6px;
+  }
+  .mplugins li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 10px;
+  }
+  .mplugins .note {
+    margin-top: 0;
+  }
+  .mplugins .project {
+    flex-basis: 100%;
+    color: var(--ink-2);
+  }
+  .warn + .notes {
+    margin-top: 6px;
+  }
+
   @media (max-width: 759px) {
     .kv {
       grid-template-columns: minmax(0, 1fr);

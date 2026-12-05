@@ -14,7 +14,8 @@
     | 'refresh'
     | 'external'
     | 'history'
-    | 'update';
+    | 'update'
+    | 'manage';
   let { name, size = 16 }: { name: Name; size?: number } = $props();
 </script>
 
@@ -59,6 +60,13 @@
   {:else if name === 'update'}
     <!-- 更新を確認: 受け皿へ降りる矢印(再読み込みの丸い矢印と見分ける) -->
     <path d="M8 2.2v8" /><path d="M4.9 7.3 8 10.4l3.1-3.1" /><path d="M2.5 11.2v2.6h11v-2.6" />
+  {:else if name === 'manage'}
+    <!-- marketplace を管理: 3 本のつまみ(設定の記号。再取得の丸い矢印と見分ける) -->
+    <path d="M2 4h3M8 4h6M2 8h7M12 8h2M2 12h1M6 12h8" /><circle cx="6.5" cy="4" r="1.5" /><circle cx="10.5" cy="8" r="1.5" /><circle
+      cx="4.5"
+      cy="12"
+      r="1.5"
+    />
   {:else if name === 'lock'}
     <rect x="3" y="7" width="10" height="7" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
   {/if}

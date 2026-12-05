@@ -1,22 +1,41 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import ConfirmDialog from './ConfirmDialog.svelte';
+  import type { AddPlanned } from './MarketplaceAddForm.svelte';
+  import MarketplacesPanel, { emptyForms, type PanelFocus } from './MarketplacesPanel.svelte';
   import MarketDetail from './MarketDetail.svelte';
   import MarketFilters from './MarketFilters.svelte';
   import MarketSources from './MarketSources.svelte';
   import MarketTable from './MarketTable.svelte';
+  import { createMarketPlan } from './api';
   import { t } from './i18n.svelte';
   import {
+    MARKET_SOURCE,
+    filteredMarketplace,
+    inMarketplace,
     loadMarket,
     market,
+    marketFilter,
     matchesMarket,
     refresh,
+    reloadMarket,
     sortMarket,
     sourcesOf,
     type InstalledFilter,
     type MarketSort,
   } from './market.svelte';
   import { marketSortFor, setMarketSort } from './prefs.svelte';
-  import { MARKET_KINDS, type MarketItem, type MarketKind } from './types';
+  import {
+    HARNESS_NAME,
+    MARKET_KINDS,
+    type ApplyResult,
+    type MarketHarness,
+    type MarketItem,
+    type MarketKind,
+    type MarketPlanRequest,
+    type Marketplace,
+    type Plan,
+  } from './types';
 
   let {
     kind,
@@ -26,15 +45,22 @@
     onclearquery,
     counts: kindCounts,
     onkind,
+    onapplied,
+    onbackups,
   }: {
     kind: MarketKind;
     query: string;
     narrow: boolean;
+    /** 重ねた画面(詳細・marketplace の管理と確認)が開いている。開いた側は帯を操作できなくする */
     overlayOpen: boolean;
     onclearquery: () => void;
     /** 検索語に合う掲載の数(種類ごと)。「ほかの種類に一致」に使う */
     counts: Record<MarketKind, number>;
     onkind: (k: MarketKind) => void;
+    /** marketplace を追加・削除した(自分のものの一覧を読み直す) */
+    onapplied?: () => void;
+    /** 「バックアップを開く」(省くと確認の画面にボタンを出さない) */
+    onbackups?: () => void;
   } = $props();
 
   let origin = $state('all');
@@ -42,6 +68,207 @@
   let sort = $state<MarketSort>('name');
   let selectedId = $state<string | null>(null);
   let table: MarketTable | undefined = $state();
+  /** 幅が狭いときの、重ねた詳細 */
+  let detailOpen = $state(false);
+
+  // ---- marketplace の管理(段 M)。Modal は 1 つずつ: パネルと確認の画面は入れ替える ----
+  interface MarketConfirm {
+    req: MarketPlanRequest;
+    heading: string;
+    make: () => Promise<Plan>;
+    /** 計画を作ったときの、そのハーネスの行の名前(小文字)。もともとあった行は「追加を取り消す」の対象にしない */
+    had: Set<string>;
+    /** 適用せずに戻ったときの焦点 */
+    back: PanelFocus;
+    result?: ApplyResult;
+  }
+  let panelOpen = $state(false);
+  let panelForms = $state(emptyForms());
+  let panelFocus = $state.raw<PanelFocus>({ to: 'heading' });
+  let panelSay = $state('');
+  let reloadFailed = $state(false);
+  let mconfirm = $state.raw<MarketConfirm | null>(null);
+  const mktOpen = $derived(panelOpen || mconfirm !== null);
+  /** パネルを開いた元(閉じたら焦点を戻す) */
+  let panelOpener: HTMLElement | null = null;
+  /** 適用の直後に始めた読み直し */
+  let reloading: Promise<void> | null = null;
+  let closing = false;
+
+  $effect(() => {
+    overlayOpen = detailOpen || mktOpen;
+  });
+
+  async function reread() {
+    reloadFailed = !(await reloadMarket());
+  }
+
+  function openPanel(focus: PanelFocus) {
+    // 開くと一覧が inert になり焦点が外れるので、その前に覚える
+    panelOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panelForms = emptyForms();
+    panelFocus = focus;
+    panelSay = '';
+    reloadFailed = false;
+    panelOpen = true;
+  }
+
+  const focusManage = () => document.getElementById('mkt-manage')?.focus();
+
+  async function closePanel() {
+    panelOpen = false;
+    await tick();
+    if (panelOpener?.isConnected) panelOpener.focus();
+    else focusManage();
+  }
+
+  const namesOf = (harness: MarketHarness) =>
+    new Set(
+      (market.data.sources.find((s) => s.id === MARKET_SOURCE[harness])?.markets ?? []).map((m) => m.name.toLowerCase()),
+    );
+
+  /** 確認の画面の計画。最初は追加のフォームが作ったもの(か失敗)を使い、「確かめ直す」では作り直す */
+  function maker(req: MarketPlanRequest, first?: AddPlanned): () => Promise<Plan> {
+    let held = first;
+    return () => {
+      const f = held;
+      held = undefined;
+      if (!f) return createMarketPlan(req);
+      return f.ok ? Promise.resolve(f.plan) : Promise.reject(f.error);
+    };
+  }
+
+  function openConfirm(req: MarketPlanRequest, heading: string, back: PanelFocus, first?: AddPlanned) {
+    panelOpen = false;
+    mconfirm = { req, heading, back, make: maker(req, first), had: namesOf(req.harness) };
+  }
+
+  function planned(req: MarketPlanRequest, result: AddPlanned) {
+    if (req.action !== 'add') return;
+    const harness = HARNESS_NAME[req.harness];
+    const view = result.ok ? result.plan.market : undefined;
+    // 計画を作れなかったときは入力を出す(URL のユーザー情報は伏せる)
+    const source = view?.source?.shown ?? req.source.replace(/\/\/[^/@]*@/, '//***@');
+    const heading = view?.name
+      ? t('cf.mkt.titleAdd', { harness, name: view.name })
+      : t('cf.mkt.titleAddSource', { harness, source });
+    openConfirm(req, heading, { to: 'review', harness: req.harness }, result);
+  }
+
+  function remove(m: Marketplace) {
+    const harness = m.harness as MarketHarness;
+    openConfirm(
+      { harness, action: 'remove', marketplaceId: m.id },
+      t('cf.mkt.titleRemove', { harness: HARNESS_NAME[harness], name: m.name }),
+      { to: 'remove', harness, id: m.id },
+    );
+  }
+
+  /** Copilot への問い合わせも、確認の画面(コマンド・接続先・片付けることがある写し)を経て実行する */
+  const ask = () => openConfirm({ harness: 'copilot', action: 'list' }, t('cf.mkt.titleList'), { to: 'ask' });
+
+  function applied(c: MarketConfirm, r: ApplyResult) {
+    c.result = r;
+    // 追加できたら、フォームを閉じて入力を消す(続けて「追加を取り消す」へ進んでも残さない)
+    if (c.req.action === 'add') panelForms[c.req.harness] = { open: false, source: '', gitRef: '' };
+    reloading = reread();
+    onapplied?.();
+  }
+
+  /** 適用の後の知らせと、焦点の置き場所 */
+  function after(c: MarketConfirm, r: ApplyResult): { focus: PanelFocus; say: string } {
+    const harness = c.req.harness;
+    const out = r.outcome;
+    const name = out?.name;
+    const row: PanelFocus = { to: 'row', harness, id: out?.marketplaceId, name };
+    if (c.req.action === 'list') return { focus: { to: 'ask' }, say: t('mkt.said.listed') };
+    if (out?.kind === 'alreadyAdded') return { focus: row, say: name ? t('mkt.said.already', { name }) : '' };
+    if (c.req.action === 'add') return { focus: row, say: name ? t('mkt.said.added', { name }) : t('mkt.said.addedNoName') };
+    return { focus: { to: 'group', harness }, say: name ? t('mkt.said.removed', { name }) : '' };
+  }
+
+  /** 確認の画面を閉じて(「やめる」と、適用の後の「閉じる」)パネルへ戻る */
+  async function closeConfirm() {
+    const c = mconfirm;
+    if (!c || closing) return;
+    closing = true;
+    try {
+      const done = c.result;
+      // 適用した後は、読み直しが済んでから替える(焦点が行の間で跳ねないように)
+      if (done) await reloading;
+      if (mconfirm !== c) return;
+      const next = done ? after(c, done) : { focus: c.back, say: '' };
+      panelFocus = { ...next.focus };
+      panelSay = '';
+      mconfirm = null;
+      panelOpen = true;
+      await tick();
+      panelSay = next.say;
+      if (!done) {
+        // 適用していなくても読み直す。読み直しで焦点の要素が消えたら、置き直す
+        await reread();
+        await tick();
+        if (panelOpen && document.activeElement === document.body) panelFocus = { ...next.focus };
+      }
+    } finally {
+      closing = false;
+    }
+  }
+
+  /** 結果の画面の「追加を取り消す」「もう一度追加する」: 逆の操作の確認へ */
+  async function reverse(c: MarketConfirm, req: MarketPlanRequest, kind: 'undoAdd' | 'readd') {
+    await reloading;
+    if (mconfirm !== c) return;
+    const name = c.result?.outcome?.name ?? '';
+    const heading = t(kind === 'undoAdd' ? 'cf.mkt.titleRemove' : 'cf.mkt.titleAdd', {
+      harness: HARNESS_NAME[req.harness],
+      name,
+    });
+    mconfirm = { req, heading, back: { to: 'group', harness: req.harness }, make: maker(req), had: namesOf(req.harness) };
+  }
+
+  /** パネルと確認の画面をどちらも閉じる */
+  function dropMarket() {
+    panelOpen = false;
+    mconfirm = null;
+  }
+
+  async function toBackups() {
+    dropMarket();
+    await tick();
+    focusManage();
+    onbackups?.();
+  }
+
+  function expired() {
+    dropMarket();
+    overlayOpen = false;
+    market.load = 'auth';
+  }
+
+  /** 「掲載を見る」: パネルを閉じ、一覧をその marketplace に絞る */
+  async function show(m: Marketplace) {
+    panelOpen = false;
+    origin = marketFilter(m);
+    installed = 'all';
+    onclearquery();
+    selectedId = null;
+    await tick();
+    if (!focusFirst()) focusManage();
+  }
+
+  async function clearMarket() {
+    origin = 'all';
+    await tick();
+    if (!focusFirst()) focusManage();
+  }
+
+  /** 絞っている marketplace の行(絞っていないか、消えていれば undefined) */
+  const filterMarket = $derived(filteredMarketplace(origin));
+  // 絞っていた marketplace が一覧から消えたら(削除した後など)、絞り込みを外す
+  $effect(() => {
+    if (origin.startsWith('m:') && market.load === 'ready' && !filterMarket) origin = 'all';
+  });
 
   // 種類を変えたら、その種類に無い絞り込みと選択を戻し、並べ替えはその種類で保存したもの
   // (無いか、その種類に無い並べ替えなら名前順)にする
@@ -51,7 +278,7 @@
       lastKind = kind;
       origin = 'all';
       selectedId = null;
-      overlayOpen = false;
+      detailOpen = false;
       sort = marketSortFor(kind);
     }
   });
@@ -72,8 +299,11 @@
     for (const i of kindItems) byCat.set(i.catalog, (byCat.get(i.catalog) ?? 0) + 1);
     return [...byCat].map(([c, n]) => ({ id: `c:${c}`, label: c, count: n }));
   });
-  const inOrigin = (i: MarketItem) =>
-    origin === 'all' || (origin.startsWith('s:') ? `s:${i.source}` === origin : `c:${i.catalog}` === origin);
+  const inOrigin = (i: MarketItem) => {
+    if (origin === 'all') return true;
+    if (origin.startsWith('m:')) return !!filterMarket && inMarketplace(i, filterMarket);
+    return origin.startsWith('s:') ? `s:${i.source}` === origin : `c:${i.catalog}` === origin;
+  };
   const base = $derived(kindItems.filter((i) => inOrigin(i) && matchesMarket(i, query.trim())));
   const counts = $derived({
     all: base.length,
@@ -111,17 +341,17 @@
 
   function open(id: string) {
     selectedId = id;
-    if (narrow) overlayOpen = true;
+    if (narrow) detailOpen = true;
   }
 
   async function closeOverlay() {
-    overlayOpen = false;
+    detailOpen = false;
     await tick();
     if (selectedId) table?.focusRow(selectedId);
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && overlayOpen) {
+    if (e.key === 'Escape' && detailOpen) {
       e.preventDefault();
       closeOverlay();
     }
@@ -129,8 +359,8 @@
 
   // 幅が広がって重ねた詳細が消えたら、選んでいる行へ焦点を戻す
   $effect(() => {
-    if (!narrow && overlayOpen) {
-      overlayOpen = false;
+    if (!narrow && detailOpen) {
+      detailOpen = false;
       tick().then(() => selectedId && table?.focusRow(selectedId));
     }
   });
@@ -143,10 +373,23 @@
 
 <svelte:window {onkeydown} />
 
-<div class="work" class:solo={!narrow && !current && !pending} id="mwork" role="tabpanel" aria-labelledby="mtab-{kind}">
-  <section class="list" inert={overlayOpen} aria-busy={market.load === 'loading' || market.refreshing}>
+<div
+  class="work"
+  class:solo={!narrow && !current && !pending}
+  id="mwork"
+  role="tabpanel"
+  aria-labelledby="mtab-{kind}"
+  inert={mktOpen}
+>
+  <section class="list" inert={detailOpen} aria-busy={market.load === 'loading' || market.refreshing}>
     {#if market.load === 'ready' || (market.load === 'loading' && market.data.sources.length)}
-      <MarketSources {sources} refreshing={market.refreshing} refreshFailed={market.refreshFailed} onrefresh={refresh} />
+      <MarketSources
+        {sources}
+        refreshing={market.refreshing}
+        refreshFailed={market.refreshFailed}
+        onrefresh={refresh}
+        onmanage={(harness) => openPanel(harness ? { to: 'group', harness } : { to: 'heading' })}
+      />
     {/if}
 
     {#if market.load === 'ready' && kindItems.length > 0}
@@ -161,6 +404,8 @@
         total={kindItems.length}
         {narrow}
         {limited}
+        marketName={filterMarket?.name}
+        onclearmarket={clearMarket}
       />
     {/if}
 
@@ -227,12 +472,46 @@
         <MarketDetail item={current} onauth={() => (market.load = 'auth')} />
       {/if}
     </aside>
-  {:else if overlayOpen && current}
+  {:else if detailOpen && current}
     <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="mdetail-title">
       <MarketDetail item={current} overlay onclose={closeOverlay} onauth={() => (market.load = 'auth')} />
     </div>
   {/if}
 </div>
+
+{#if mconfirm}
+  {@const c = mconfirm}
+  <!-- 逆の操作の確認に替わったら、作り直す(前の確認の状態を持ち越さない) -->
+  {#key c}
+    <ConfirmDialog
+      heading={c.heading}
+      action="market"
+      marketAction={c.req.action}
+      make={c.make}
+      onclose={closeConfirm}
+      onapplied={(r) => applied(c, r)}
+      onmarket={(req, k) => reverse(c, req, k)}
+      canUndoAdd={(name) => !!name && !c.had.has(name.toLowerCase())}
+      onbackups={onbackups ? toBackups : undefined}
+      onauth={expired}
+    />
+  {/key}
+{:else if panelOpen}
+  <MarketplacesPanel
+    sources={market.data.sources}
+    items={market.data.items}
+    forms={panelForms}
+    focus={panelFocus}
+    say={panelSay}
+    {reloadFailed}
+    onclose={closePanel}
+    onplanned={planned}
+    onremove={remove}
+    onask={ask}
+    onshow={show}
+    onauth={expired}
+  />
+{/if}
 
 <style>
   .work {

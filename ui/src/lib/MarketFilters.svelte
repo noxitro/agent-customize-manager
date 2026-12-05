@@ -15,6 +15,8 @@
     total,
     narrow,
     limited,
+    marketName,
+    onclearmarket,
   }: {
     /** 選んだ掲載元(掲載元が 1 つの種類では、掲載先) */
     origin: string;
@@ -28,6 +30,9 @@
     narrow: boolean;
     /** 掲載元が先頭のページで打ち切ったとき(MCP Registry)。件数の後ろに範囲を添える */
     limited?: { pages: number };
+    /** marketplace の管理の「掲載を見る」で絞っているときの名前 */
+    marketName?: string;
+    onclearmarket?: () => void;
   } = $props();
 
   let open = $state(false);
@@ -89,6 +94,18 @@
       </span>
     </label>
   </div>
+
+  {#if marketName}
+    <!-- 狭い幅で絞り込みを畳んでいても、外せるように外に置く -->
+    <button
+      type="button"
+      class="applied"
+      aria-label={t('mfilter.clearMarketplace', { name: marketName })}
+      onclick={() => onclearmarket?.()}
+    >
+      <span>{t('mfilter.marketplace')}: <b translate="no">{marketName}</b></span><Icon name="close" size={12} />
+    </button>
+  {/if}
 
   <p class="sum num" aria-live="polite">
     {shown === total ? t('list.count', { shown: fmtCount(shown) }) : t('list.countOf', { total: fmtCount(total), shown: fmtCount(shown) })}{#if limited}{tail.lead}<span
@@ -189,6 +206,26 @@
     position: absolute;
     right: 6px;
     pointer-events: none;
+  }
+  .applied {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    border: 1px solid var(--rule);
+    background: var(--ink);
+    color: var(--label);
+    padding: 2px 9px;
+    font-size: var(--fs-1);
+    font-weight: 700;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  .applied span {
+    min-width: 0;
+  }
+  .applied b {
+    font-weight: 800;
   }
   .sum {
     margin-left: auto;
