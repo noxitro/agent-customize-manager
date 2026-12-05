@@ -81,6 +81,8 @@
 //   notconf  - fails: not registered (`not_configured`)
 //   perm     - fails: could not fetch, naming an address with a password
 //              (`error_permission`); Copilot's `list` shows such an address
+//   unknown  - fails for a reason of its own, naming such an address
+//              (Claude Code: `error_unknown`)
 //   hang     - never ends
 //   flood    - prints 1 MiB first
 //   extra    - also changes another key
@@ -415,6 +417,7 @@ function words() {
     'invalid',
     'notconf',
     'perm',
+    'unknown',
     'hang',
     'flood',
     'extra',
@@ -569,6 +572,7 @@ function claudeMarket() {
     invalid: ['invalid_source', () => 'Invalid marketplace source format'],
     notconf: ['not_configured', (n) => `Marketplace '${n}' not found`],
     perm: ['error_permission', () => `Failed to clone repository: Authentication failed for '${secretUrl()}'`],
+    unknown: ['error_unknown', () => `Something went wrong at '${secretUrl()}'`],
   };
   const fail = (command, how, name) => {
     const [failureCode, message] = refusals[how];
@@ -741,6 +745,7 @@ function copilotMarket() {
     invalid: () => 'Invalid marketplace source format',
     notconf: (n) => `Marketplace "${n}" not found`,
     perm: () => `Authentication failed for '${secretUrl()}'`,
+    unknown: () => `Something went wrong at '${secretUrl()}'`,
   };
   const write = (value, how) => writeJson(copilotSettings(), how === 'reorder' ? reversed(value) : value);
 
@@ -915,6 +920,7 @@ function codexMarket() {
     invalid: () => 'invalid marketplace source format; expected owner/repo, a git URL, or a local marketplace path',
     notconf: (n) => `marketplace \`${n}\` is not configured or installed`,
     perm: () => `git clone failed: Authentication failed for '${secretUrl()}'`,
+    unknown: () => `something went wrong at '${secretUrl()}'`,
   };
   // The config as LF lines without a BOM (as Codex writes it back).
   const lines = () => (readText(configFile()) || '').replace(/\r\n/g, '\n').split('\n');

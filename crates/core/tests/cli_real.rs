@@ -1,7 +1,10 @@
-//! The real `claude` and `copilot` CLIs, pointed at a fake home. These run
-//! only when chosen with `ACM_TEST_REAL_CLI=1`; a plain `cargo test` never
-//! starts them (the stand-ins of `cli_plugins.rs` and `cli_update.rs` cover
-//! the same steps).
+//! The real `claude`, `copilot` and `codex` CLIs, pointed at a fake home.
+//! These run only when chosen with `ACM_TEST_REAL_CLI=1`; a plain
+//! `cargo test` never starts them (the stand-ins of `cli_plugins.rs`,
+//! `cli_update.rs` and `cli_market.rs` cover the same steps). `codex` is
+//! taken from `PATH`; a debug test run may name the folder of another one in
+//! `ACM_TEST_CODEX_DIR` (stage M's decision M1), and without either its
+//! test is skipped.
 //!
 //! How they are kept away from the person's own files and accounts:
 //!
@@ -13,11 +16,12 @@
 //! - `gh` (Copilot starts it) is a stand-in first on `PATH` that records its
 //!   calls and gives nothing back, and the folders of the real `gh` are left
 //!   out of `PATH` (when the CLI itself is in such a folder, the test is
-//!   skipped). A test checks that the stand-in was called and that no token
-//!   reached it. Copilot 1.0.118 starts no `gh` here (1.0.114 did), so the
-//!   marketplace measurements check that no `gh` answered it instead
-//!   (`gh_stayed_away`), and the update tests that expect the call do not
-//!   pass with that version;
+//!   skipped). Copilot's tests check that no `gh` answered it
+//!   (`gh_stayed_away`: every line of its logs about `gh auth token` is a
+//!   failure), and as a positive control start `gh` the way acm would, which
+//!   must be the stand-in, without a token, with `GH_CONFIG_DIR` in the fake
+//!   home. Copilot 1.0.114 started the stand-in itself; 1.0.118 starts none
+//!   here;
 //! - the whole test folder is hashed before and after each run, and what a
 //!   CLI wrote must lie where its documented writes go: every run of a CLI
 //!   (`Real::run`), every switch and every update through acm takes the
@@ -27,9 +31,13 @@
 //! They are not offline: Claude Code connected to Anthropic's servers on
 //! every command when measured (not with
 //! `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, which acm now sets on every
-//! `claude` it starts, `update::CLAUDE_ENV`), and Copilot asks `gh` for
-//! a sign-in to github.com (without one, it connected nowhere when
-//! measured; its first start unpacks its package into the fake
+//! `claude` it starts, `update::CLAUDE_ENV`; the marketplace test records
+//! where it asks to connect through a proxy on this computer that lets
+//! nothing through), and Copilot asks `gh` for a sign-in to github.com
+//! (without one, it connected nowhere when measured; the connections of an
+//! earlier measurement may have come from the real `gh` handing it the token
+//! of the system's key store, inferred; its first start unpacks its package
+//! into the fake
 //! `%LOCALAPPDATA%/copilot/pkg`). What each run wrote, its exit code and
 //! time are printed (`--nocapture`). A CLI that is not installed is
 //! skipped. One test runs at a time.
@@ -37,16 +45,22 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 
 use acm_core::cli::{self, ChildEnv, RunLimits, RunOutput};
-use acm_core::model::Kind;
+use acm_core::market::catalogs::{self, row_id};
+use acm_core::market::manage::copilot::{plugins_in_refusal, take_answer};
+use acm_core::market::manage::{self, MarketPlanRequest};
+use acm_core::model::{HarnessId, Kind};
 use acm_core::paths::{GitPhase, Paths};
+use acm_core::safefs::SafeFs;
 use acm_core::scan;
 use acm_core::update::{self, CheckCtx, GithubBase, OutcomeKind};
 use acm_core::write::engine::{self, Hooks};
@@ -182,7 +196,13 @@ fn real(needs: &[&str]) -> Option<Real> {
         .filter(|d| !holds_gh(d))
         .collect();
     let left_out = std::env::split_paths(&original).count() - kept.len();
-    let path = std::env::join_paths(std::iter::once(gh_dir.clone()).chain(kept)).unwrap();
+    // A `codex` that is not on `PATH` (the one the Codex app ships), in a
+    // debug test run only (stage M's decision M1).
+    let codex_dir = std::env::var_os("ACM_TEST_CODEX_DIR")
+        .map(PathBuf::from)
+        .filter(|d| cfg!(debug_assertions) && needs.contains(&"codex") && !holds_gh(d));
+    let path =
+        std::env::join_paths(std::iter::once(gh_dir.clone()).chain(kept).chain(codex_dir)).unwrap();
     let paths = Paths::from_home(&home).with_cli_path(path);
     fs::create_dir_all(paths.run_dir()).unwrap();
     for name in needs {
@@ -1126,7 +1146,7 @@ fn real_copilot_cli_updates_a_plugin_in_a_fake_home() {
         switch(&r, "probe-plugin", on, COPILOT_WRITES);
     }
     r.run_dir_is_empty("copilot");
-    r.gh_was_called_without_a_token();
+    gh_stayed_away(&r);
 }
 
 /// The fake home is a git working tree: Copilot's update through acm still
@@ -1143,7 +1163,7 @@ fn real_copilot_cli_updates_in_a_home_that_is_a_git_working_tree() {
     let applied = update_with_acm(&r, "probe-plugin", COPILOT_WRITES);
     assert_eq!(applied.outcome.unwrap().kind, OutcomeKind::Updated);
     r.run_dir_is_empty("copilot");
-    r.gh_was_called_without_a_token();
+    gh_stayed_away(&r);
 }
 
 // ---- marketplaces (stage M) ------------------------------------------------------------
@@ -1451,4 +1471,547 @@ fn real_copilot_marketplace_list_in_a_git_home_skips_claudes_declaration() {
     );
     gh_stayed_away(&r);
     r.run_dir_is_empty("copilot marketplace (git home)");
+}
+
+// ---- marketplaces through acm (stage M, unit MK) --------------------------------------
+
+/// Where Codex writes in a fake home.
+const CODEX_WRITES: &[&str] = &["home/.codex/", "tmp/", "gh-bin/gh-calls.log"];
+
+/// A request planned and applied as the server does it: the plan (files
+/// only), then `engine::apply` (precheck, the CLI in `~/.acm/run` with the
+/// marketplaces' environment, verify). What it changed must lie under
+/// `allowed` or acm's backups, and is printed (the unpacked package of
+/// Copilot left aside).
+fn market_with_acm(
+    r: &Real,
+    label: &str,
+    req: &MarketPlanRequest,
+    allowed: &[&str],
+) -> engine::Applied {
+    let paths = &r.paths;
+    let before = tree(&r.root.0);
+    let p = manage::plan(paths, &scan::scan(paths), req, None)
+        .unwrap_or_else(|e| panic!("{label}: {e}"));
+    assert_eq!(before, tree(&r.root.0), "{label}: planning wrote");
+    let commands: Vec<String> = p.commands.iter().map(|c| c.args.join(" ")).collect();
+    eprintln!("== acm plan {label}: {commands:?}");
+    let started = Instant::now();
+    let applied = engine::apply(paths, &p, &Hooks::default())
+        .unwrap_or_else(|e| panic!("{label}: {e} ({e:?})"));
+    let ch = Changes::of(&before, &tree(&r.root.0));
+    eprintln!(
+        "== acm {label}: {:.1} s, outcome {:?}, notes {:?}",
+        started.elapsed().as_secs_f64(),
+        applied.outcome.as_ref().map(|o| (o.kind, o.name.clone())),
+        applied
+            .notes
+            .iter()
+            .map(|n| n.en().to_string())
+            .collect::<Vec<_>>()
+    );
+    print_changes(&ch);
+    ch.assert_within(&format!("acm's {label}"), &[allowed, ACM_WRITES].concat());
+    applied
+}
+
+/// The paths a run changed, but Copilot's unpacked package, `TEMP` and
+/// acm's backups.
+fn print_changes(ch: &Changes) {
+    let shown = |list: &[String]| -> Vec<String> {
+        list.iter()
+            .filter(|p| {
+                !p.starts_with("home/AppData/Local/copilot/pkg")
+                    && !p.starts_with("tmp/")
+                    && !p.starts_with("home/.acm/backups")
+            })
+            .take(40)
+            .cloned()
+            .collect()
+    };
+    eprintln!(
+        "   changed: + {:?} ~ {:?} - {:?}",
+        shown(&ch.added),
+        shown(&ch.changed),
+        shown(&ch.removed)
+    );
+}
+
+fn has_row(r: &Real, harness: HarnessId, name: &str) -> bool {
+    catalogs::read(&r.paths, &SafeFs::new(&r.paths), harness)
+        .into_rows()
+        .iter()
+        .any(|row| row.name == name)
+}
+
+fn add_request(harness: HarnessId, source: &Path) -> MarketPlanRequest {
+    MarketPlanRequest::Add {
+        harness,
+        source: source.to_string_lossy().into_owned(),
+        git_ref: None,
+    }
+}
+
+fn remove_request(harness: HarnessId, name: &str) -> MarketPlanRequest {
+    MarketPlanRequest::Remove {
+        harness,
+        marketplace_id: row_id(harness, name),
+    }
+}
+
+/// The JSON of a settings file of the fake home (`{}` when absent).
+fn json_file(p: &Path) -> serde_json::Value {
+    fs::read_to_string(p)
+        .ok()
+        .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// The keys of an object (names only).
+fn keys(v: &serde_json::Value) -> Vec<String> {
+    v.as_object()
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// A proxy on this computer that records where each connection asks to go
+/// and lets nothing through. What does not use the proxy variables (ssh,
+/// say) is not seen.
+struct Sink {
+    url: String,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl Sink {
+    fn start() -> Sink {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    // The method and the host only, never the headers.
+                    let mut words = text.split_whitespace();
+                    let method = words.next().unwrap_or("?").to_string();
+                    let target = words.next().unwrap_or("?");
+                    let host = target
+                        .split_once("://")
+                        .map_or(target, |(_, rest)| rest)
+                        .split('/')
+                        .next()
+                        .unwrap_or("?");
+                    log.lock().unwrap().push(format!("{method} {host}"));
+                    let _ = s.write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                });
+            }
+        });
+        Sink { url, seen }
+    }
+
+    /// `env` with the proxy variables pointing here.
+    fn on(&self, mut env: ChildEnv) -> ChildEnv {
+        for k in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
+            env.vars.push((k.to_string(), OsString::from(&self.url)));
+        }
+        env
+    }
+
+    /// The connections asked for since the last call.
+    fn take(&self) -> Vec<String> {
+        std::thread::sleep(Duration::from_millis(500));
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+}
+
+/// Claude Code: the answers of `marketplace add|list|remove` as acm gives
+/// them (and where they ask to connect with acm's variables), then acm's own
+/// addition and removal of a folder marketplace, and a removal after a
+/// plugin was installed from it (its records and `enabledPlugins` go).
+#[test]
+fn real_claude_cli_adds_and_removes_a_marketplace_in_a_fake_home() {
+    let Some(r) = real(&["claude"]) else {
+        return;
+    };
+    let claude = HarnessId::Claude;
+    let mkt = r.root.0.join("mkt");
+    claude_market(&mkt, "1.0.0");
+    let shown = mkt.to_string_lossy().into_owned();
+    let proxy = Sink::start();
+    let run = |label: &str, args: &[&str]| -> RunOutput {
+        let mut env = proxy.on(r.paths.market_cli_env("claude"));
+        env.cwd = Some(r.run_dir());
+        let (out, _, _) = r.run_with(label, "claude", args, &env, CLAUDE_WRITES);
+        eprintln!("   {label}: asked to connect: {:?}", proxy.take());
+        out
+    };
+    let add = [
+        "plugin",
+        "marketplace",
+        "add",
+        "--scope",
+        "user",
+        "--json",
+        "--",
+        shown.as_str(),
+    ];
+    let remove = [
+        "plugin",
+        "marketplace",
+        "remove",
+        "--json",
+        "--",
+        "localmkt",
+    ];
+    let out = run("marketplace add", &add);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    eprintln!("   add answered: {:?}", last_json(&out.stdout));
+    eprintln!(
+        "   known_marketplaces.json records: {}",
+        json_file(&r.paths.claude_known_marketplaces())["localmkt"]["source"]
+    );
+    let out = run(
+        "marketplace list --json",
+        &["plugin", "marketplace", "list", "--json"],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    let listed: serde_json::Value = serde_json::from_str(out.stdout.trim()).unwrap_or_default();
+    eprintln!(
+        "   list --json: keys of each entry {:?}",
+        listed
+            .as_array()
+            .map(|a| a.iter().map(keys).collect::<Vec<_>>())
+    );
+    // Known without a declaration, then added again.
+    let settings = r.paths.claude_settings();
+    let mut s = json_file(&settings);
+    if let Some(o) = s
+        .get_mut("extraKnownMarketplaces")
+        .and_then(|v| v.as_object_mut())
+    {
+        o.remove("localmkt");
+    }
+    write(&settings, &serde_json::to_string_pretty(&s).unwrap());
+    let out = run("add again, known without a declaration", &add);
+    eprintln!(
+        "   add again: exit {:?}, {:?}; declared again: {}",
+        out.code,
+        last_json(&out.stdout),
+        json_file(&settings)["extraKnownMarketplaces"]
+            .get("localmkt")
+            .is_some()
+    );
+    let out = run("marketplace remove", &remove);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    eprintln!("   remove answered: {:?}", last_json(&out.stdout));
+    assert!(
+        json_file(&r.paths.claude_known_marketplaces())
+            .get("localmkt")
+            .is_none()
+    );
+    // The positive control of the proxy: without acm's variables for
+    // `claude`.
+    let mut env = proxy.on(r.paths.cli_env());
+    env.cwd = Some(r.run_dir());
+    r.run_with(
+        "control: marketplace list without claude's variables",
+        "claude",
+        &["plugin", "marketplace", "list"],
+        &env,
+        CLAUDE_WRITES,
+    );
+    eprintln!("   control: asked to connect: {:?}", proxy.take());
+
+    // acm's own addition and removal.
+    let done = market_with_acm(
+        &r,
+        "add (folder)",
+        &add_request(claude, &mkt),
+        CLAUDE_WRITES,
+    );
+    assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Added);
+    assert!(has_row(&r, claude, "localmkt"));
+    let done = market_with_acm(
+        &r,
+        "remove",
+        &remove_request(claude, "localmkt"),
+        CLAUDE_WRITES,
+    );
+    let o = done.outcome.unwrap();
+    assert_eq!(o.kind, OutcomeKind::Removed);
+    assert!(o.readd.is_some());
+    assert!(!has_row(&r, claude, "localmkt"));
+
+    // With a plugin installed from it.
+    market_with_acm(
+        &r,
+        "add (folder, again)",
+        &add_request(claude, &mkt),
+        CLAUDE_WRITES,
+    );
+    let key = "demo@localmkt";
+    let (out, _) = r.run(
+        "setup: install",
+        "claude",
+        &["plugin", "install", key, "--scope", "user"],
+        &update::CLAUDE_ENV,
+        CLAUDE_WRITES,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(enabled_in(&r.paths, key), Some(true));
+    let p = manage::plan(
+        &r.paths,
+        &scan::scan(&r.paths),
+        &remove_request(claude, "localmkt"),
+        None,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let plugins = &p.market.as_ref().unwrap().plugins;
+    assert!(
+        plugins.iter().any(|d| d.key == key && d.installed),
+        "{plugins:?}"
+    );
+    let done = market_with_acm(
+        &r,
+        "remove with a plugin",
+        &remove_request(claude, "localmkt"),
+        CLAUDE_WRITES,
+    );
+    assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Removed);
+    let installed = json_file(&r.paths.claude_installed_plugins());
+    assert!(installed["plugins"].get(key).is_none(), "{installed}");
+    assert_eq!(enabled_in(&r.paths, key), None);
+    r.run_dir_is_empty("claude marketplace");
+    no_account_in(&r.paths);
+}
+
+/// The top of the work tree git finds from `~/.acm/run` with `env` (none
+/// when it finds none).
+fn work_tree_from_run_dir(r: &Real, mut env: ChildEnv) -> Option<String> {
+    env.cwd = Some(r.run_dir());
+    let out = cli::run(
+        "git",
+        &["rev-parse".to_string(), "--show-toplevel".to_string()],
+        &r.paths.cli_search(),
+        &env,
+        RunLimits::default(),
+    )
+    .unwrap();
+    (out.code == Some(0)).then(|| out.stdout.trim().to_string())
+}
+
+/// The fake home is a git working tree: acm's addition and removal still go
+/// to the user's scope, and git started from `~/.acm/run` with the
+/// marketplaces' environment finds no work tree (`GIT_CEILING_DIRECTORIES`).
+#[test]
+fn real_claude_cli_manages_a_marketplace_in_a_home_that_is_a_git_working_tree() {
+    let Some(r) = real(&["claude", "git"]) else {
+        return;
+    };
+    write(&r.home.join(".gitignore"), "AppData/\n");
+    r.git(&r.home, &["init", "-q"]);
+    let with = r.paths.market_cli_env("claude");
+    let mut without = with.clone();
+    without.vars.retain(|(k, _)| k != "GIT_CEILING_DIRECTORIES");
+    let (found, control) = (
+        work_tree_from_run_dir(&r, with),
+        work_tree_from_run_dir(&r, without),
+    );
+    eprintln!("   git from ~/.acm/run: with the ceiling {found:?}, without {control:?}");
+    assert!(control.is_some(), "the control found no work tree");
+    assert_eq!(found, None);
+
+    let claude = HarnessId::Claude;
+    let mkt = r.root.0.join("mkt");
+    claude_market(&mkt, "1.0.0");
+    let done = market_with_acm(
+        &r,
+        "add in a git home",
+        &add_request(claude, &mkt),
+        CLAUDE_WRITES,
+    );
+    assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Added);
+    let done = market_with_acm(
+        &r,
+        "remove in a git home",
+        &remove_request(claude, "localmkt"),
+        CLAUDE_WRITES,
+    );
+    assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Removed);
+    assert!(!r.home.join(".claude/settings.local.json").exists());
+    r.run_dir_is_empty("claude marketplace (git home)");
+}
+
+/// Copilot: what acm's addition of a folder adds to `settings.json` (key
+/// names only), its list by a plan, then, with a plugin installed from it,
+/// the refusal without `--force` and acm's removal with it.
+#[test]
+fn real_copilot_cli_adds_and_removes_a_marketplace_in_a_fake_home() {
+    let Some(r) = real(&["copilot"]) else {
+        return;
+    };
+    let copilot = HarnessId::Copilot;
+    fs::create_dir_all(r.paths.copilot_dir()).unwrap();
+    let settings = r.paths.copilot_settings();
+    write(&settings, "{\n  \"theme\": \"dark\"\n}\n");
+    let dmkt = r.root.0.join("dirmkt");
+    copilot_market(&dmkt, "dirmkt", "dplug", "0.1.0");
+    let before = keys(&json_file(&settings));
+    let done = market_with_acm(
+        &r,
+        "add (folder)",
+        &add_request(copilot, &dmkt),
+        COPILOT_WRITES,
+    );
+    assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Added);
+    let after = json_file(&settings);
+    eprintln!(
+        "   settings.json keys before {before:?}, after {:?}; extraKnownMarketplaces {:?}, entry keys {:?}",
+        keys(&after),
+        keys(&after["extraKnownMarketplaces"]),
+        keys(&after["extraKnownMarketplaces"]["dirmkt"])
+    );
+    assert_eq!(after["theme"], "dark");
+
+    let done = market_with_acm(
+        &r,
+        "list",
+        &MarketPlanRequest::List { harness: copilot },
+        COPILOT_WRITES,
+    );
+    assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Listed);
+    let list = take_answer(&r.paths)
+        .expect("an answer")
+        .result
+        .unwrap_or_else(|why| panic!("{}", why.en()));
+    eprintln!(
+        "   list: {:?}",
+        list.iter()
+            .map(|l| (&l.name, l.is_default))
+            .collect::<Vec<_>>()
+    );
+    assert!(list.iter().any(|l| l.name == "dirmkt"));
+
+    let out = copilot_market_command(&r, "setup: install", &["plugin", "install", "dplug@dirmkt"]);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    eprintln!(
+        "   the install made a copy under installed-plugins: {}",
+        r.paths
+            .copilot_installed_plugins()
+            .join("dirmkt/dplug")
+            .exists()
+    );
+    let out = copilot_market_command(
+        &r,
+        "remove without --force",
+        &["plugin", "marketplace", "remove", "dirmkt"],
+    );
+    let printed = format!("{}\n{}", out.stderr, out.stdout);
+    let refused = plugins_in_refusal(&printed);
+    eprintln!("   refused for {refused:?} (exit {:?})", out.code);
+    assert_ne!(out.code, Some(0), "{out:?}");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(has_row(&r, copilot, "dirmkt"));
+
+    let p = manage::plan(
+        &r.paths,
+        &scan::scan(&r.paths),
+        &remove_request(copilot, "dirmkt"),
+        None,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(p.market.as_ref().unwrap().force);
+    let done = market_with_acm(
+        &r,
+        "remove with --force",
+        &remove_request(copilot, "dirmkt"),
+        COPILOT_WRITES,
+    );
+    assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Removed);
+    let after = json_file(&settings);
+    assert!(!has_row(&r, copilot, "dirmkt"), "{:?}", keys(&after));
+    assert!(after["enabledPlugins"].get("dplug@dirmkt").is_none());
+    gh_stayed_away(&r);
+    r.run_dir_is_empty("copilot marketplace (add and remove)");
+}
+
+/// The fake home is a git working tree: acm's addition and removal of a
+/// folder marketplace by Copilot write only its own places.
+#[test]
+fn real_copilot_cli_manages_a_marketplace_in_a_home_that_is_a_git_working_tree() {
+    let Some(r) = real(&["copilot", "git"]) else {
+        return;
+    };
+    write(&r.home.join(".gitignore"), "AppData/\n");
+    r.git(&r.home, &["init", "-q"]);
+    let copilot = HarnessId::Copilot;
+    fs::create_dir_all(r.paths.copilot_dir()).unwrap();
+    let dmkt = r.root.0.join("dirmkt");
+    copilot_market(&dmkt, "dirmkt", "dplug", "0.1.0");
+    let done = market_with_acm(
+        &r,
+        "add in a git home",
+        &add_request(copilot, &dmkt),
+        COPILOT_WRITES,
+    );
+    assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Added);
+    let done = market_with_acm(
+        &r,
+        "remove in a git home",
+        &remove_request(copilot, "dirmkt"),
+        COPILOT_WRITES,
+    );
+    assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Removed);
+    assert!(!r.home.join(".github").exists());
+    gh_stayed_away(&r);
+    r.run_dir_is_empty("copilot marketplace (git home)");
+}
+
+/// Codex (when there is one, see the module docs): acm's addition and
+/// removal of a folder marketplace, what they do to a `config.toml` with a
+/// BOM and CRLF, and the answer to a second addition.
+#[test]
+fn real_codex_cli_adds_and_removes_a_marketplace_in_a_fake_home() {
+    let Some(r) = real(&["codex"]) else {
+        return;
+    };
+    let codex = HarnessId::Codex;
+    let config = r.paths.codex_config();
+    write(&config, "\u{feff}# mine\r\nmodel = \"x\"\r\n");
+    let mkt = r.root.0.join("cxmkt");
+    write(
+        &mkt.join(".agents/plugins/marketplace.json"),
+        r#"{"name":"cxmkt","plugins":[]}"#,
+    );
+    let done = market_with_acm(&r, "add (folder)", &add_request(codex, &mkt), CODEX_WRITES);
+    assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Added);
+    let text = fs::read(&config).unwrap();
+    eprintln!(
+        "   config.toml after the addition: BOM {}, CR {}, comment kept {}",
+        text.starts_with(&[0xEF, 0xBB, 0xBF]),
+        text.contains(&b'\r'),
+        String::from_utf8_lossy(&text).contains("# mine")
+    );
+    let shown = mkt.to_string_lossy().into_owned();
+    let mut env = r.paths.market_cli_env("codex");
+    env.cwd = Some(r.run_dir());
+    let (out, _, _) = r.run_with(
+        "add again",
+        "codex",
+        &["plugin", "marketplace", "add", &shown, "--json"],
+        &env,
+        CODEX_WRITES,
+    );
+    eprintln!("   add again: exit {:?}", out.code);
+    let done = market_with_acm(&r, "remove", &remove_request(codex, "cxmkt"), CODEX_WRITES);
+    assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Removed);
+    assert!(!has_row(&r, codex, "cxmkt"));
+    r.run_dir_is_empty("codex marketplace");
 }
