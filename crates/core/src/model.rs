@@ -368,6 +368,10 @@ pub enum MarketCode {
     /// relative path, a URL with user information, ...).
     #[serde(rename = "market_source_invalid")]
     SourceInvalid,
+    /// The branch or tag is not one acm passes along, or the source takes
+    /// none (the error belongs to that field of the form).
+    #[serde(rename = "market_ref_invalid")]
+    RefInvalid,
     /// The marketplace's name is not one acm passes to the CLI.
     #[serde(rename = "market_name_invalid")]
     NameInvalid,
@@ -389,8 +393,9 @@ pub enum MarketCode {
 }
 
 impl MarketCode {
-    pub const ALL: [MarketCode; 7] = [
+    pub const ALL: [MarketCode; 8] = [
         MarketCode::SourceInvalid,
+        MarketCode::RefInvalid,
         MarketCode::NameInvalid,
         MarketCode::Reserved,
         MarketCode::Exists,
@@ -403,6 +408,7 @@ impl MarketCode {
     pub fn as_str(self) -> &'static str {
         match self {
             MarketCode::SourceInvalid => "market_source_invalid",
+            MarketCode::RefInvalid => "market_ref_invalid",
             MarketCode::NameInvalid => "market_name_invalid",
             MarketCode::Reserved => "market_reserved",
             MarketCode::Exists => "market_exists",

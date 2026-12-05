@@ -304,7 +304,9 @@ fn info(action: MarketAction, name: &str, source: MarketplaceSource) -> MarketPl
         network: Vec::new(),
         cautions: Vec::new(),
         cleanup: Vec::new(),
+        cleanup_entries: Vec::new(),
         comments_lost: Vec::new(),
+        no_readd: None,
     }
 }
 
@@ -451,8 +453,17 @@ fn plan_add(
         force: false,
         removed: Vec::new(),
     };
+    // Every name there is: an addition is offered for undoing only when
+    // there was none of its name (stage M's decision P1-5).
+    let listed = catalogs::read(paths, &fs, HARNESS)
+        .into_rows()
+        .into_iter()
+        .map(|r| r.facts.key)
+        .chain(config.iter().flat_map(registered).map(str::to_string))
+        .collect();
     let args = add_args(&spec);
-    let expected = expect(paths, MarketAction::Add, name, Some(spec));
+    let mut expected = expect(paths, MarketAction::Add, name, Some(spec));
+    expected.listed = listed;
     let cmd = command(paths, args, expected, "", ADD_TIMEOUT)?;
     Ok(build(paths, subject, cmd, market))
 }
@@ -498,6 +509,10 @@ fn plan_remove(paths: &Paths, cli: CliState, id: &str) -> Result<Plan, WriteErro
     let git = entry.get("source_type").and_then(toml::Value::as_str) == Some("git");
 
     let mut market = info(MarketAction::Remove, &name, row.source.clone());
+    if readd.is_none() {
+        let file = shown(paths, &paths.codex_config());
+        market.no_readd = Some(words::plan::cannot_add_back(Some(&file)));
+    }
     market.writes.push(write_of(
         paths.codex_config(),
         words::plan::codex_config_removed(&name),
@@ -815,7 +830,19 @@ fn verify_add(
     } else {
         OutcomeKind::Added
     };
-    Ok(verified(kind, name, None))
+    let mut v = verified(kind, name, None);
+    // No id when there was something of this name before (another case, the
+    // personal marketplace): nothing offers undoing then (P1-5).
+    let had = registered(&after.before)
+        .chain(m.listed.iter().map(String::as_str))
+        .any(|n| n.eq_ignore_ascii_case(name));
+    if had
+        && let Some(o) = v.outcome.as_mut()
+        && o.kind == OutcomeKind::Added
+    {
+        o.marketplace_id = None;
+    }
+    Ok(v)
 }
 
 fn verify_remove(paths: &Paths, m: &MarketExpect, after: &After) -> Result<Verified, WriteError> {

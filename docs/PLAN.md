@@ -901,9 +901,9 @@ Claude Code・Copilot・Codex の marketplace の登録を、ハーネスごと�
 ### 実装の要点
 
 - **読み取り**(`market/catalogs.rs`。通信も起動もしない): 行は名前・取得元・状態・プラグイン数・導入数・所有者・最終取得とその根拠・自動更新・既定と組み込みの印・削除できるか(できなければ理由と手で打つコマンド)。`GET /api/market` の応答の、プラグインの掲載元ごとの `markets` に載せる(別の経路は作らない)。状態は `ok`・`stale`・`notFetched`・`inaccessible`・`missing`・`invalid`・`unsupported`・`networkPath`・`off`。探索の掲載もこの読み取りを通る。
-- **入力の検査**(`market/manage/source.rs`。サーバーが正で、画面は軽い先読みだけ): `owner/repo`(`#ref` も)、`https://` の URL、この PC の絶対パス(Claude Code は `marketplace.json` の形の `.json` ファイルも)。ssh・scp の形、`file://`、ユーザー情報やクエリのある URL、ネットワーク上の場所、`#` を含む手元のパスは断る。手元の取得元は manifest を読み、名前の規則・予約名・登録済みかを確かめる。
+- **入力の検査**(`market/manage/source.rs`。サーバーが正で、画面は軽い先読みだけ): `owner/repo`(`#ref` も)、`https://` の URL、この PC の絶対パス(Claude Code は `marketplace.json` の形の `.json` ファイルも)。ssh・scp の形、`file://`、ユーザー情報やクエリのある URL、ネットワーク上の場所、`#` を含む手元のパスは断る。入力の検査は CLI や設定を見るより先に行う(取得元にトークンがあれば、ほかの失敗があってもフォームで断り、確認の画面の見出しには入力を出さない)。ブランチ・タグの誤りは別のコード(`market_ref_invalid`)で、画面はその欄の下に出す。手元の取得元は manifest を読み、名前の規則・予約名・登録済みかを確かめる。
 - **計画と適用**(`market/manage/{claude,copilot,codex}.rs` と `write/engine.rs`): `POST /api/market/plans {harness, action: add | remove | list}` → `POST /api/plans/{id}/apply`。コマンドはシェルを通さず 1 引数ずつ、作業フォルダー `~/.acm/run`(実行の前に、実のフォルダーで、リンクでなく、空であることを確かめる。後で空でなければ注意にする)で、環境は `Paths::market_cli_env`。時間切れは追加 180 秒・削除 90 秒・一覧 45 秒。適用の直前に行を読み直し、違えば何も起動せずに `stale`。
-- **記録と戻せないこと**: 適用の前に `kept`(記録のための写し)を `~/.acm/backups/<id>/` に写す。Claude Code の追加は `settings.json` と `known_marketplaces.json`、削除はさらに `installed_plugins.json`。Copilot は `settings.json`、Codex は `config.toml`。戻すことは断り(`not_restorable`。段 1 の定義を使う)、結果の画面が逆の操作を出す。「追加を取り消す」は、計画のときにその名前の行が無く(Copilot は問い合わせの結果にも無く)、実行の後にできたときだけ。「もう一度追加する」は、記録した取得元が入力の検査を通るときだけ。
+- **記録と戻せないこと**: 適用の前に `kept`(記録のための写し)を `~/.acm/backups/<id>/` に写す。Claude Code の追加は `settings.json` と `known_marketplaces.json`、削除はさらに `installed_plugins.json`。Copilot は `settings.json`、Codex は `config.toml`。戻すことは断り(`not_restorable`。段 1 の定義を使う)、結果の画面が逆の操作を出す。「追加を取り消す」は、計画のときにその名前の行が無く(Copilot は問い合わせの結果にも無く。大文字小文字は区別せず、宣言だけの行や Codex の個人の marketplace も数える)、実行の後にできたときだけ(それ以外は結果に行の id を付けない)。「もう一度追加する」は、記録した取得元が入力の検査を通るときだけで、通らない削除の確認の画面は、逆の操作を勧めずに取得元を控えるよう言う。
 - **Copilot の一覧の問い合わせ**: `copilot plugin marketplace list --json` も計画にする。結果はメモリに 10 分持ち(`COPILOT_LIST_TTL`)、Copilot の行に重ねる。Copilot の CLI を動かしたすべての適用(切り替え・更新を含む)の後に捨てる。一覧にだけある行(`cliOnly`)の削除は、下の条件のときだけ出す。
 - **画面**: 探索の Plugins の「marketplace を管理」と、掲載元の行の「管理」から開くパネル。行から「掲載を見る」でその marketplace の掲載だけに絞る(0 件ならボタンを出さない)。細部は `DESIGN.md`。
 
@@ -960,6 +960,18 @@ Claude Code・Copilot・Codex の marketplace の登録を、ハーネスごと�
 - **失敗の後**: 時間切れで残りうるもの(Codex の `.tmp/marketplaces/.staging` と `.staging.lock`、Copilot の `.copilot-clone-*` と `*.lock`)の場所を失敗の文に出す。
 - **伏せ字**: CLI の出力の要約・失敗の文・`list --json` の `source` は、画面・manifest・ログに出す前に `mask_url` を通す。
 
+### 審査の指摘を直した後に変えたこと
+
+- 同じ名前がもともとあった追加(宣言だけ・別の取得元からの置き換え・個人の marketplace)は、結果に行の id を付けず、「追加を取り消す」を出さない。
+- Copilot の確認の画面は、片付けうる写しに加えて、`enabledPlugins` の外れうる項目も並べる(削除で外れる分は「外れるプラグイン」の側)。
+- acm の入力の検査が受け付けない取得元の削除は、確認の画面に追加し直せないことと、元の記録のあるファイルを出す。結果の画面の「外れたプラグインは戻りません」は、追加し直せるかに関係なく出す。
+- 削除できない行は、理由 → 手で外す手順かコマンド → コマンドの注意、の順に 1 つの箱に出す(`byHand`・`caution` の欄)。
+- 行が 0 件の群は、同じ注記を 2 回出さず、ハーネスの注記があれば「登録された marketplace はありません」を重ねない。manifest を読んでいない行は、所有者と件数を「読んでいないため」と言う。
+- Copilot が依存を理由に断った失敗は、名前を一覧に 1 回だけ出し、計画の「外れるプラグイン」の段は出さない。
+- `--force` の前の数え直しで止めた失敗には、「何も書いていません」を足さない(コマンドを実行し、写しも作った後のため)。
+- バックアップの id の末尾 6 桁の先頭 3 桁を秒の中のミリ秒にした(形は同じ。同じ秒の記録も時刻の順に並ぶ)。
+- app の経路のテストの接続の中断(Windows の 10053)は、本文を読まない経路にテストが本文を送っていたのが原因で、画面と同じく本文なしで送る形に直した。
+
 ### 手で打つコマンドの形・予約名
 
 - Claude Code(削除): `New-Item -ItemType Directory -Force $HOME\.acm\run | Out-Null; Push-Location $HOME\.acm\run -ErrorAction Stop; claude plugin marketplace remove -- <名前>; Pop-Location`。「プロジェクトのフォルダーの中で打つと、そのプロジェクトの設定も消えます」と添える。
@@ -1012,11 +1024,11 @@ Claude Code・Copilot・Codex の marketplace の登録を、ハーネスごと�
 | P4b の切り替えと P5d の更新の写しの片付け | marketplace のコマンドと同じく起こりうる(1.0.118 の測定では起きなかったが、版で変わりうる)。P5d の確認の画面は予告する。P4b の切り替えは予告しない |
 | `cliOnly` の削除の条件 4 番目 | 上の実測の限界のとおり、Copilot がプロジェクトの設定を読む場合の振る舞いは区別できていない |
 | 取りに行って 404 だった marketplace | 24 時間、取り直さない(「再取得」で捨てる) |
-| Codex の時間切れの後のロック | 残りうる場所は文に出すが、次の `add` がそこで止まるかは測っていない |
+| Copilot と Codex の時間切れの後のロック | 残りうる場所は文に出すが、次の `add` がそこで止まるかは、どちらも未測定 |
+| Claude Code の保存した選択肢(`pluginConfigs`) | 削除で消えることがある、と確認の画面に出し、消えても失敗にしない(その marketplace のプラグインの項目だけ)。本物の CLI が消すかと消し方は、`userConfig` を持つプラグインでは測っていない(代役の形は推測。`cli_real.rs` にその場合は無い) |
 | Codex の system・managed・project の層、claude.ai から同期した marketplace、Copilot の組織・Team の登録 | 読まない(行や注記で言う) |
-| 同じ秒の記録の並び | バックアップの id は秒までの日時と乱数なので、続けて実行した追加と削除が同じ秒になると、一覧の並びは決まらない(段 1 からの弱点。テストは並びに頼らない形に直した) |
 | 実 HOME のカナリア(M7) | 行っていない(利用者の許可が要る) |
-| app の経路のテストの接続の中断 | `market_manage_api.rs` が一度だけ Windows の 10053(接続の中断)で落ちた。続けて 30 回と全体の 2 回では起きていない。原因は分かっていない |
+| 通信の代役のテストの時間切れ | `market_http.rs` の `etag_gives_304_not_modified` と `the_cache_reuses_a_list_for_a_while_and_keeps_its_failure` が、まれに「request lacked If-None-Match」で落ちると報告された。単独で 60 回の実行では再現せず、原因は分かっていない |
 | 画面の `/impeccable audit` と web-design-guidelines の照合 | この段の実装では行っていない(審査の回で行う) |
 | JS の大きさの目安 | gzip 後 94.09 kB で、80KB の目安を超えた(段 M の前は 77.36 kB)。画面の辞書とパネル・確認の画面の分。分割するか目安を改めるかは決めていない |
 | 段 M の前の読み取りの誤り | 段 1 の更新の確認は、Claude Code の url・file・`path` 欄の marketplace の写しを読み損ねていた。段 M の `market::catalogs::locate` で直した |

@@ -77,8 +77,12 @@ pub fn plan(
         MarketPlanRequest::Add {
             source, git_ref, ..
         } => {
+            // The input first: a source that carries a token is refused in
+            // the add form, whatever else keeps the plan from being made.
+            let fs = SafeFs::new(paths);
+            let spec = source::parse(paths, &fs, HarnessId::Claude, source, git_ref.as_deref())?;
             cli_ready(scan)?;
-            plan_add(paths, source, git_ref.as_deref())
+            plan_add(paths, &fs, spec)
         }
         MarketPlanRequest::Remove { marketplace_id, .. } => {
             cli_ready(scan)?;
@@ -102,15 +106,21 @@ fn cli_ready(scan: &AssetsResponse) -> Result<(), WriteError> {
     }
 }
 
-fn plan_add(paths: &Paths, typed: &str, git_ref: Option<&str>) -> Result<Plan, WriteError> {
-    let fs = SafeFs::new(paths);
-    let spec = source::parse(paths, &fs, HarnessId::Claude, typed, git_ref)?;
-    let files = Files::read(paths, &fs)?;
+fn plan_add(paths: &Paths, fs: &SafeFs, spec: SourceSpec) -> Result<Plan, WriteError> {
+    let files = Files::read(paths, fs)?;
     // A local source's name is known now; a remote one's is the CLI's.
     let name = spec.name().map(str::to_string);
     if let Some(name) = &name {
         source::check_unregistered(name, files.registered())?;
     }
+    // Every name there is: an addition is offered for undoing only when
+    // there was none of its name (stage M's decision P1-5).
+    let listed = catalogs::read(paths, fs, HarnessId::Claude)
+        .into_rows()
+        .into_iter()
+        .map(|row| row.facts.key)
+        .chain(files.registered().map(str::to_string))
+        .collect();
     let kept = vec![paths.claude_settings(), paths.claude_known_marketplaces()];
     let expect = MarketExpect {
         harness: HarnessId::Claude,
@@ -124,7 +134,7 @@ fn plan_add(paths: &Paths, typed: &str, git_ref: Option<&str>) -> Result<Plan, W
         gone: Vec::new(),
         watched: watched(paths),
         cleanup: Vec::new(),
-        listed: Vec::new(),
+        listed,
     };
     let info = MarketPlanInfo {
         harness: HarnessId::Claude,
@@ -145,7 +155,9 @@ fn plan_add(paths: &Paths, typed: &str, git_ref: Option<&str>) -> Result<Plan, W
         network: add_network(&spec),
         cautions: Vec::new(),
         cleanup: Vec::new(),
+        cleanup_entries: Vec::new(),
         comments_lost: Vec::new(),
+        no_readd: None,
     };
     let subject = MarketSubject {
         harness: HarnessId::Claude,
@@ -197,6 +209,9 @@ fn plan_remove(paths: &Paths, id: &str) -> Result<Plan, WriteError> {
     });
     let gone = row.facts.gone.clone();
     let kept = watched(paths);
+    let no_readd = spec
+        .is_none()
+        .then(|| say::cannot_add_back(Some(&shown(paths, &paths.claude_known_marketplaces()))));
     let expect = MarketExpect {
         harness: HarnessId::Claude,
         action: MarketAction::Remove,
@@ -227,7 +242,9 @@ fn plan_remove(paths: &Paths, id: &str) -> Result<Plan, WriteError> {
         // No fetch, and no telemetry either (`crate::update::CLAUDE_ENV`).
         network: Vec::new(),
         cleanup: Vec::new(),
+        cleanup_entries: Vec::new(),
         comments_lost: Vec::new(),
+        no_readd,
     };
     let mut removed: Vec<String> = dependents.iter().map(|d| d.key.clone()).collect();
     removed.dedup();
@@ -415,9 +432,15 @@ fn remove_writes(
         WriteChange::Edit,
     )];
     if files.declaration(name).is_some() || dependents.iter().any(|d| d.enabled.is_some()) {
+        let mut what = say::claude_settings_removed(name);
+        if files.has_saved_options(name) {
+            what = Text::sentences([&what, &say::claude_options_removed(name)]);
+        }
+        out.push(write_of(paths.claude_settings(), what, WriteChange::Edit));
+    } else if files.has_saved_options(name) {
         out.push(write_of(
             paths.claude_settings(),
-            say::claude_settings_removed(name),
+            say::claude_options_removed(name),
             WriteChange::Edit,
         ));
     }
@@ -696,6 +719,15 @@ impl Files {
             .map(|(_, v)| v)
     }
 
+    /// Whether the user's `settings.json` holds saved options of a plugin of
+    /// `name` (`pluginConfigs["plugin@name"]`).
+    fn has_saved_options(&self, name: &str) -> bool {
+        self.settings
+            .get("pluginConfigs")
+            .and_then(Value::as_object)
+            .is_some_and(|c| c.keys().any(|k| of_market(k, name)))
+    }
+
     /// What a removal of `name` takes along: the records of its plugins in
     /// `installed_plugins.json`, and the user's `enabledPlugins` entries of
     /// plugins of it (on or off, installed or not).
@@ -820,6 +852,46 @@ fn take_out(m: &mut Map<String, Value>, field: &str, drop: &dyn Fn(&str) -> bool
     if holder.is_empty() {
         m.shift_remove(field);
     }
+}
+
+/// `true` when `after` is `before` with nothing but members of objects taken
+/// out.
+fn only_taken_out(before: &Value, after: &Value) -> bool {
+    match (before, after) {
+        (Value::Object(b), Value::Object(a)) => a
+            .iter()
+            .all(|(k, v)| b.get(k).is_some_and(|was| only_taken_out(was, v))),
+        _ => before == after,
+    }
+}
+
+/// Lets go what a removal of `market` may take of the saved options (the
+/// confirmation says they may be deleted): `pluginConfigs` entries of its
+/// plugins that are gone, or lack some of what they held. Applied to both
+/// states before [`other_changes`] compares them; anything added or changed,
+/// and every entry of another marketplace, still counts.
+fn forget_saved_options(before: &mut Files, after: &mut Files, market: &str) {
+    const FIELD: &str = "pluginConfigs";
+    let Some(held) = before.settings.get(FIELD).and_then(Value::as_object) else {
+        return;
+    };
+    let left = after.settings.get(FIELD).and_then(Value::as_object);
+    let allowed: Vec<String> = held
+        .iter()
+        .filter(|(k, was)| {
+            of_market(k, market)
+                && left
+                    .and_then(|o| o.get(k.as_str()))
+                    .is_none_or(|now| only_taken_out(was, now))
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    if allowed.is_empty() {
+        return;
+    }
+    let drop = |k: &str| allowed.iter().any(|a| a == k);
+    take_out(&mut before.settings, FIELD, &drop);
+    take_out(&mut after.settings, FIELD, &drop);
 }
 
 /// The first of the three files in which something else than the entries of
@@ -1114,6 +1186,13 @@ fn verify_add(
         .into_rows()
         .into_iter()
         .find(|row| row.facts.key == name);
+    // There was something of this name (the same source or another one):
+    // removing the row would not undo this run, so an addition gets no id and
+    // nothing offers that (stage M's decision P1-5).
+    let had = was
+        .registered()
+        .chain(m.listed.iter().map(String::as_str))
+        .any(|n| n.eq_ignore_ascii_case(name));
     // A success has no caution of its own (the screen says it): only what
     // changed besides is noted, as for the other harnesses.
     let kind = if already {
@@ -1131,9 +1210,8 @@ fn verify_add(
             from: None,
             to: None,
             name: Some(name.to_string()),
-            marketplace_id: Some(
-                row.map_or_else(|| catalogs::row_id(HarnessId::Claude, name), |r| r.id),
-            ),
+            marketplace_id: (already || !had)
+                .then(|| row.map_or_else(|| catalogs::row_id(HarnessId::Claude, name), |r| r.id)),
             readd: None,
         }),
         checks_not_needed: false,
@@ -1153,8 +1231,8 @@ fn verify_remove(
     // The files say what was removed; the answer only that it ended well.
     answer(paths, out)?;
     let fs = SafeFs::new(paths);
-    let was = Files::before(paths, before)?;
-    let now = Files::after(paths, &fs)?;
+    let mut was = Files::before(paths, before)?;
+    let mut now = Files::after(paths, &fs)?;
     let left = |p: PathBuf| {
         let p = shown(paths, &p);
         cli_error("cli_failed", fail::still_recorded(&p, name))
@@ -1169,6 +1247,7 @@ fn verify_remove(
     if now.declaration(name).is_some() || !remaining.is_empty() {
         return Err(left(paths.claude_settings()));
     }
+    forget_saved_options(&mut was, &mut now, name);
     let mine = |k: &str| k.eq_ignore_ascii_case(name);
     let plugin = |k: &str| of_market(k, name);
     if let Some(p) = other_changes(paths, &was, &now, &mine, &plugin) {

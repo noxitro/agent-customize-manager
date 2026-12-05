@@ -399,10 +399,17 @@ pub struct Marketplace {
     /// Why it cannot be removed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<Text>,
+    /// How to take it out by hand, where there is no command for it (shown
+    /// under the reason).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by_hand: Option<Text>,
     /// A command to run yourself (never translated; one PowerShell runs,
     /// with `$HOME` instead of `~`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manual: Option<String>,
+    /// What to watch out for with `manual` (shown under it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caution: Option<Text>,
     /// Problems and notes about this row (without its name in front).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<Text>,

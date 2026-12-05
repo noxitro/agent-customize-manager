@@ -510,7 +510,9 @@ mod tests {
             cli_listed: None,
             removable: false,
             reason: None,
+            by_hand: None,
             manual: None,
+            caution: None,
             messages: Vec::new(),
             facts: MarketFacts::default(),
         }

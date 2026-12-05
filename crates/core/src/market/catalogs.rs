@@ -439,7 +439,9 @@ fn new_row(
         cli_listed: None,
         removable: false,
         reason: None,
+        by_hand: None,
         manual: None,
+        caution: None,
         messages: Vec::new(),
         facts: MarketFacts {
             key: key.to_string(),
@@ -573,7 +575,9 @@ fn settle(rows: &mut [&mut Marketplace]) {
     for m in rows.iter_mut() {
         if registered(m) && names.get(&m.name.to_lowercase()).is_some_and(|n| *n > 1) {
             m.removable = false;
+            m.by_hand = None;
             m.manual = None;
+            m.caution = None;
             m.reason = Some(words::row::same_name_other_case());
         }
         let mut n = 1;
@@ -944,7 +948,7 @@ fn claude_removal(c: &mut CatalogRead, records: &ClaudeRecords) {
     } else if c.row.installed.project + c.row.installed.local > 0 {
         c.refuse(words::reason::project_installs());
         c.row.manual = Some(words::manual::claude_remove(&name));
-        c.row.messages.push(words::reason::project_folder_warning());
+        c.row.caution = Some(words::reason::project_folder_warning());
     } else {
         c.row.removable = true;
     }
@@ -966,8 +970,10 @@ fn claude_declared(r: &Reader<'_>, alias: &str, entry: &Value) -> CatalogRead {
     c.row.facts.records.push(r.paths.claude_settings());
     c.refuse(words::row::declared_only_reason());
     c.say(words::row::declared_only(), false, false);
-    let by_hand = words::row::declared_only_by_hand("~/.claude/settings.json", &c.row.name);
-    c.row.messages.push(by_hand);
+    c.row.by_hand = Some(words::row::declared_only_by_hand(
+        "~/.claude/settings.json",
+        &c.row.name,
+    ));
     c
 }
 
@@ -1591,7 +1597,9 @@ fn make_default(m: &mut Marketplace) {
     m.layer = MarketplaceLayer::Default;
     m.default = true;
     m.removable = false;
+    m.by_hand = None;
     m.manual = None;
+    m.caution = None;
     m.reason = Some(default_reason(HarnessId::Copilot));
 }
 

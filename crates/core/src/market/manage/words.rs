@@ -369,11 +369,12 @@ pub mod row {
         )
     }
 
-    /// Why a declaration only cannot be removed.
+    /// Why a declaration only cannot be removed (the row's message says
+    /// that it is one).
     pub fn declared_only_reason() -> Text {
         text!(
-            "設定で宣言されているだけで、Claude Code はまだ取得していないため、CLI では削除できません",
-            "It is only declared in the settings and Claude Code has not fetched it yet, so the CLI cannot remove it"
+            "取得していないため、CLI では削除できません",
+            "It has not been fetched, so the CLI cannot remove it"
         )
     }
 
@@ -762,6 +763,15 @@ pub mod plan {
         )
     }
 
+    /// Saved options of the plugins (`pluginConfigs` of `settings.json`).
+    pub fn claude_options_removed(name: &str) -> Text {
+        text!(
+            "{name} のプラグインの保存した選択肢(pluginConfigs)が消えることがあります",
+            "The saved options (pluginConfigs) of the plugins of {name} may be deleted",
+            name = one(name),
+        )
+    }
+
     pub fn claude_installed_removed(name: &str) -> Text {
         text!(
             "{name} から入れたプラグインの記録を消します",
@@ -1033,6 +1043,27 @@ pub mod plan {
         )
     }
 
+    /// A removal acm cannot reverse: the recorded source does not pass its
+    /// input check. `kept`: the copied file that holds the record (`None`:
+    /// no file acm copies holds it).
+    pub fn cannot_add_back(kept: Option<&str>) -> Text {
+        let said = text!(
+            "記録された取得元を acm の入力の検査が受け付けないため、acm からは追加し直せません。戻すときのために、削除の前に取得元を控えてください",
+            "acm cannot add it again because its input check does not accept the recorded source. Note the source down before removing it, to put it back"
+        );
+        match kept {
+            Some(p) => {
+                let at = text!(
+                    "元の記録は、バックアップに写す {p} にもあります",
+                    "The record is also in {p}, which is copied to the backup",
+                    p = one(p),
+                );
+                Text::sentences([&said, &at])
+            }
+            None => said,
+        }
+    }
+
     /// Next to adding a removed marketplace again.
     pub fn removed_plugins_stay_removed() -> Text {
         text!(
@@ -1288,19 +1319,13 @@ pub mod fail {
         text!("{p} が消えていません", "{p} was not deleted", p = one(p))
     }
 
-    /// Copilot refused to remove a marketplace with plugins (`plugins` are
-    /// the names its message gives that look like names).
-    pub fn has_plugins(plugins: &[String]) -> Text {
-        if plugins.is_empty() {
-            return text!(
-                "Copilot は、導入済みのプラグインがある marketplace を外しませんでした",
-                "Copilot did not remove the marketplace because plugins are installed from it"
-            );
-        }
+    /// Copilot refused to remove a marketplace with plugins. Their names
+    /// come as a list of their own ([`crate::write::engine::PluginsRefusal`]),
+    /// not in the sentence.
+    pub fn has_plugins() -> Text {
         text!(
-            "Copilot は、導入済みのプラグインがある marketplace を外しませんでした: {plugins}",
-            "Copilot did not remove the marketplace because plugins are installed from it: {plugins}",
-            plugins = names(plugins),
+            "Copilot は、導入済みのプラグインがある marketplace を外しませんでした",
+            "Copilot did not remove the marketplace because plugins are installed from it"
         )
     }
 

@@ -36,6 +36,7 @@
   } = $props();
 
   let inputEl: HTMLInputElement | undefined = $state();
+  let refEl: HTMLInputElement | undefined = $state();
   let checking = $state(false);
   /** 入力の誤り。empty は画面の先読み(要求を送らない)、server はサーバーの 422 */
   let error = $state<{ kind: 'empty' } | { kind: 'server'; code: string; problem: Problem } | null>(null);
@@ -44,6 +45,8 @@
   onDestroy(() => (alive = false));
 
   const view = $derived(error?.kind === 'server' ? errorView(error.code, error.problem, t, tx, fmtTime) : null);
+  /** ブランチ・タグの欄の誤り(それ以外は取得元の欄に出す) */
+  const onRef = $derived(error?.kind === 'server' && error.code === 'market_ref_invalid');
   const help = $derived(t(forms.includes('jsonFile') ? 'mkt.add.helpClaude' : 'mkt.add.helpOther'));
 
   async function submit(e: SubmitEvent) {
@@ -66,16 +69,24 @@
       if (!alive) return;
       if (err instanceof AuthError) return onauth();
       if (err instanceof WriteError && isInputError(err.code)) {
-        // 確認の画面は開かず、入力の下に出して、焦点は入力に残す
+        // 確認の画面は開かず、誤りのある欄の下に出して、焦点はその欄に置く
         error = { kind: 'server', code: err.code, problem: err.problem };
         await tick();
-        inputEl?.focus();
+        (err.code === 'market_ref_invalid' ? refEl : inputEl)?.focus();
       } else onplanned(req, { ok: false, error: err });
     } finally {
       checking = false;
     }
   }
 </script>
+
+{#snippet message()}
+  <p class="err">
+    <Icon name="alert" size={13} /><span
+      >{#if view}{view.head}{#each view.detail as d, i (i)}<span class="more">{d}</span>{/each}{:else}{t('mkt.add.empty')}{/if}</span
+    >
+  </p>
+{/snippet}
 
 <form class="add" id="mkt-add-{harness}" aria-labelledby="mkt-add-title-{harness}" onsubmit={submit} novalidate>
   <p class="legend" id="mkt-add-title-{harness}">{t('mkt.add.legend', { harness: HARNESS_NAME[harness] })}</p>
@@ -92,18 +103,12 @@
       spellcheck="false"
       translate="no"
       maxlength="1024"
-      aria-invalid={error ? true : undefined}
+      aria-invalid={error && !onRef ? true : undefined}
       aria-describedby="mkt-err-{harness} mkt-help-{harness}"
     />
     <!-- 誤りの文が後から入っても読み上げるよう、枠は先に置く -->
     <div role="alert" id="mkt-err-{harness}">
-      {#if error}
-        <p class="err">
-          <Icon name="alert" size={13} /><span
-            >{#if view}{view.head}{#each view.detail as d, i (i)}<span class="more">{d}</span>{/each}{:else}{t('mkt.add.empty')}{/if}</span
-          >
-        </p>
-      {/if}
+      {#if error && !onRef}{@render message()}{/if}
     </div>
     <p class="help" id="mkt-help-{harness}">{help}</p>
   </div>
@@ -112,6 +117,7 @@
     <input
       id="mkt-ref-{harness}"
       type="text"
+      bind:this={refEl}
       bind:value={gitRef}
       oninput={() => (error = null)}
       autocomplete="off"
@@ -119,7 +125,12 @@
       spellcheck="false"
       translate="no"
       maxlength="100"
+      aria-invalid={onRef ? true : undefined}
+      aria-describedby="mkt-ref-err-{harness}"
     />
+    <div role="alert" id="mkt-ref-err-{harness}">
+      {#if onRef}{@render message()}{/if}
+    </div>
   </div>
   <button type="submit" class="plain" aria-disabled={checking} aria-busy={checking}>
     {checking ? t('mkt.add.checking') : t('mkt.add.review')}

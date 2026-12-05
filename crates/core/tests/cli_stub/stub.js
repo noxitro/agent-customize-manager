@@ -651,6 +651,8 @@ function claudeMarket() {
         };
         drop(settings, 'extraKnownMarketplaces', (k) => k === name);
         drop(settings, 'enabledPlugins', ofMarket);
+        // The saved options of its plugins go too, as the confirmation says.
+        drop(settings, 'pluginConfigs', ofMarket);
         if (how === 'extra') settings.model = 'changed-by-the-cli';
         if (fs.existsSync(settingsFile())) write(settingsFile(), settings, how);
         const installedFile = path.join(config(), 'plugins', 'installed_plugins.json');

@@ -369,6 +369,16 @@
     color: var(--label);
   }
   @media (max-width: 759px) {
+    /* 入れ子の一覧(marketplace の状態など)は 1 段組にする。2 段のままだと説明が数文字の幅になる */
+    .sub .sub {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .sub .sub dd {
+      margin-bottom: 4px;
+    }
+    .bad {
+      white-space: normal;
+    }
     .kv {
       grid-template-columns: minmax(0, 1fr);
     }

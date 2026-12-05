@@ -185,6 +185,18 @@ pub struct MarketPlanView {
     pub cleanup: Vec<String>,
     #[serde(skip_serializing_if = "is_zero")]
     pub cleanup_more: u32,
+    /// Copilot: the `enabledPlugins` entries of those plugins its CLI may
+    /// take out of `cleanup_settings` (`name@marketplace`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cleanup_entries: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cleanup_entries_more: u32,
+    /// The settings file of `cleanup_entries` (absent without any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_settings: Option<String>,
+    /// A removal acm cannot offer to reverse, and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_readd: Option<Text>,
     /// The files copied before the run for the record only
     /// ([`Plan::kept`]; acm restores nothing from them).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -991,7 +1003,12 @@ fn market_cautions(m: &MarketPlanInfo) -> Vec<Text> {
     out
 }
 
-fn market_view(m: &MarketPlanInfo, kept: &[PathBuf], home: &Display) -> MarketPlanView {
+fn market_view(
+    m: &MarketPlanInfo,
+    kept: &[PathBuf],
+    copilot_settings: PathBuf,
+    home: &Display,
+) -> MarketPlanView {
     let path = |p: &PathBuf| {
         crate::market::text::line(&mask_user_dirs(&home.path(p)), MAX_FOLDER_PATH_CHARS)
     };
@@ -1051,6 +1068,15 @@ fn market_view(m: &MarketPlanInfo, kept: &[PathBuf], home: &Display) -> MarketPl
         cautions: market_cautions(m),
         cleanup: m.cleanup.iter().take(MAX_FOLDER_PATHS).map(path).collect(),
         cleanup_more: count(m.cleanup.len().saturating_sub(MAX_FOLDER_PATHS)),
+        cleanup_entries: m
+            .cleanup_entries
+            .iter()
+            .take(MAX_FOLDER_PATHS)
+            .map(|k| one(k))
+            .collect(),
+        cleanup_entries_more: count(m.cleanup_entries.len().saturating_sub(MAX_FOLDER_PATHS)),
+        cleanup_settings: (!m.cleanup_entries.is_empty()).then(|| path(&copilot_settings)),
+        no_readd: m.no_readd.clone(),
         kept: kept.iter().map(path).collect(),
         comments_lost: m.comments_lost.iter().map(path).collect(),
     }
@@ -1123,7 +1149,7 @@ pub fn view(paths: &Paths, plan: &Plan) -> PlanView {
         market: plan
             .market
             .as_ref()
-            .map(|m| market_view(m, &plan.kept, &home)),
+            .map(|m| market_view(m, &plan.kept, paths.copilot_settings(), &home)),
     }
 }
 

@@ -267,6 +267,8 @@ fn an_addition_is_planned_from_the_files_only() {
     assert_eq!(by, ["gh", "copilot"]);
     assert!(info.cautions.is_empty());
     assert_eq!(info.cleanup, [helper], "only the folder marketplace's");
+    // The settings entries that may be taken out are listed too.
+    assert_eq!(info.cleanup_entries, ["helper@local-dev"]);
     assert_eq!(info.comments_lost, [h.paths.copilot_settings()]);
     assert!(h.calls().is_empty(), "planning starts nothing");
 }
@@ -689,7 +691,8 @@ fn a_refusal_for_plugins_is_not_forced() {
     h.set(json!({"extraKnownMarketplaces": {"deps-tools": github("acme/deps-tools")}}));
     let plan = h.remove_plan("deps-tools", None);
     let e = h.fail(&plan, "market_has_plugins");
-    assert!(message(&e).contains("alpha"), "{e}");
+    // The names are listed apart from the sentence, once.
+    assert!(!message(&e).contains("alpha"), "{e}");
     let WriteError::HasPlugins {
         refused, output, ..
     } = &e
@@ -873,6 +876,10 @@ fn what_copilot_clears_is_a_caution() {
         plan.market.as_ref().unwrap().cleanup,
         std::slice::from_ref(&copy)
     );
+    assert_eq!(
+        plan.market.as_ref().unwrap().cleanup_entries,
+        ["alpha@cleanup-dev"]
+    );
     let done = h.ok(&plan);
     assert!(!copy.exists());
     let notes = said(&done.notes);
@@ -893,4 +900,59 @@ fn a_copy_copilot_could_clear_that_was_not_shown_makes_the_plan_stale() {
     h.install("local-dev", "later-still");
     h.fail(&plan, "stale");
     assert!(h.calls().is_empty());
+}
+
+/// The entries the removal takes itself are among its plugins, not among
+/// what Copilot may clear besides.
+#[test]
+fn a_removal_lists_the_other_entries_copilot_may_clear() {
+    let h = home();
+    let here = h.folder("cleanup-dev");
+    h.set(json!({
+        "extraKnownMarketplaces": {
+            "cleanup-dev": directory(&here),
+            "tools": github("acme/tools"),
+        },
+        "enabledPlugins": {"alpha@cleanup-dev": true},
+    }));
+    h.install("cleanup-dev", "alpha");
+    let info = h.remove_plan("tools", None).market.unwrap();
+    assert_eq!(info.cleanup_entries, ["alpha@cleanup-dev"]);
+    let info = h.remove_plan("cleanup-dev", None).market.unwrap();
+    assert!(info.cleanup_entries.is_empty(), "{info:?}");
+}
+
+/// The input is checked before the CLI and the settings: a source with a
+/// token is refused in the form whatever else is wrong.
+#[test]
+fn a_source_with_a_token_is_refused_before_anything_is_looked_at() {
+    let h = home();
+    write(&h.paths.copilot_settings(), "not json");
+    fs::remove_file(h.stub.join("copilot.cmd")).unwrap();
+    for source in [
+        "https://user:TOKEN@example.com/x.git",
+        "https://example.com/m.json?token=TOKEN",
+    ] {
+        let e = h.plan(add(source), None).unwrap_err();
+        assert_eq!(e.code(), "market_source_invalid", "{source}: {e}");
+        assert!(!message(&e).contains("TOKEN"), "{e}");
+    }
+}
+
+#[test]
+fn a_removal_acm_cannot_reverse_says_so() {
+    let h = home();
+    h.set(json!({"extraKnownMarketplaces": {
+        "tools": github("acme/tools"),
+        "old": {"source": {"source": "git", "url": "git@example.com:o/old.git"}},
+    }}));
+    let info = h.remove_plan("tools", None).market.unwrap();
+    assert!(info.no_readd.is_none(), "{info:?}");
+    let plan = h.remove_plan("old", None);
+    let said = plan.market.as_ref().unwrap().no_readd.clone().unwrap();
+    assert!(said.en().contains("settings.json"), "{}", said.en());
+    match &plan.subject {
+        Some(Subject::Market(s)) => assert!(s.readd.is_none(), "{s:?}"),
+        other => panic!("{other:?}"),
+    }
 }

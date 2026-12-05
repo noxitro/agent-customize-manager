@@ -495,7 +495,10 @@ fn one_that_was_there_is_said_to_be_so() {
     let h = home();
     h.known(json!({"tools": h.known_github("tools", "another/tools")}));
     let done = h.apply(&h.add("owner/tools", None).unwrap()).unwrap();
-    assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Added);
+    let o = done.outcome.unwrap();
+    assert_eq!(o.kind, OutcomeKind::Added);
+    // Removing the row would not bring the old source back: nothing to undo.
+    assert_eq!(o.marketplace_id, None);
     assert!(done.notes.contains(&result::source_changed()));
 
     // The name is another source's, and the CLI changed nothing.
@@ -799,7 +802,9 @@ fn a_removal_acm_does_not_make_is_refused() {
     contains(&e, &reason::project_installs());
     let row = h.row("tools");
     assert!(!row.removable);
-    assert!(row.messages.contains(&reason::project_folder_warning()));
+    // Drawn under the command, not among the notes (stage M's review).
+    assert_eq!(row.caution, Some(reason::project_folder_warning()));
+    assert!(!row.messages.contains(&reason::project_folder_warning()));
     let manual = row.manual.unwrap();
     assert!(
         manual.contains(r"Push-Location $HOME\.acm\run")
@@ -1076,4 +1081,77 @@ fn another_command_is_not_started() {
     *p.commands[0].args.last_mut().unwrap() = "o/other".into();
     assert_eq!(h.apply(&p).unwrap_err().code(), "unsupported");
     assert!(!h.started());
+}
+
+/// A removal may delete the saved options of the marketplace's plugins (the
+/// confirmation says so): that is not a failure, and the options of other
+/// marketplaces still have to stay.
+#[test]
+fn a_removal_may_take_the_saved_options_of_its_plugins() {
+    let both = json!({"a@tools": {"options": {"k": 1}}, "b@other": {"options": {"k": 2}}});
+    let only = json!({"a@tools": {"options": {"k": 1}}});
+    for (configs, left) in [
+        (both, Some(json!({"b@other": {"options": {"k": 2}}}))),
+        (only, None),
+    ] {
+        let h = seeded();
+        let mut settings = read_json(&h.paths.claude_settings());
+        settings["pluginConfigs"] = configs;
+        h.settings(settings);
+        let plan = h.remove("tools").unwrap();
+        let writes = &plan.market.as_ref().unwrap().writes;
+        let said = say::claude_options_removed("tools");
+        assert!(
+            writes.iter().any(|w| w.what.en().contains(said.en())),
+            "{writes:?}"
+        );
+        let done = h.apply(&plan).unwrap();
+        assert_eq!(done.outcome.unwrap().kind, OutcomeKind::Removed);
+        let after = read_json(&h.paths.claude_settings());
+        assert_eq!(after.get("pluginConfigs").cloned(), left);
+        assert_eq!(after["model"], "kept-as-it-is");
+    }
+}
+
+/// The input is checked before anything else: a source with a token is
+/// refused in the form even when the CLI cannot be used.
+#[test]
+fn a_source_with_a_token_is_refused_before_the_cli_is_looked_at() {
+    let h = home();
+    fs::remove_file(h.stub.join("claude.cmd")).unwrap();
+    for source in [
+        "https://user:TOKEN@example.com/x.git",
+        "https://example.com/m.json?token=TOKEN",
+    ] {
+        let e = h.add(source, None).unwrap_err();
+        assert_eq!(e.code(), "market_source_invalid", "{source}: {e}");
+        assert!(!message(&e).contains("TOKEN"), "{e}");
+    }
+}
+
+/// A source acm would not pass to the CLI: removing it cannot be reversed
+/// with acm, and the plan says where the source is.
+#[test]
+fn a_removal_acm_cannot_reverse_says_so() {
+    let h = seeded();
+    assert!(
+        h.remove("tools")
+            .unwrap()
+            .market
+            .unwrap()
+            .no_readd
+            .is_none()
+    );
+    let h = home();
+    let mut record = h.known_github("tools", "o/tools");
+    record["source"] = json!({"source": "git", "url": "git@example.com:o/tools.git"});
+    h.known(json!({"tools": record}));
+    let plan = h.remove("tools").unwrap();
+    let said = plan.market.as_ref().unwrap().no_readd.clone().unwrap();
+    assert!(
+        said.en().contains("known_marketplaces.json"),
+        "{}",
+        said.en()
+    );
+    assert!(subject_of(&plan).readd.is_none());
 }

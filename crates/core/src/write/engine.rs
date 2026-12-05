@@ -739,7 +739,9 @@ pub fn new_id() -> String {
     hex(&h.finalize()[..8])
 }
 
-/// `20261115-093000-1a2b` (UTC).
+/// `20261115-093000-1f3a9c` (UTC). The first 3 of the last 6 digits are the
+/// milliseconds of the second (hex), so that records of one second keep their
+/// order when the list is sorted by id; the other 3 are random.
 fn backup_id(now: SystemTime) -> String {
     let iso = iso8601(now).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
     let stamp: String = iso
@@ -747,7 +749,11 @@ fn backup_id(now: SystemTime) -> String {
         .filter(|c| c.is_ascii_digit() || *c == 'T')
         .collect::<String>()
         .replace('T', "-");
-    format!("{stamp}-{}", &new_id()[..6])
+    let millis = now
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_millis())
+        .unwrap_or(0);
+    format!("{stamp}-{millis:03x}{}", &new_id()[..3])
 }
 
 /// `true` for ids made by [`backup_id`] (safe as a folder name).
@@ -2564,6 +2570,22 @@ fn apply_cli(paths: &Paths, plan: &Plan, hooks: &Hooks) -> Result<Applied, Write
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The list of backups is sorted by id: within one second the order is
+    /// the order of the milliseconds, and the form stays the one older
+    /// records have.
+    #[test]
+    fn backup_ids_of_one_second_sort_by_time() {
+        let at = |ms| UNIX_EPOCH + std::time::Duration::from_millis(1_790_000_000_000 + ms);
+        let ids: Vec<String> = [0u64, 1, 17, 256, 999, 1000]
+            .into_iter()
+            .map(|ms| backup_id(at(ms)))
+            .collect();
+        assert!(ids.iter().all(|i| is_backup_id(i)), "{ids:?}");
+        let mut sorted = ids.clone();
+        sorted.sort();
+        assert_eq!(sorted, ids);
+    }
 
     const DIR: &str = "~/.acm/backups/20261127-101500-1a2b3c";
 

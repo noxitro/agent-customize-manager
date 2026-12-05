@@ -712,7 +712,9 @@ fn base(
         ],
         cautions: Vec::new(),
         cleanup: clearable.folders(paths),
+        cleanup_entries: clearable.entries.clone(),
         comments_lost,
+        no_readd: None,
     };
     (expect, info)
 }
@@ -766,13 +768,28 @@ fn subject(action: MarketAction, name: Option<String>) -> MarketSubject {
 }
 
 /// A plan for `req` (see [`super::plan`]); `held` is the list Copilot
-/// answered in the last 10 minutes. Reads files only.
+/// answered in the last 10 minutes. Reads files only. An addition's input is
+/// checked before anything else, so that a source that carries a token is
+/// refused in the add form whatever else keeps the plan from being made.
 pub fn plan(
     paths: &Paths,
     scan: &AssetsResponse,
     req: &MarketPlanRequest,
     held: Option<&[CopilotListed]>,
 ) -> Result<Plan, WriteError> {
+    let fs = SafeFs::new(paths);
+    let spec = match req {
+        MarketPlanRequest::Add {
+            source, git_ref, ..
+        } => Some(source::parse(
+            paths,
+            &fs,
+            HarnessId::Copilot,
+            source,
+            git_ref.as_deref(),
+        )?),
+        _ => None,
+    };
     let moved = match scan.cli.copilot {
         CliState::Moved(var) => Some(var),
         CliState::Ready | CliState::Missing => paths.cli_moved(PROGRAM),
@@ -789,12 +806,12 @@ pub fn plan(
             reason: words::reason::cli_missing(PROGRAM),
         });
     }
-    let fs = SafeFs::new(paths);
     let settings = read_settings(paths, &fs)?;
+    if let Some(spec) = spec {
+        return plan_add(paths, &fs, &settings, held, spec);
+    }
     match req {
-        MarketPlanRequest::Add {
-            source, git_ref, ..
-        } => plan_add(paths, &fs, &settings, held, source, git_ref.as_deref()),
+        MarketPlanRequest::Add { .. } => Err(not_ours()),
         MarketPlanRequest::Remove { marketplace_id, .. } => {
             let cli = scan.cli.copilot;
             plan_remove(paths, &fs, &settings, held, cli, marketplace_id)
@@ -808,10 +825,8 @@ fn plan_add(
     fs: &SafeFs,
     settings: &Settings,
     held: Option<&[CopilotListed]>,
-    input: &str,
-    git_ref: Option<&str>,
+    spec: SourceSpec,
 ) -> Result<Plan, WriteError> {
-    let spec = source::parse(paths, fs, HarnessId::Copilot, input, git_ref)?;
     // The names registered as far as acm can know.
     let mut existing: Vec<String> = markets(&settings.value)
         .map(|(n, _)| n.clone())
@@ -952,6 +967,13 @@ fn plan_remove(
     info.source = Some(row.source.clone());
     info.plugins_fate = (!found.is_empty()).then_some(PluginsFate::Uninstalled);
     info.plugins = found.clone();
+    // The entries the removal takes itself are among its plugins.
+    info.cleanup_entries.retain(|k| !of_market(k, &name));
+    if expect.source.is_none() {
+        // A row only Copilot's list has is in no file acm copies.
+        let file = (!cli_only).then(|| shown(paths, &paths.copilot_settings()));
+        info.no_readd = Some(words::plan::cannot_add_back(file.as_deref()));
+    }
     if !cli_only {
         let what = if found.is_empty() {
             words::plan::copilot_settings_removed(&name)
@@ -983,7 +1005,11 @@ fn plan_remove(
     let mut s = subject(MarketAction::Remove, Some(name.clone()));
     s.source_kind = Some(row.source.kind);
     s.source_shown = row.source.shown.clone();
-    s.readd = readd;
+    // Only a source that passed the input check (stage M's decision P2-2).
+    s.readd = expect
+        .source
+        .as_ref()
+        .map(|spec| Readd::of(HarnessId::Copilot, spec));
     s.force = force;
     s.removed = found
         .iter()
@@ -1394,7 +1420,7 @@ fn verify_remove(
             // acm does not add `--force` by itself (S12).
             let plugins = plugins_in_refusal(&printed);
             return Err(WriteError::HasPlugins {
-                reason: words::fail::has_plugins(&plugins),
+                reason: words::fail::has_plugins(),
                 refused: Box::new(PluginsRefusal {
                     plugins,
                     manual: words::manual::copilot_remove_force(name),

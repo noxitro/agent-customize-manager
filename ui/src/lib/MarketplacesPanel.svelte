@@ -142,7 +142,24 @@
     return parts.length ? parts.join(t('sep.dot')) : t('mkt.installedNone');
   }
 
-  const pluginsWhy = (m: Marketplace) => t(m.layer === 'builtIn' ? 'mkt.pluginsBuiltIn' : 'mkt.pluginsUnknown');
+  /** manifest を読んでいない状態(取得していない・読まない種類や場所) */
+  const NOT_READ: readonly MarketplaceState[] = ['notFetched', 'inaccessible', 'unsupported', 'networkPath'];
+  const pluginsWhy = (m: Marketplace) =>
+    t(m.layer === 'builtIn' ? 'mkt.pluginsBuiltIn' : NOT_READ.includes(m.state) ? 'mkt.pluginsNotRead' : 'mkt.pluginsUnknown');
+  /** 所有者が出せない理由。「manifest に無い」と言うのは、manifest を読めた行だけ */
+  const ownerWhy = (m: Marketplace) =>
+    t(
+      m.layer === 'builtIn' || (m.state !== 'ok' && m.state !== 'stale')
+        ? 'mkt.ownerNotRead'
+        : m.harness === 'codex'
+          ? 'mkt.ownerCodex'
+          : 'mkt.ownerUnknown',
+    );
+  /** 掲載元の注記のうち、ハーネスの注記(notes)と同じ文を除いたもの(0 行のときに 2 回出さない) */
+  const otherMessages = (s: (typeof groups)[number]['source']) => {
+    const noted = new Set((s.notes ?? []).map((n) => tx(n)));
+    return (s.messages ?? []).filter((m) => !noted.has(tx(m)));
+  };
 
   function targetOf(f: PanelFocus): HTMLElement | null {
     const by = (id: string) => document.getElementById(id);
@@ -227,9 +244,9 @@
         {@render info(t('mkt.limit.codex'))}
       {/if}
       {#each g.source.notes ?? [] as n, i (i)}{@render info(tx(n))}{/each}
-      {#if g.rows.length === 0 && g.source.messages?.length}
+      {#if g.rows.length === 0}
         <!-- 行が 1 つも無いときだけ、掲載元の注記を出す(行があるときは、同じ文が行に出る) -->
-        {#each g.source.messages as msg, i (i)}
+        {#each otherMessages(g.source) as msg, i (i)}
           {#if g.source.state === 'error'}
             <p class="msg bad"><Icon name="alert" size={13} /><span>{tx(msg)}</span></p>
           {:else}
@@ -291,7 +308,8 @@
       {/if}
 
       {#if g.rows.length === 0}
-        <p class="empty">{t('mkt.empty')}</p>
+        <!-- ハーネスの注記があるときは、それが無いことの理由を言っている -->
+        {#if !g.source.notes?.length}<p class="empty">{t('mkt.empty')}</p>{/if}
       {:else}
         <ul class="rows">
           {#each g.rows as m (m.id)}
@@ -358,8 +376,8 @@
                 <div>
                   <dt>{t('mkt.col.owner')}</dt>
                   <dd>
-                    {#if m.owner}<span translate="no">{m.owner}</span>{:else}<span title={t('mkt.ownerUnknown')}
-                        ><span aria-hidden="true">—</span><span class="vh">{t('mkt.ownerUnknown')}</span></span
+                    {#if m.owner}<span translate="no">{m.owner}</span>{:else}<span title={ownerWhy(m)}
+                        ><span aria-hidden="true">—</span><span class="vh">{ownerWhy(m)}</span></span
                       >{/if}
                   </dd>
                 </div>
@@ -381,10 +399,13 @@
                   <Icon name={trouble(m) ? 'alert' : 'info'} size={13} /><span>{tx(msg)}</span>
                 </p>
               {/each}
-              {#if !m.removable && (m.reason || m.manual)}
+              {#if !m.removable && (m.reason || m.byHand || m.manual)}
+                <!-- 理由 → 手で外す手順かコマンド → そのコマンドの注意、の順 -->
                 <div class="cannot">
                   {#if m.reason}<p>{tx(m.reason)}</p>{/if}
+                  {#if m.byHand}<p>{tx(m.byHand)}</p>{/if}
                   {#if m.manual}{@render manualCommand(m.manual)}{/if}
+                  {#if m.caution}<p class="caution">{tx(m.caution)}</p>{/if}
                 </div>
               {/if}
             </li>
@@ -509,6 +530,9 @@
     margin-top: 4px;
     font-size: var(--fs-1);
     color: var(--ink-2);
+  }
+  .cannot .caution {
+    color: var(--ink);
   }
   .manual {
     display: block;

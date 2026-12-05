@@ -236,7 +236,10 @@ pub fn parse(
             // A folder or a file: neither takes a ref.
             Form::Local => MarketSourceKind::Directory,
         };
-        check_ref(harness, kind, r).map_err(invalid)?;
+        check_ref(harness, kind, r).map_err(|reason| SourceError {
+            code: MarketCode::RefInvalid,
+            reason,
+        })?;
     }
     match form {
         Form::Local => local(paths, fs, harness, s),

@@ -174,6 +174,7 @@ const defaultRows = (): Record<MarketHarness, Marketplace[]> => ({
         'acm does not remove it because a plugin from it is installed at project scope (the CLI would delete that record too)',
       ),
       manual: removeCommand.claude('local-tools'),
+      caution: text('プロジェクトのフォルダーの中で打つと、そのプロジェクトの設定も消えます', 'Run inside a project’s folder, the command also removes that project’s settings'),
     }),
   ],
   copilot: [
@@ -310,6 +311,18 @@ const everyState = (rows: Record<MarketHarness, Marketplace[]>) => {
       fetchedAt: null,
       fetchedBasis: undefined,
       layer: 'declaredOnly',
+      removable: false,
+      reason: text('取得していないため、CLI では削除できません', 'It has not been fetched, so the CLI cannot remove it'),
+      byHand: text(
+        '手で外すときは、~/.claude/settings.json の extraKnownMarketplaces.declared-market を削除します',
+        'To remove it by hand, delete extraKnownMarketplaces.declared-market from ~/.claude/settings.json',
+      ),
+      messages: [
+        text(
+          '設定で宣言されているだけで、Claude Code はまだ取得していません。サインインが要るか、つながらない可能性があります',
+          'It is only declared in the settings and Claude Code has not fetched it yet. It may need you to sign in, or it may be unreachable',
+        ),
+      ],
     }),
   );
   rows.copilot.push(

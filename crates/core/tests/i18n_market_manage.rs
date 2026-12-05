@@ -248,6 +248,9 @@ fn the_confirmation_reads_in_english() {
         ("source_folder_stays", plan::source_folder_stays("~/src")),
         ("old_cache_goes", plan::old_cache_goes()),
         ("saved_options_may_go", plan::saved_options_may_go()),
+        ("claude_options_removed", plan::claude_options_removed("t")),
+        ("cannot_add_back", plan::cannot_add_back(Some("~/x.json"))),
+        ("cannot_add_back no file", plan::cannot_add_back(None)),
         ("other_projects 1", plan::other_projects(1)),
         ("other_projects 3", plan::other_projects(3)),
         ("copilot_force_config", plan::copilot_force_config()),
@@ -322,8 +325,7 @@ fn the_results_and_the_failures_read_in_english() {
         ("other_values_changed", fail::other_values_changed(p)),
         ("no_manifest", fail::no_manifest("~/copy")),
         ("copy_not_removed", fail::copy_not_removed("~/copy")),
-        ("has_plugins", fail::has_plugins(&names)),
-        ("has_plugins none", fail::has_plugins(&[])),
+        ("has_plugins", fail::has_plugins()),
         ("plugins_changed", fail::plugins_changed()),
         ("still_listed", fail::still_listed("t")),
         ("list_unreadable", fail::list_unreadable()),
@@ -331,7 +333,8 @@ fn the_results_and_the_failures_read_in_english() {
     ]);
     assert!(result::added("t", Some(1)).en().ends_with("(1 plugin)"));
     assert!(result::added("t", Some(3)).en().ends_with("(3 plugins)"));
-    assert!(fail::has_plugins(&names).en().ends_with(": a@t, b@t"));
+    // The names are listed under the sentence, not in it.
+    assert!(!fail::has_plugins().en().contains('@'));
 }
 
 #[test]
@@ -451,7 +454,9 @@ fn info(harness: HarnessId) -> MarketPlanInfo {
         network: Vec::new(),
         cautions: Vec::new(),
         cleanup: Vec::new(),
+        cleanup_entries: Vec::new(),
         comments_lost: Vec::new(),
+        no_readd: None,
     }
 }
 
@@ -495,7 +500,11 @@ fn full_info(home: &Path) -> MarketPlanInfo {
         cleanup: (0..display::MAX_FOLDER_PATHS + 3)
             .map(|i| home.join("copies").join(format!("c{i}")))
             .collect(),
+        cleanup_entries: (0..display::MAX_FOLDER_PATHS + 2)
+            .map(|i| format!("p{i}@tools"))
+            .collect(),
         comments_lost: Vec::new(),
+        no_readd: Some(plan::cannot_add_back(Some("~/.copilot/settings.json"))),
     }
 }
 
@@ -571,7 +580,7 @@ fn json_keys(v: &Value, out: &mut BTreeSet<String>) {
             for (k, x) in m {
                 out.insert(k.clone());
                 // Server sentences (`Text`), not keys of the view.
-                if !matches!(k.as_str(), "what" | "read" | "cautions") {
+                if !matches!(k.as_str(), "what" | "read" | "cautions" | "noReadd") {
                     json_keys(x, out);
                 }
             }
@@ -627,6 +636,9 @@ fn the_view_has_the_shape_of_types_ts() {
         display::MAX_FOLDER_PATHS
     );
     assert_eq!(market["pluginsMore"], 2);
+    assert_eq!(market["cleanupEntries"][0], "p0@tools");
+    assert_eq!(market["cleanupEntriesMore"], 2);
+    assert_eq!(market["cleanupSettings"], "~/.copilot/settings.json");
     assert_eq!(
         market["plugins"][0],
         json!({

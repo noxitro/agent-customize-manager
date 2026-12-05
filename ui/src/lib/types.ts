@@ -446,6 +446,7 @@ export interface ApplyResult {
  * 公式の CLI でのプラグインの更新(段 3)の失敗は、P4b と同じ cli_failed(CLI の failureCode はサーバーの行の文に入る)・
  * cli_unexpected(答えの JSON が無い・ほかの記録も変わった)・cli_timeout。
  * marketplace(段 M)の分は Rust の acm_core::model::MarketCode と 1 対 1: market_source_invalid: 取得元の形を受け付けない /
+ * market_ref_invalid: ブランチ・タグの形か、取得元がブランチ・タグを受け付けない(追加の欄の ref の側の誤り)/
  * market_name_invalid: CLI に渡せない名前 / market_reserved: 予約された名前 / market_exists: すでに登録されている /
  * market_not_found: 行が今の一覧に無い(作り直せば通る)/ market_not_removable: acm では削除しない(行の理由あり)/
  * market_has_plugins: Copilot が導入済みのプラグインを理由に断った。戻せないことは更新と同じ not_restorable
@@ -502,6 +503,7 @@ export type WriteErrorCode =
   | 'git_shallow'
   | 'cli_refused_command'
   | 'market_source_invalid'
+  | 'market_ref_invalid'
   | 'market_name_invalid'
   | 'market_reserved'
   | 'market_exists'
@@ -739,8 +741,12 @@ export interface Marketplace {
   removable?: boolean;
   /** 削除できない理由 */
   reason?: Text;
+  /** コマンドが無いときの、手で外す手順(理由の下に出す) */
+  byHand?: Text;
   /** 利用者が自分で打つコマンド(訳さない。PowerShell で動く形) */
   manual?: string;
+  /** manual を打つときの注意(コマンドの下に出す) */
+  caution?: Text;
   /** 行の問題と注記(名前の前置きは無い) */
   messages?: Text[];
 }
@@ -785,6 +791,14 @@ export interface MarketPlanView {
   cleanup?: string[];
   /** cleanup に出しきれなかった数 */
   cleanupMore?: number;
+  /** Copilot の CLI が cleanupSettings の enabledPlugins から外しうる項目(`name@marketplace`) */
+  cleanupEntries?: string[];
+  /** cleanupEntries に出しきれなかった数 */
+  cleanupEntriesMore?: number;
+  /** cleanupEntries のある設定ファイル(~ 形式。項目が無ければ無い) */
+  cleanupSettings?: string;
+  /** 削除のうち、acm から追加し直せないもの(サーバーの文。追加し直せるなら無い) */
+  noReadd?: Text;
   /** plugins に出しきれなかった数(サーバーが切ったとき。画面も 50 件までしか出さない) */
   pluginsMore?: number;
   /** 実行の前に記録のためだけに写すファイル(Plan.kept。~ 形式。acm はここから戻さない) */

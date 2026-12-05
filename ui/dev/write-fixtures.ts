@@ -35,7 +35,7 @@
 //   pluginverify(CLI は更新したと答えたが、記録の版が違う。cli_failed。巻き戻さない)/
 //   pluginstale(計画の後に記録が変わった。「確かめ直す」)
 // marketplace の管理(段 M。一覧の形は market-fixtures.ts。POST /api/market/plans は updateDevApi が受ける):
-// 追加の入力の誤り(どの mode でも): file:・ssh:・git@・http:・「?」を含む(market_source_invalid)/
+// 追加の入力の誤り(どの mode でも): file:・ssh:・git@・http:・「?」を含む(market_source_invalid)/ ブランチ・タグに使えない字(market_ref_invalid)/
 //   「reserved」を含む(market_reserved)/ 登録済みの取得元(market_exists)。「already」を含むと、適用の結果が
 //   「すでに登録されていた」になる / ?mode=marketfail: 追加の適用が cli_failed、Copilot の削除が market_has_plugins /
 // ?mode=marketforce: Copilot の削除がプラグインごと(--force。50 件を超える一覧と、コメントが消える注意)/
@@ -1613,7 +1613,13 @@ export function makeMarketPlan(body: Record<string, unknown>, mode: string | nul
   if (!Object.hasOwn(MARKET_FILES, harness)) return badMarket();
   const H = HARNESS_NAME[harness];
   const cleanup = harness === 'copilot' ? (mode === 'copilotlist' ? [] : ['~/.copilot/installed-plugins/local-dev/docs-helper']) : undefined;
-  const base = { harness, plugins: [] as MarketPlanView['plugins'], cautions: [] as Text[], ...(cleanup ? { cleanup } : {}) };
+  const base = {
+    harness,
+    plugins: [] as MarketPlanView['plugins'],
+    cautions: [] as Text[],
+    ...(cleanup ? { cleanup } : {}),
+    ...(cleanup?.length ? { cleanupEntries: ['docs-helper@local-dev'], cleanupSettings: '~/.copilot/settings.json' } : {}),
+  };
   const githubFetch = text('marketplace の取得', 'Fetching the marketplace');
   const signIn = text('サインインの確認と、組織の marketplace の問い合わせ', 'Checking the sign-in and asking for your organization’s marketplaces');
   let req: MarketPlanRequest;
@@ -1638,6 +1644,8 @@ export function makeMarketPlan(body: Record<string, unknown>, mode: string | nul
         'この形の取得元は追加できません。https の URL か owner/repo、またはこの PC のフォルダーを指定してください。',
         'acm cannot add a source of this form. Give an https URL, owner/repo, or a folder on this PC.',
       );
+    if (gitRef && /[^A-Za-z0-9._/-]/.test(gitRef))
+      return marketInputError('market_ref_invalid', 'このブランチ・タグの名前は渡せません。', 'This branch or tag name cannot be passed.');
     if (source.includes('reserved'))
       return marketInputError('market_reserved', 'この名前は、公式の marketplace のために予約されています。', 'This name is reserved for an official marketplace.');
     const rows = marketRows(mode)[harness];

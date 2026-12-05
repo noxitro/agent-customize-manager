@@ -276,7 +276,8 @@ fn a_branch_or_tag_goes_with_a_git_source() {
         "-x", "/x", "x/", "a..b", "a//b", "x.lock", "a b", "a;b", "a#b", "a@b", "é", &long,
     ] {
         let e = with(CODEX, "o/r", r).expect_err(r);
-        assert_eq!(e.code, MarketCode::SourceInvalid, "{r}");
+        // The form shows it at the ref's field, not at the source.
+        assert_eq!(e.code, MarketCode::RefInvalid, "{r}");
         assert_eq!(e.reason, refusal::ref_invalid(), "{r}");
     }
     with(CODEX, "o/r", &"a".repeat(100)).unwrap();
@@ -302,6 +303,7 @@ fn a_branch_or_tag_goes_with_a_git_source() {
         (CODEX, folder.as_str()),
     ] {
         let e = with(harness, input, "v1").expect_err(input);
+        assert_eq!(e.code, MarketCode::RefInvalid, "{input}");
         assert_eq!(e.reason, refusal::ref_not_taken(harness), "{input}");
     }
 

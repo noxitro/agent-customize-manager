@@ -147,11 +147,14 @@
     if (req.action !== 'add') return;
     const harness = HARNESS_NAME[req.harness];
     const view = result.ok ? result.plan.market : undefined;
-    // 計画を作れなかったときは入力を出す(URL のユーザー情報は伏せる)
-    const source = view?.source?.shown ?? req.source.replace(/\/\/[^/@]*@/, '//***@');
+    // 見出しに出すのは、サーバーが伏せた形の取得元だけ(打った入力は出さない。クエリのトークンや実際のホームが
+    // 残るため)。計画を作れなかったときは、取得元を書かない
+    const source = view?.source?.shown;
     const heading = view?.name
       ? t('cf.mkt.titleAdd', { harness, name: view.name })
-      : t('cf.mkt.titleAddSource', { harness, source });
+      : source
+        ? t('cf.mkt.titleAddSource', { harness, source })
+        : t('cf.mkt.titleAddOnly', { harness });
     openConfirm(req, heading, { to: 'review', harness: req.harness }, result);
   }
 

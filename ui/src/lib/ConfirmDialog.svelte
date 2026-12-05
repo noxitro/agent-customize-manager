@@ -147,7 +147,12 @@
   /** 操作(計画を読むまでは開いた側が渡したもの) */
   const mAct = $derived(mp?.action ?? marketAction);
   /** 外れる・残るプラグインの段を出すか(削除と、サーバーが挙げたとき) */
-  const mPluginsShown = $derived(!!mp && (mp.action === 'remove' || mp.plugins.length > 0));
+  const mPluginsShown = $derived(
+    !!mp &&
+      (mp.action === 'remove' || mp.plugins.length > 0) &&
+      // Copilot がプラグインを理由に断ったときは、失敗の枠の一覧だけを出す(計画の「なし」と食い違う)
+      !(phase === 'failed' && err?.code === 'market_has_plugins'),
+  );
   /** 残る(Codex)か、外れるか */
   const mKept = $derived(mp?.pluginsFate === 'kept' || (!mp?.pluginsFate && mp?.harness === 'codex'));
   /** 画面に出すプラグインは 50 件まで */
@@ -475,7 +480,7 @@
               <p>{t('cf.mkt.listed')}</p>
             {:else}
               <p>{t('cf.mkt.removed', { name: n ?? '' })}</p>
-              {#if readd && mUninstalled}<p class="note">{t('cf.mkt.readdNote')}</p>{/if}
+              {#if mUninstalled}<p class="note">{t('cf.mkt.readdNote')}</p>{/if}
             {/if}
           {:else if u}
             {#if result?.outcome?.kind === 'upToDate'}
@@ -648,14 +653,21 @@
             <p class="note">{t('cf.mkt.noWrites')}</p>
           {/if}
           {#if mp.harness === 'copilot'}
-            {#if mp.cleanup?.length}
+            {#if mp.cleanup?.length || mp.cleanupEntries?.length}
               <div class="warn">
                 <Icon name="alert" size={13} />
                 <div>
                   <p>{t('cf.mkt.cleanup')}</p>
-                  <p class="sub-head">{t('cf.upd.cleanupCopies')}</p>
-                  <ul class="plist cleanup-copies" translate="no">{#each mp.cleanup as c, i (i)}<li>{c}</li>{/each}</ul>
-                  {#if mp.cleanupMore}<p class="note">{t('cf.upd.more', { n: mp.cleanupMore })}</p>{/if}
+                  {#if mp.cleanup?.length}
+                    <p class="sub-head">{t('cf.upd.cleanupCopies')}</p>
+                    <ul class="plist cleanup-copies" translate="no">{#each mp.cleanup as c, i (i)}<li>{c}</li>{/each}</ul>
+                    {#if mp.cleanupMore}<p class="note">{t('cf.upd.more', { n: mp.cleanupMore })}</p>{/if}
+                  {/if}
+                  {#if mp.cleanupEntries?.length}
+                    <p class="sub-head">{t('cf.upd.cleanupEntries', { file: mp.cleanupSettings ?? '' })}</p>
+                    <ul class="plist cleanup-entries" translate="no">{#each mp.cleanupEntries as n, i (i)}<li>{n}</li>{/each}</ul>
+                    {#if mp.cleanupEntriesMore}<p class="note">{t('cf.upd.more', { n: mp.cleanupEntriesMore })}</p>{/if}
+                  {/if}
                 </div>
               </div>
             {:else}
@@ -944,7 +956,7 @@
         <!-- やり直し(取り消しの記録から戻す早送り)は、git の更新と同じく reset --keep でまた取り消せる -->
         <p class="note">
           {mp
-            ? t(mp.action === 'list' ? 'cf.mkt.undoNoneList' : 'cf.mkt.undoNone')
+            ? t(mp.action === 'list' || mp.noReadd ? 'cf.mkt.undoNoneList' : 'cf.mkt.undoNone')
             : gitReset
             ? t('cf.gitRestoreBackup')
             : gitUndo
@@ -955,6 +967,8 @@
                   ? t('cf.backupNoteCli')
                   : t('cf.backupNote')}
         </p>
+        <!-- 追加し直せない削除は、逆の操作を勧めずに、理由と取得元の控え方を言う -->
+        {#if mp?.noReadd}<p class="note">{tx(mp.noReadd)}</p>{/if}
       </dd>
     </dl>
   {/if}

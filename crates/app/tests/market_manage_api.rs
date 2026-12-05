@@ -152,6 +152,13 @@ impl Client {
         send(self.port, req).await
     }
 
+    /// A POST without a body, as the screen sends the routes that read
+    /// none. A body nobody reads would be left unread when the server closes
+    /// the connection, which resets it on Windows (os error 10053).
+    async fn post_empty(&self, path: &str) -> Response {
+        self.post_bytes(path, Vec::new()).await
+    }
+
     async fn market(&self) -> Value {
         let res = self.get("/api/market").await;
         assert_eq!(res.status, 200, "{}", res.text());
@@ -250,7 +257,7 @@ async fn not_restorable(c: &Client, b: &Value) {
     assert_eq!(b["files"], j!([]), "{b}");
     let id = b["id"].as_str().unwrap();
     let res = c
-        .post(&format!("/api/backups/{id}/restore-plan"), &j!({}))
+        .post_empty(&format!("/api/backups/{id}/restore-plan"))
         .await;
     assert_eq!(res.status, 422, "{}", res.text());
     assert_eq!(json(&res)["error"], "not_restorable", "{}", res.text());
@@ -520,7 +527,7 @@ async fn copilots_list_is_held_and_let_go() {
         true
     );
     // The refresh lays it over too; reading starts nothing.
-    let res = c.post("/api/market/refresh", &j!({})).await;
+    let res = c.post_empty("/api/market/refresh").await;
     assert!(row(&json(&res), "copilot-plugins", "old-market").is_some());
     assert_eq!(h.calls(), 1);
     // A removal of the row only the list has, with its check.

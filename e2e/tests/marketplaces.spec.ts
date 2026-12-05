@@ -267,6 +267,21 @@ test('marketplace の管理: 入力の誤りは入力の下に出る。パネル
   await refused('relative\\folder', '相対パスは受け付けません');
   await refused(again, '「tools」はすでに登録されています');
 
+  // ブランチ・タグの誤りは、その欄の下に出て、焦点もその欄
+  const ref = mkt.locator('#mkt-ref-claude');
+  const refAlert = mkt.locator('#mkt-ref-err-claude');
+  await source.fill('owner/repo');
+  await ref.fill('a b');
+  await ref.press('Enter');
+  await expect(refAlert).not.toHaveText('');
+  await expect(alert).toHaveText('');
+  await expect(ref).toBeFocused();
+  await expect(ref).toHaveAttribute('aria-invalid', 'true');
+  await expect(ref).toHaveAttribute('aria-describedby', /mkt-ref-err-claude/);
+  await expect(source).not.toHaveAttribute('aria-invalid', 'true');
+  await ref.fill('');
+  await expect(refAlert).toHaveText('');
+
   // 通る入力: 確認の画面。「やめる」で戻ると、焦点は確認のボタン。入力は残る
   await source.fill(fine);
   await submit.click();
@@ -314,7 +329,7 @@ test('marketplace の管理: Copilot への問い合わせ(確認の画面)と�
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Copilot に marketplace の一覧を問い合わせる' })).toBeFocused();
   await expect(step(dialog, '実行するコマンド').locator('code')).toHaveText('copilot plugin marketplace list --json');
-  await expect(step(dialog, '書き換えるもの(予想)')).toContainText('片付けの対象になりうる写しはありません');
+  await expect(step(dialog, '書き換えるもの(予想)')).toContainText('片付けの対象になりうる写しと項目はありません');
   await expect(step(dialog, '通信')).toContainText('gh');
   await expect(step(dialog, '通信')).toContainText('api.github.com');
   expect(cliCalls(home)).toEqual([]);
@@ -342,6 +357,10 @@ test('marketplace の管理: Copilot への問い合わせ(確認の画面)と�
   await expect(alert).toContainText('beta');
   await expect(alert.locator('code.out').first()).toHaveText('copilot plugin marketplace remove --force deps-tools');
   await expect(alert).toContainText('acm は --force を付け直しません');
+  // 名前は一覧に 1 回だけ。計画の「外れるプラグインはありません」は失敗の後は出さない
+  await expect(alert.locator('li', { hasText: 'alpha' })).toHaveCount(1);
+  await expect(alert.locator('p').filter({ hasText: 'alpha' })).toHaveCount(0);
+  await expect(step(dialog, '外れるプラグイン')).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'バックアップを開く' })).toBeVisible();
   await dialog.getByRole('button', { name: '閉じる' }).click();
   await expect(row(page, 'copilot', 'deps-tools')).toBeVisible();
@@ -370,6 +389,47 @@ test('marketplace の管理: codex の CLI が無いときは、理由と手で�
   // ほかのハーネスは使える
   await expect(group(page, 'claude').getByRole('button', { name: '追加…(Claude Code)' })).toBeVisible();
   expect(cliCalls(home)).toEqual([]);
+  await page.keyboard.press('Escape');
+  await stopAcm(page, acm!.proc);
+});
+
+test('marketplace の管理: acm が追加し直せない削除は逆の操作を勧めない。狭い画面の「見方」の状態の説明', async ({ page }) => {
+  test.setTimeout(90_000);
+  // ssh の取得元で登録された marketplace(acm の入力の検査は受け付けない)
+  addClaudeMarket(home, 'old-ssh', ['dep'], ['dep']);
+  const copy = join(home, '.claude/plugins/marketplaces/old-ssh');
+  write(join(copy, '.claude-plugin/marketplace.json'), JSON.stringify({ name: 'old-ssh', owner: { name: 'x' }, plugins: [] }));
+  const source = { source: 'git', url: 'git@example.com:o/old-ssh.git' };
+  const known = json('.claude/plugins/known_marketplaces.json');
+  known['old-ssh'] = { source, installLocation: copy, lastUpdated: '2026-11-20T10:00:00.000Z' };
+  write(join(home, '.claude/plugins/known_marketplaces.json'), JSON.stringify(known));
+  const settings = json('.claude/settings.json');
+  settings.extraKnownMarketplaces['old-ssh'] = { source };
+  write(join(home, '.claude/settings.json'), JSON.stringify(settings));
+  await openPlugins(page);
+
+  await manageButton(page).click();
+  await row(page, 'claude', 'old-ssh').getByRole('button', { name: '「old-ssh」を削除(確認の画面が開きます)' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(step(dialog, 'バックアップ')).toContainText('acm からは追加し直せません');
+  await expect(step(dialog, 'バックアップ')).toContainText('known_marketplaces.json');
+  await expect(step(dialog, 'バックアップ')).not.toContainText('逆の操作');
+  await dialog.getByRole('button', { name: 'CLI で削除する', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: '適用しました' })).toBeVisible({ timeout: 60_000 });
+  await expect(step(dialog, '変わったこと')).toContainText('外れたプラグインは戻りません');
+  await expect(dialog.getByRole('button', { name: 'もう一度追加する' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toBeHidden();
+
+  // 375px: 入れ子の状態の一覧は 1 段組で、説明が数文字の幅にならない
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.getByRole('button', { name: '見方' }).click();
+  const states = page.getByRole('dialog', { name: '画面の見方' }).locator('dl.sub.states', { hasText: 'manifest を読めた' });
+  const widths = await states.locator('dd').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
+  expect(widths.length).toBeGreaterThan(5);
+  expect(Math.min(...widths)).toBeGreaterThan(180);
+  expect(await states.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   await page.keyboard.press('Escape');
   await stopAcm(page, acm!.proc);
 });

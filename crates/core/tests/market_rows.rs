@@ -362,7 +362,12 @@ fn claude_rows_say_each_kind_where_it_is() {
         Some(manage::words::manual::claude_remove("proj").as_str())
     );
     assert!(p.manual.as_deref().unwrap().contains("-ErrorAction Stop"));
-    assert!(said(p, "そのプロジェクトの設定も消えます"));
+    let caution = p.caution.as_ref().expect("a caution with the command");
+    assert!(
+        caution.ja().contains("そのプロジェクトの設定も消えます"),
+        "{p:?}"
+    );
+    assert!(!said(p, "そのプロジェクトの設定も消えます"), "{p:?}");
 
     let n = row(&rows, "npm-one");
     assert_eq!((n.state, n.plugins), (S::Unsupported, None));
@@ -371,8 +376,14 @@ fn claude_rows_say_each_kind_where_it_is() {
     let d = row(&rows, "declared");
     assert_eq!((d.layer, d.state), (L::DeclaredOnly, S::NotFetched));
     assert!(!d.removable && d.manual.is_none());
-    assert!(reason(d).contains("まだ取得していない"), "{d:?}");
-    assert!(said(d, "extraKnownMarketplaces.declared"));
+    assert!(reason(d).contains("取得していないため"), "{d:?}");
+    assert!(said(d, "まだ取得していません"), "{d:?}");
+    let by_hand = d.by_hand.as_ref().expect("how to remove it by hand");
+    assert!(
+        by_hand.ja().contains("extraKnownMarketplaces.declared"),
+        "{d:?}"
+    );
+    assert!(!said(d, "extraKnownMarketplaces.declared"), "{d:?}");
 
     // Names that differ in case only: neither is removed, ids differ.
     let (a, b) = (row(&rows, "Tools"), row(&rows, "tools"));

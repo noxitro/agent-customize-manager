@@ -479,6 +479,13 @@ const cases = [
     // 行の無い stale は画面の文
     assert.equal(view({ error: 'stale' }).head, '<cf.err.stale>');
   }],
+  ['stale で state が無い(確かめのコマンドを実行してから断った): 「何も書いていません」を足さない', () => {
+    const line = { ja: '一覧と違うため、削除していません。', en: 'Nothing was removed because the list differs.' };
+    const v = view({ error: 'stale', message: line, lines: [line] });
+    assert.equal(v.head, line.en);
+    assert.deepEqual(v.detail, []);
+    assert.equal(isRetryable('stale'), true);
+  }],
   ['verify_failed: 画面の文が見出しで、どのファイルかはサーバーの行。state は出さない', () => {
     const v = view(BODIES.verify_failed);
     assert.equal(v.head, '<cf.err.verify>');
@@ -661,7 +668,7 @@ const cases = [
     const v = view(BODIES.market_source_invalid);
     assert.equal(v.head, BODIES.market_source_invalid.lines[0].en);
     assert.equal(view(BODIES.market_source_invalid, 'ja').head, BODIES.market_source_invalid.lines[0].ja);
-    for (const k of ['market_source_invalid', 'market_name_invalid', 'market_reserved', 'market_exists', 'bad_request'])
+    for (const k of ['market_source_invalid', 'market_ref_invalid', 'market_name_invalid', 'market_reserved', 'market_exists', 'bad_request'])
       assert.equal(isInputError(k), true, k);
     for (const k of ['market_not_found', 'market_not_removable', 'market_has_plugins', 'cli_not_found', 'parse', 'stale'])
       assert.equal(isInputError(k), false, k);
@@ -675,6 +682,7 @@ const cases = [
   ['行の無い marketplace の失敗は、コードごとの画面の文', () => {
     for (const [code, key] of [
       ['market_source_invalid', 'cf.err.mktSource'],
+      ['market_ref_invalid', 'cf.err.mktRef'],
       ['market_name_invalid', 'cf.err.mktName'],
       ['market_reserved', 'cf.err.mktReserved'],
       ['market_exists', 'cf.err.mktExists'],

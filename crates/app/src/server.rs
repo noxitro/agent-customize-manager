@@ -1342,6 +1342,7 @@ fn market_status(c: MarketCode) -> StatusCode {
         // Copilot's CLI answered with a refusal, like `cli_failed`.
         MarketCode::HasPlugins => StatusCode::BAD_GATEWAY,
         MarketCode::SourceInvalid
+        | MarketCode::RefInvalid
         | MarketCode::NameInvalid
         | MarketCode::Reserved
         | MarketCode::Exists

@@ -97,6 +97,7 @@ export function isRetryable(code: string): boolean {
 export function isInputError(code: string): boolean {
   return (
     code === 'market_source_invalid' ||
+    code === 'market_ref_invalid' ||
     code === 'market_name_invalid' ||
     code === 'market_reserved' ||
     code === 'market_exists' ||
@@ -145,6 +146,7 @@ const FALLBACK: Record<string, Key> = {
   git_filter: 'cf.err.gitFilter',
   // marketplace の追加・削除(段 M)。サーバーは必ず行を付けるので、これも備え
   market_source_invalid: 'cf.err.mktSource',
+  market_ref_invalid: 'cf.err.mktRef',
   market_name_invalid: 'cf.err.mktName',
   market_reserved: 'cf.err.mktReserved',
   market_exists: 'cf.err.mktExists',
@@ -220,9 +222,12 @@ export function errorView(
   let detail: string[];
   let state = '';
   if (code === 'stale') {
-    // ファイルが変わった・CLI の起動先が変わった・git の HEAD が動いたのどれもこのコード。どれかはサーバーの行が言う
+    // ファイルが変わった・CLI の起動先が変わった・git の HEAD が動いたのどれもこのコード。どれかはサーバーの行が言う。
+    // 「何も書いていません」を足すのは、何も実行する前に分かった失敗(サーバーが state の「作り直してください」を
+    // 付ける)だけ。確かめのコマンドを実行してから断ったもの(Copilot の数えるプラグインが違う)は state が無く、
+    // 何をしなかったかはサーバーの行が言う
     head = lines[0] ?? t('cf.err.stale');
-    detail = [...lines.slice(1), t('cf.err.staleNothing')];
+    detail = [...lines.slice(1), ...(p.state ? [t('cf.err.staleNothing')] : [])];
   } else if (code === 'verify_failed' && !p.backupDir) {
     // acm が書いたファイルの確かめ(元に戻した)。どのファイルが違ったかは、サーバーの行が言う。
     // 外部のコマンド(git・CLI)の確かめは巻き戻さず、写しの場所を持って届くので、下の一般の形で

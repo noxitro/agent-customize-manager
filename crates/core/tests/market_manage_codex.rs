@@ -875,3 +875,34 @@ fn a_removal_that_does_not_leave_what_was_expected_fails() {
     let e = h.check(&p, Some(GIT_CONFIG), &other, "").unwrap_err();
     assert_eq!(e.code(), "cli_unexpected");
 }
+
+/// A name the personal marketplace has: removing the added one would not
+/// leave things as they were, so no undo is offered.
+#[test]
+fn an_addition_of_a_name_that_was_there_gets_no_id() {
+    let h = home();
+    write(
+        &h.paths.agents_personal_marketplace(),
+        r#"{"name":"Tools","plugins":[]}"#,
+    );
+    let dir = h.folder("tools");
+    let o = h
+        .apply(&h.plan(&add(&path_text(&dir), None)))
+        .unwrap()
+        .outcome
+        .unwrap();
+    assert_eq!(o.kind, OutcomeKind::Added);
+    assert_eq!(o.marketplace_id, None);
+}
+
+#[test]
+fn a_removal_acm_cannot_reverse_says_so() {
+    let h = home();
+    h.write_config(
+        "[marketplaces.old]\nsource_type = 'git'\nsource = 'git@example.com:o/old.git'\n",
+    );
+    h.git_market("old");
+    let plan = h.removal("old");
+    let said = plan.market.as_ref().unwrap().no_readd.clone().unwrap();
+    assert!(said.en().contains("config.toml"), "{}", said.en());
+}

@@ -140,9 +140,11 @@ pub struct MarketExpect {
     /// (`name@marketplace`) and their copies
     /// (`installed-plugins/<marketplace>/<plugin>`; a key never has a `/`).
     pub cleanup: Vec<String>,
-    /// Copilot: the names of its own list as the plan copied them (a row
-    /// only that list has is checked against these, not against what is
-    /// kept in memory; stage M's decision P1-2).
+    /// Copilot's removal: the names of its own list as the plan copied them
+    /// (a row only that list has is checked against these, not against what
+    /// is kept in memory; stage M's decision P1-2). An addition of any
+    /// harness: the names there were, as far as the plan could know (the
+    /// result offers undoing only for another one; P1-5).
     pub listed: Vec<String>,
 }
 
@@ -371,6 +373,12 @@ pub struct MarketPlanInfo {
     /// Copilot: the copies of plugins from directory marketplaces its CLI
     /// may clear on any command (stage M's decision P0-1).
     pub cleanup: Vec<PathBuf>,
+    /// Copilot: the `enabledPlugins` keys of those plugins its CLI may take
+    /// out of `settings.json` (`name@marketplace`).
+    pub cleanup_entries: Vec<String>,
+    /// A removal acm cannot offer to reverse (the recorded source does not
+    /// pass the input check): said on the confirmation and with the result.
+    pub no_readd: Option<Text>,
     /// The settings files with comments that the CLI rewrites, so that the
     /// comments are lost (stage M's decision S4: the plan is made, and the
     /// confirmation warns).

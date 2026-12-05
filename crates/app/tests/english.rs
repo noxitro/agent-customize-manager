@@ -1627,6 +1627,7 @@ async fn marketplaces_read_in_english() {
     e.assert_clean();
     for code in [
         "market_source_invalid",
+        "market_ref_invalid",
         "market_name_invalid",
         "market_reserved",
         "market_exists",
