@@ -2,7 +2,7 @@
 
 複数のコーディングエージェント(Claude Code・GitHub Copilot・OpenCode・Codex・Strata)に入れた skills / MCP サーバー / agents / commands / plugins を、1 つのブラウザ画面で一覧・確認するための Windows 向けツールです。どのハーネスがどの資産を読んでいるかを 1 行で見られます。
 
-> いまは開発の初期段階です。5 つのハーネスの資産を一覧で読み取り、ハーネスごとに有効・無効を切り替えられます(書き込む前に差分を見せて確認を取り、バックアップを残します。Claude Code と Copilot のプラグインは公式の CLI で切り替えます)。更新は、押したときだけ新しい版があるかを確かめ、skills ツール(`npx skills`)で入れた skill は acm で更新できます(下の「更新」)。リンク越しに読まれる skill の実体が git の作業ツリーにあるものは、git の早送りで更新でき、`git reset --keep` で取り消せます。Claude Code と Copilot のプラグインは、公式の CLI(`plugin update`)に更新させます(acm では戻せません)。マーケットプレイスは閲覧だけできます(導入はできません)。Strata の切り替えは、これから追加します(計画は `docs/PLAN.md`)。
+> いまは開発の初期段階です。5 つのハーネスの資産を一覧で読み取り、ハーネスごとに有効・無効を切り替えられます(書き込む前に差分を見せて確認を取り、バックアップを残します。Claude Code と Copilot のプラグインは公式の CLI で切り替えます)。更新は、押したときだけ新しい版があるかを確かめ、skills ツール(`npx skills`)で入れた skill は acm で更新できます(下の「更新」)。リンク越しに読まれる skill の実体が git の作業ツリーにあるものは、git の早送りで更新でき、`git reset --keep` で取り消せます。Claude Code と Copilot のプラグインは、公式の CLI(`plugin update`)に更新させます(acm では戻せません)。マーケットプレイスは閲覧できます(プラグインや skill の導入はできません)。Claude Code・Copilot・Codex の marketplace の登録は、公式の CLI で追加・削除できます(下の「marketplace を追加・削除する」。acm では戻せません)。Strata の切り替えは、これから追加します(計画は `docs/PLAN.md`)。
 
 ## 使い方
 
@@ -64,7 +64,7 @@
 - 無効の印が無いもの(上の「台帳へ移す」「退避する」)は `~/.acm/disabled/` へ移し、`~/.acm/disabled/ledger.json` に元の場所を記録します。一覧では「無効(acm が退避)」と出て、スイッチで元の場所へ戻せます。リンクは、リンクだけを外して種類とリンク先を記録します(リンク先には触れません)。台帳には MCP の設定の値も入るので、ほかの人に渡さないでください。
 - Claude Code と Copilot のプラグインは、acm が設定ファイルを書かず、公式の CLI(`claude plugin disable|enable <名前@marketplace> --scope user` と `copilot plugin disable|enable <名前@marketplace>`)を実行して切り替えます。確認の画面に、実行するコマンドと予想される設定の変化を出します。
   - CLI は許可したものだけを、シェルを介さずに起動します。90 秒で止め、出力は一定量までしか取り込みません。確認の画面には、実際に起動するファイルの場所も出します(`PATH` の先頭に別のものがあったときに気づけるように)。
-  - Copilot の CLI は、プラグインの切り替えでも外部(GitHub)へ通信します(実測)。
+  - Copilot の CLI は、プラグインの切り替えでも外部(GitHub)へ通信します(実測)。偽の HOME でも通信したのは、本物の `gh` がシステムの鍵の保管庫のトークンを渡したためかもしれません(推測)。
   - 環境変数 `CLAUDE_CONFIG_DIR` や `COPILOT_HOME` が設定されていると、CLI が書く場所と acm が読む場所が食い違うため、そのハーネスのプラグインは切り替えられません。
   - 実行の後に設定を読み直し、狙った状態になったか、ほかの設定が変わっていないかを確かめます。うまくいかなかったときは CLI の出力の要約とバックアップの場所を出し、acm は元に戻しません(CLI が acm の読まない状態も変えうるため)。戻すときは「バックアップ」から選んでください。戻すときは CLI を使わず設定ファイルを直接書き戻すため、CLI が自分で持っている記録と食い違うことがあります(確認の画面にも出します)。
   - CLI が見つからないとき、project・local の範囲のプラグイン、Copilot で marketplace を通さずに入れたプラグイン(状態が acm の読まない `config.json` にあるため)は、切り替えられません。
@@ -182,9 +182,82 @@ Claude Code と Copilot のプラグインは、acm が設定ファイルを書�
 - 一覧の長い名前は 1 行で省きます(狭い幅では 2 行まで)。マウスを重ねるか、詳細の見出しで全文を見られます。接続先などの URL は、ホスト名の途中で折り返さないように出します。
 - MCP Registry は 2 万件以上あるため、名前順の先頭 5 ページ(500 件)だけを取ります。検索もこの範囲の中だけです。このことは掲載元の表の注意と、MCP の件数の「(先頭 5 ページ分)」に出し、検索して見つからないときにも添えます。
 
+#### marketplace を追加・削除する
+
+Claude Code・Copilot・Codex の marketplace の登録を、各ハーネスの公式の CLI で追加・削除できます。プラグインの導入はしません。
+
+**開き方と一覧**
+
+- 探索の Plugins の「marketplace を管理」で開きます。「掲載元」の表の Claude Code・Copilot・Codex の行の「管理」からは、その群の見出しに焦点を置いて開きます。探索を開くと上の「どこへ通信するか」の通信が起きます(管理だけを通信なしで開く方法はありません)。パネルを開くことと確認の画面を開くことでは、CLI を起動せず、通信も増えません。
+- ハーネスごとに群に分け、行ごとに名前・取得元・プラグインの数・導入数(範囲の内訳は title)・所有者・最終取得(何の日時かは title)・状態と、「既定」「組み込み」「自動更新」の印を出します。一覧はハーネスの設定と写しのファイルから作ります。
+- 「掲載を見る(n)」でパネルを閉じ、探索の Plugins の一覧をその marketplace の掲載に絞ります(絞り込みは外せます。掲載が 0 件の行には出ません)。
+
+**追加する**
+
+- 群の「追加…」で取得元を入れます。受け付けるのは次の形です(ほかは入力の欄の下に理由を出し、CLI を起動しません)。
+  - `owner/repo`(GitHub)
+  - ユーザー情報・クエリ・`#` を含まない `https` の URL(Claude Code は git のリポジトリか `marketplace.json` の URL、Copilot と Codex は git の URL として読みます)
+  - この PC の固定ドライブの絶対パス(そのハーネスの manifest に `name` があるフォルダー。Claude Code は `.json` のファイルも)
+  - ブランチかタグは別の欄に入れます(Claude Code と Codex は git の取得元だけ、Copilot は `owner/repo` だけ)
+- 断るもの: `file://`・`http://`・ssh と `git@…` の形・相対パス・`~` で始まるパス・ネットワーク上や取り外しできるドライブの場所・`..` や `#` を含むパス・`-` で始まる文字列・使えない名前・予約された名前・登録済みの名前(後の 3 つは、手元の取得元で名前を読めるときに先に確かめます)。
+- 追加するのは利用者の範囲だけです(プロジェクトには足しません)。
+- 確認の画面に、取得元の読み方・名前(遠い取得元は「実行するまで分かりません」)・実行するコマンドと起動するファイル・書き換えるもの(予想)・接続先・注意・バックアップを出し、「CLI で追加する」を押したときだけ実行します。実行するコマンドは次のとおりです(作業フォルダーは acm の空のフォルダー `~/.acm/run`)。
+  - Claude Code: `claude plugin marketplace add --scope user --json -- <取得元>`
+  - Copilot: `copilot plugin marketplace add <取得元>`。`settings.json` に項目が増えないときだけ、確かめに `copilot plugin marketplace list --json` も実行します
+  - Codex: `codex plugin marketplace add <取得元> [--ref <名前>] --json`
+- 追加は 180 秒、削除は 90 秒、一覧の問い合わせは 45 秒で止めます。途中で止めると、clone の作業フォルダーやロックのファイルが残ることがあります(失敗の文に場所を出します)。
+- 成功すると、パネルの行に焦点が移ります。結果の画面の「追加を取り消す」は、その名前の削除の確認に進みます(追加の前に同じ名前が無かったときだけ出します)。
+
+**削除する**
+
+- 行の「削除…」で確認の画面を開きます。確認の画面に、この marketplace から入れたプラグインのうち外れるもの(Codex は残るもの)・ほかのプロジェクトの設定の宣言(Claude Code。手元のドライブの 200 件まで読みます。書きません)・消える写しを出し、「CLI で削除する」(プラグインごと外すときは「プラグインごと CLI で削除する」)を押したときだけ実行します。
+
+| ハーネス | コマンド | 入れたプラグイン |
+|---|---|---|
+| Claude Code | `claude plugin marketplace remove --json -- <名前>` | 外れます(利用者の範囲の導入の記録と `enabledPlugins`) |
+| Copilot | `copilot plugin marketplace remove <名前>`(ファイルで導入済みのプラグインがあると分かるときは `--force`。その前に `copilot plugin list --json` で数え直し、確認の画面の一覧と違えば削除せずに止めます) | `--force` のときは外れます |
+| Codex | `codex plugin marketplace remove <名前> --json` | 外れません(`config.toml` の記録とキャッシュが残ります) |
+
+- 削除できないもの(行に理由を出し、手で打つコマンドや手で直す場所があれば添えます)
+  - 既定のもの: Copilot の `awesome-copilot`、Codex の curated の marketplace。Claude Code の `claude-plugins-official` は削除できますが、そのプラグインがすべて外れ、対話のセッションを開くと Claude Code が足し直すことがあります
+  - Claude Code の組み込みの Directory(オン・オフの手で打つコマンドを出します)、設定で宣言しているだけで取得していないもの、**プロジェクトかローカルの範囲で入れたプラグインがあるもの**(CLI はそれらの記録も消すため)。最後のものには、`~/.acm/run` に移ってから打つ形のコマンドを出します。プロジェクトのフォルダーの中で打つと、そのプロジェクトの設定も消えます
+  - Codex の個人の marketplace(`config.toml` に登録していないもの)
+  - 写しだけがあって登録されているか分からないもの(Copilot)、acm の扱わない種類のもの、大文字と小文字だけが違う名前がほかにあるもの、CLI に渡せない名前のもの、設定を読めないもの
+  - CLI が見つからないときと、`CLAUDE_CONFIG_DIR` などで CLI の書く場所が acm の読む場所と違うとき
+- Copilot が、acm の読まない記録にある導入済みのプラグインを理由に削除を断ったときは、名前と `copilot plugin marketplace remove --force <名前>` を出します。acm は `--force` を付け直しません(外れるものを確かめてから、ターミナルで自分で実行してください)。
+- 削除の結果の「もう一度追加する」は、記録した取得元が追加の入力の検査を通るときだけ出します。外れたプラグインは戻りません。
+
+**Copilot に一覧を問い合わせる**
+
+- Copilot の `config.json`(認証情報が入るので acm は読みません)にだけある古い登録と、組織・Team の marketplace は、ファイルからは分かりません。「Copilot に一覧を問い合わせる」は `copilot plugin marketplace list --json` の確認の画面を開き、「Copilot に問い合わせる」を押したときだけ実行します。Copilot は `gh` と `git` を起動し、サインインしていれば `api.github.com` に接続することがあります。
+- 受け取った一覧は 10 分のあいだメモリに持ち、行に重ねます(一覧だけにある行には「Copilot の一覧だけ」と出します)。Copilot の CLI を動かす操作(切り替え・更新・追加・削除)の後は捨てます。ファイルには保存しません。
+- 一覧だけにある行を削除できるのは、問い合わせてから 10 分以内で、この marketplace から入れたプラグインが無く、Claude Code に同じ名前の marketplace が無いときだけです(削除の後に、一覧を問い合わせ直して確かめます)。
+
+**戻せないこと**
+
+- marketplace の追加・削除と問い合わせは、acm では戻せません(CLI が写しを作ったり消したりし、プラグインの記録も変えるため)。実行の前に、記録のために次のファイルを `~/.acm/backups/<日時>-<id>/` に写しますが、acm はそこから戻しません: Claude Code は `settings.json`・`known_marketplaces.json`(削除では `installed_plugins.json` も)、Copilot は `settings.json`、Codex は `config.toml`。バックアップの一覧には、戻せない理由を出します。
+- 失敗しても acm は何も元に戻しません。何が起きたか・CLI の出力(URL の認証情報などは伏せます)・写しの場所を出します。
+
+**気を付けること**
+
+- Copilot の CLI は、directory の marketplace から入れたプラグインの写しと `config.json` の記録を、どのコマンドでも片付けることがあります。片付けられうる写しは確認の画面に並べます(Copilot CLI 1.0.118 の実測では起きませんでした)。
+- Copilot の CLI は `settings.json` を丸ごと書き直すので、コメントがあれば消えます(確認の画面に錆色で出し、元のファイルの写しの場所を結果にも出します)。Codex の CLI は `config.toml` を書き直すので、改行コードが LF になり、BOM が消えます(コメントと値は残ります)。
+- Copilot アプリや Codex アプリが動いていると、書き込みがぶつかることがあります。閉じてから実行すると確実です。
+- 非公開の marketplace は、保存済みの資格情報(Git Credential Manager や `gh`)で取れることがあります。acm はサインインの窓を出さないように CLI を起動するので、サインインが要るときは失敗します。ターミナルで `gh auth login` などでサインインしてから、もう一度試してください。
+- **codex は `PATH` にあるものだけ**を使います。見つからなければ、理由と手で打つコマンドを出します(Codex アプリに同梱された `codex.exe` は使いません)。
+
+**一覧に出せないもの**
+
+| ハーネス | 出せないもの | 理由 |
+|---|---|---|
+| Claude Code | claude.ai から同期した marketplace、`settings`・`npm` 型の中身 | 形を確かめていないため(あることは注記します) |
+| Copilot | 問い合わせるまでの、`config.json` だけの古い登録と組織・Team・管理ポリシー・リポジトリの設定の分 | `config.json` は読まないため |
+| Copilot | 非公開の marketplace を Copilot が読めるか | acm はトークンを読まないため |
+| Codex | system・組織の管理・プロジェクトの `config.toml` の分 | 利用者の `config.toml` だけを読むため |
+
 #### どこへ通信するか
 
-acm 自身が外へつなぐのは、次の 5 つの場面に限ります: 「探索」を開く、「再取得」を押す、skill の SKILL.md を取得する、「更新を確認」を押す、更新の確認の画面を開く(更新の計画を作る)。起動しただけではどこにもつなぎません。acm が起動するプログラムがつなぐ先は、この表とは別に下にまとめました。
+acm 自身が外へつなぐのは、次の 5 つの場面に限ります: 「探索」を開く、「再取得」を押す、skill の SKILL.md を取得する、「更新を確認」を押す、更新の確認の画面を開く(更新の計画を作る)。起動しただけではどこにもつなぎません(marketplace を追加・削除した後は探索の一覧を読み直しますが、24 時間以内の取得分は取り直しません)。acm が起動するプログラムは、プラグインの切り替えと更新、git の確認と更新に加えて、marketplace の管理で「Copilot に一覧を問い合わせる」を適用したときと、追加・削除を適用したときにもつなぎます。acm が起動するプログラムがつなぐ先は、この表とは別に下にまとめました。
 
 | 接続先 | 何を取るか | いつ |
 |---|---|---|
@@ -203,17 +276,21 @@ acm が起動するプログラムは、acm の許可リストやプロキシの
 | プログラム | 接続先 | いつ |
 |---|---|---|
 | `git` | 作業ツリーに設定されたリモート。ホストは限りません(https でも ssh でも)。プロキシと認証は git 自身の設定で決まります。リモートがこの PC のフォルダーなら、どこにもつなぎません(共有フォルダーやネットワークドライブの上なら、そのサーバーへつなぎます) | 「更新を確認」で、リンク越しに読まれる skill の実体が git の作業ツリーにあるとき(`git ls-remote`。書き込みはしません)。git の更新の確認の画面を開いたとき(`git fetch`。`.git` の中へオブジェクトだけを書きます)。適用の早送りと取り消し(`reset --keep`)は通信しません |
-| `copilot` | GitHub(`gh.exe` も起動します。実測) | Copilot のプラグインを切り替えたとき |
+| `copilot` | GitHub(`gh.exe` も起動します。実測。偽の HOME でも通信したのは、本物の `gh` がトークンを渡したためかもしれません。推測) | Copilot のプラグインを切り替えたとき |
 | `copilot` | marketplace とプラグインの取得元(GitHub など。git で取り直します)。`gh.exe` を起動して github.com のサインインを確かめます(実測) | Copilot のプラグインを CLI で更新したとき |
 | `claude` | Anthropic のサーバーに接続することがあります(acm は必要のない通信を止める変数を付けて起動します。下の注意) | Claude Code のプラグインを切り替えたとき |
 | `claude` | marketplace とプラグインの取得元(github・git・npm など。共有フォルダーの上の marketplace なら、そのサーバー)、依存のパッケージの registry(npm と Bun の既定は `registry.npmjs.org`)、Anthropic のサーバー(接続することがあります。下の注意) | Claude Code のプラグインを CLI で更新したとき |
+| `claude` | `owner/repo` は github.com(HTTPS の clone か SSH。SSH の 22 番にはプロキシの設定が効きません)、git と `marketplace.json` の URL はそのホスト。フォルダーとファイルの追加と削除は、取得をしません(acm は遠隔計測を止める変数を付けます。実測ではローカルの代理に接続の要求が 0 件でした) | Claude Code の marketplace を追加・削除したとき |
+| `copilot` | `gh`(`gh auth token`)と `git` を起動します。遠い取得元の追加は github.com などから clone し、非公開なら保存済みの資格情報が使われることがあります。サインインしていれば `api.github.com` に接続することがあります(ログを `~/.copilot/logs` に書きます) | Copilot の marketplace の追加・削除と、一覧の問い合わせを適用したとき |
+| `codex` | git の取得元の追加は、`git` がそのホストから clone します(git の認証ヘルパーを使います)。フォルダーの追加と削除は接続しない想定です(実測していません。サインインしていると設定を問い合わせるかは確かめていません) | Codex の marketplace を追加・削除したとき |
 
 - git は、フック・fsmonitor・認証の入力の求め(`GIT_TERMINAL_PROMPT=0` など)を止めて起動します。認証ヘルパーと ssh(`core.sshCommand`)は止めません(止めると、認証の要るリモートを確かめられないため)。認証を求められたら「git が認証を求めたため、止めました」で止めます。
 - プラグインの更新の確認の画面の「通信」の段には、その計画で CLI が接続しうる先(marketplace の取得元のホスト(共有フォルダー `\\server\share`・`file://server/…`・ネットワークドライブの上の marketplace なら、そのサーバー)、プラグインの取得元、npm のパッケージなら registry、写しの版が依存のパッケージを持てば `registry.npmjs.org`、Claude Code は `api.anthropic.com`、Copilot は `github.com`)を、ホストと理由ごとに 1 行で出します(GitHub の marketplace の Copilot のプラグインは、marketplace の取得と `gh` の起動の 2 行になります)。手元の marketplace の写しにそのプラグインの記録が無いなど、取得元の一部を読めないときは、中身の注意にそう出します。接続先を決めるのは CLI で、これは acm に分かる範囲の予想です。
 - 実測(偽 HOME・この PC のフォルダーの marketplace・Claude Code 2.1.310・Copilot CLI 1.0.114。`docs/PLAN.md` の「P5: 更新(段 3)」): `claude` の `plugin` のコマンドは、ほぼ毎回 Anthropic のアドレス(160.79.104.10:443 など)へ接続しました(準備の `marketplace add`・`install` を含めて 50 回中 49 回)。acm が付ける `DISABLE_TELEMETRY=1` の下でも同じでした。`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を付けると 9 回中 0 回で、更新(`update`)と切り替え(`enable`・`disable`)はどれも通りました。この実測を受けて、acm が起動する `claude` には、この変数も付けています(切り替え・更新とも)。接続先を決めるのは CLI なので、確認の画面には「接続することがあります」と出します。
+- 接続先の確度: Claude Code の github・git・URL の取得先は調査の実測、Copilot の「サインインしていれば」の分は推測です(偽の HOME はサインインしていないので測れません)。Codex の分はこの PC に `codex` が無いので、acm の作ったコマンドでは測っていません。
 - 実測: Copilot の CLI は、最初の起動で自分のパッケージを `%LOCALAPPDATA%\copilot\pkg` に展開します(1〜3 秒、通信は見られませんでした)。GitHub にサインインしていない偽 HOME では、`copilot` も `gh` も `git` もどこにも接続しませんでした(3 回)。サインインしているときの通信は測っていません。
 - 取得した内容は `~/.acm/cache/` に掲載元ごとに保存し、24 時間は通信せずに使います。24 時間を過ぎると ETag などで「変わったかどうか」だけを確かめます。「再取得」を押すと 24 時間以内でも確かめ直します。
-- Claude Code・Copilot・Codex の marketplace は、各ハーネスが手元に持っている写しを先に読みます(Claude Code は `~/.claude/plugins/marketplaces/` と `plugin-catalog-cache.json`、Copilot は `%LOCALAPPDATA%\copilot\marketplaces\`、Codex は `config.toml` の `[marketplaces.*]` が指すフォルダー)。外部のコマンド(`copilot` など)は起動しません。
+- Claude Code・Copilot・Codex の marketplace は、各ハーネスが手元に持っている写しを先に読みます(Claude Code は `known_marketplaces.json` の記録の種類に応じて clone・ダウンロードしたファイル・利用者のフォルダーと、`plugin-catalog-cache.json`、Copilot は `%LOCALAPPDATA%\copilot\marketplaces\`、Codex は `config.toml` の `[marketplaces.*]` が指すフォルダーか `$CODEX_HOME/.tmp/marketplaces/` の clone)。一覧と掲載では外部のコマンド(`claude`・`copilot`・`codex`)を起動しません。起動するのは、marketplace の管理の問い合わせと適用のときだけです。手元に写しの無い GitHub の marketplace の `marketplace.json` が 404 だったことは 24 時間覚え、その間は取りに行きません(「再取得」では取り直します)。
 
 ## 必要なもの(ビルドするとき)
 
@@ -229,30 +306,32 @@ acm が起動するプログラムは、acm の許可リストやプロキシの
 | UI のビルド(exe に内蔵される) | `npm --prefix ui run build` |
 | Rust の検査 | `cargo fmt --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo test --workspace` |
 | デバッグ起動(ブラウザを開かず URL を表示) | `cargo run -p acm-app --bin acm -- --no-browser` |
-| 画面の e2e(偽 HOME の acm.exe を、インストール済みの Chrome で操作。プラグインの切り替えと更新は代役の CLI で、ロックの skill の更新は 127.0.0.1 の GitHub の代役で、git の更新は偽 HOME の中の git リポジトリで試す。日本語の画面・英語の画面・設定の保存・更新) | `npm --prefix ui run build` → `cargo build -p acm-app` → `npm --prefix e2e ci` → `npm --prefix e2e test` |
+| 画面の e2e(偽 HOME の acm.exe を、インストール済みの Chrome で操作。プラグインの切り替えと更新と marketplace の追加・削除は代役の CLI で、ロックの skill の更新は 127.0.0.1 の GitHub の代役で、git の更新は偽 HOME の中の git リポジトリで試す。日本語の画面・英語の画面・設定の保存・更新・marketplace) | `npm --prefix ui run build` → `cargo build -p acm-app` → `npm --prefix e2e ci` → `npm --prefix e2e test` |
 | サーバーの英文を一覧で読む(`text!` の日本語と英語の組を書き出す) | `ACM_I18N_DUMP=i18n.tsv cargo test -p acm-core --test i18n_lint` → `target/i18n.tsv` |
-| 本物の `claude`・`copilot` を偽 HOME に向けたテスト(選んだときだけ) | 環境変数 `ACM_TEST_REAL_CLI=1` を付けて `cargo test -p acm-core --test cli_real` / `npm --prefix e2e test` |
+| 本物の `claude`・`copilot`・`codex` を偽 HOME に向けたテスト(選んだときだけ) | 環境変数 `ACM_TEST_REAL_CLI=1` を付けて `cargo test -p acm-core --test cli_real` / `npm --prefix e2e test` |
 
-- 既定の `cargo test` と e2e は、本物の CLI を 1 つも起動しません(代役の `crates/core/tests/cli_stub/` を使います。代役は名前の頭で答えを変えます: プラグインの更新なら `uptodate`・`skipped`・`failed`・`shown`・`nojson`・`purge` など)。本物の CLI のテストは、`ACM_TEST_REAL_CLI=1` で選んだときだけ走ります。ファイルは偽 HOME の中で閉じ、偽 HOME はテストの最後に消しますが、通信は閉じません。Copilot の CLI は、プラグインの切り替えでも外部へ通信します(実測)。
+- 既定の `cargo test` と e2e は、本物の CLI を 1 つも起動しません(代役の `crates/core/tests/cli_stub/` を使います。代役は名前の頭で答えを変えます: プラグインの更新なら `uptodate`・`skipped`・`failed`・`shown`・`nojson`・`purge` など、marketplace の追加と削除なら `already`・`invalid`・`notconf`・`perm`・`hang`・`deps`・`team`・`oldjson`・`cleanup` など)。本物の CLI のテストは、`ACM_TEST_REAL_CLI=1` で選んだときだけ走ります。ファイルは偽 HOME の中で閉じ、偽 HOME はテストの最後に消しますが、通信は閉じません。Copilot の CLI は、プラグインの切り替えでも外部へ通信します(実測)。
   - `crates/core/tests/cli_real.rs` は、どのテストも作業フォルダーを偽 HOME の `~/.acm/run` に固定し(準備で動かす CLI も)、`PATH` の先頭に「呼ばれたことを記録して何も返さない」`gh` の代役を置き、`GH_CONFIG_DIR` も偽 HOME に向けます。代役が呼ばれたこと(Copilot が `gh` を起動すること)とトークンが渡らなかったことを確かめ、本物の `gh` のフォルダーを `PATH` から外せないときはテストを飛ばします。偽 HOME 全体のハッシュを前後で取り、CLI が書いてよい場所の外が変わっていないことを、どの実行でも確かめます(準備の実行・ヘルプ・2 度目の更新・acm を通した切り替えと更新を含めて、確かめを飛ばせる実行はありません)。偽 HOME を git の作業ツリーにした版も Claude Code と Copilot で走らせます。Claude Code では、プラグインを自分の git リポジトリに置き、marketplace が `{"source":"url","url":"file:///…"}` で指す場合も走らせます(段 3 の測定の後に足したもので、まだ走らせていません。`docs/PLAN.md`)。
+  - marketplace の追加と削除のテストも同じ守りで走り、Claude Code の追加では、手元の代理(何も通さない)に接続の要求を記録します。`codex` は `PATH` のものを使い、無ければ `ACM_TEST_CODEX_DIR`(`codex.exe` のあるフォルダー。テストだけが読みます)を指定できます。どちらも無ければ飛ばします。
   - 本物の CLI は、偽 HOME の中にも書きます: Claude Code の更新は `~/.claude/plugins/cache/**` と `installed_plugins.json`、Copilot は `installed-plugins` の中身・`config.json`・`%LOCALAPPDATA%\copilot\marketplaces`(git の取り直し)・`logs`・`TEMP` の `node-compile-cache`。Copilot は最初の起動で自分のパッケージを偽 HOME の `%LOCALAPPDATA%\copilot\pkg` に展開します。Copilot の `plugin marketplace add file:///…` は、この PC のパスとして読まれて通りません(テストは git の marketplace の記録を `settings.json` に書いて使います)。
 - e2e の acm.exe の `PATH` は、代役のフォルダー・node のフォルダー・Git の cmd フォルダー(テストを動かす人の `PATH` で見つかる git から決めます)だけです。本物の `claude` と `copilot` がその `PATH` で見つからないことを、acm の子が受け取った環境で確かめています。
 - 更新の git のテスト(`crates/core/tests/update_git.rs` と e2e)は、本物の git を、偽 HOME の中のリポジトリ(file:// の bare リポジトリ)に対して動かします。環境は空にし、一時の HOME・`GIT_CONFIG_NOSYSTEM=1`・一時の `GIT_CONFIG_GLOBAL` を渡すので、利用者の `~/.gitconfig` と system の設定は読みません。git が `PATH` に無い PC では、その部分を飛ばします(e2e は注記を残します)。通信は 127.0.0.1 だけです。
-- 更新の GitHub は、debug ビルドの acm.exe だけが読む環境変数 `ACM_TEST_GITHUB_BASE`(`http://127.0.0.1:<ポート>` だけ。`ACM_HOME` も設定したときだけ効きます)で、手元の代役に向けられます。release ビルドには、この名前も読む処理も入っていません。
+- 更新の GitHub は、debug ビルドの acm.exe だけが読む環境変数 `ACM_TEST_GITHUB_BASE`(`http://127.0.0.1:<ポート>` だけ。`ACM_HOME` も設定したときだけ効きます)で、手元の代役に向けられます。これを受け付けた debug の acm.exe は、探索の掲載元にも問い合わせません(手元の写しと保存した取得分だけを読みます。e2e が外へ接続しないように)。release ビルドには、この名前も読む処理も入っていません。
 - 開発サーバーの更新の表示: mode を付けないと、前に確かめた記録(更新あり・最新・確認できなかった・前回の確認分などが混ざる)が出ます。`?mode=updates` は何も確かめていない状態から始まり、「更新を確認」で見つかります(「止める」も試せます)。`?mode=ratelimit` で GitHub の回数の上限、`?mode=offline` で接続できないとき、`?mode=gitdirty` で git の未コミットの変更、`?mode=updatefail` で更新の計画を作れないとき(取得の間に上流が変わった)を確かめられます。確認・止める・計画・適用・戻すは合成データの代役で動き、通信もファイルの書き込みもしません。
 - 開発サーバーのプラグインの更新(Claude Code の commit-commands・frontend-design・security-guidance、Copilot の independent-review・docs-helper。確認の画面の通信・片付けうるものは、サーバーと同じ形の合成データ): mode を付けないと、CLI の計画 → 適用 → 更新した、を試せます(バックアップの一覧に「acm では戻せない」記録が足されます)。`?mode=nocli` で CLI が見つからない一覧(理由と手で実行するコマンド)、`?mode=pluginplanfail` で計画を作れないとき、適用は `pluginuptodate`(すでに最新)・`pluginskipped`(CLI が見送った)・`plugincleanup`(Copilot が directory の marketplace の写しを片付けた注意)・`pluginfail`(CLI の失敗)・`pluginrefused`(承認の要るコマンド)・`pluginnojson`・`pluginother`(CLI の答えが予想と違う)・`plugintimeout`・`pluginverify`(記録の版が答えと違う)・`pluginstale`(計画の後に記録が変わった)で確かめられます。
 - 開発サーバーの git の更新(`~/dotfiles` の commit-style・review-style): mode を付けないと、早送りの計画 → 適用 → 「元に戻す」(`reset --keep`)と、バックアップの一覧の git の記録から戻すを試せます。確認の状態は `?mode=gitahead`(手元が先)・`gitauth`(認証を求めた)・`gitgone`(追跡先の枝が消えた)、計画を作れないときは `gitdirty`・`gitdiverged`・`gitlocked`・`gitauth`・`gitshallow`・`gitlfs`・`gitgitlink`・`gitsymlink`・`gitfilter`・`offline`・`remotemoved`(1 回おきに失敗し、「確かめ直す」で通る)、計画の形は `gitmany`(64 件のコミット)・`gitbare`(git の欄が無い形)、適用は `gitstale`・`gitfail`・`gittimeout`・`gitverify`・`gitunclean`(適用の後の綺麗さの注意つきで成功)、取り消しは `gitundodirty`(と、`gitfail` の reset --keep の失敗)で確かめられます。
 
+- 開発サーバーの marketplace の管理(探索の Plugins): mode を付けないと数行の一覧で、追加と削除の確認の画面 → 適用を合成データで試せます(適用は一覧を書き換え、開発サーバーを止めると戻ります)。`?mode=markets` はすべての状態と出どころの行と問い合わせの失敗、`?mode=nocodex` は `codex` が無い、`?mode=copilotlist` は Copilot に問い合わせた後、`?mode=marketfail` は追加の失敗と Copilot の依存の拒否、`?mode=marketforce` は Copilot のプラグインごとの削除(50 件を超える一覧とコメントが消える注意)です。追加の入力で `file:`・`ssh:`・`git@`・`http:`・`?` を含む文字列は入力の誤り、`reserved` を含むと予約された名前、`already` を含むと「すでに登録されていた」になります。
 - 開発サーバーでは `?mode=empty` と `?mode=error` で空と失敗の表示、`?mode=partial` で探索の一部の掲載元だけが失敗した表示、`?theme=dark` / `?theme=light` で配色を確かめられます。開発サーバーの探索は合成データで、実際には通信しません。
 - 切り替えの確認の画面は、開発サーバーでは合成データで動きます(ファイルには書きません)。`?mode=planfail` で計画を作れない場合、`?mode=stale` で確認の後にファイルが変わった場合、`?mode=applyfail` で書いた後の確認に失敗した場合、`?mode=clifail` でプラグインの CLI が狙った状態にしなかった場合を確かめられます。`?mode=empty` ではバックアップの一覧も空になります。
 - 設定や状態の置き場所は `~/.acm/` です(`prefs.json` に画面の設定、`backups/` にバックアップ、`disabled/` に退避したものと台帳、`cache/` に探索の取得分と更新の確認の結果(`cache/updates.json`。消しても、次に確かめるまで「未確認」になるだけです)、`acm.log` にログ、`server.json` に動いている acm へつなぐための情報)。環境変数 `ACM_HOME` でホームの場所を差し替えられます(テストで使います)。環境変数 `ACM_LANG`(`ja` か `en`)を付けると、起動の失敗のメッセージボックスとコマンドラインのエラーの言語を固定できます(画面の言語は変わりません)。`ACM_HOME` を指定したときは、VS Code の設定(`%APPDATA%`)と Strata の置き場所(`$DSH_HOME`)も `ACM_HOME` の下(`AppData/Roaming`・`.dsh`)を見ます。
 - 走査の結果を手元で確かめるには `cargo run --release -p acm-core --example scan_summary` を実行します(件数・所要時間・各資産の 1 行要約を表示します。MCP は伏せ字の要約だけ)。
 - 探索の取得を手元で確かめるには `cargo run --release -p acm-core --example market_summary` を実行します(掲載元ごとの状態・件数・取得日時を表示します。`-- --refresh` で 24 時間以内でも取り直し、`--installed` で導入済みと判定したものを並べます)。上の表の接続先に通信し、`~/.acm/cache/` に書きます。
-- 認証情報のファイル(`~/.claude/.credentials.json`・`~/.codex/auth.json`・`$DSH_HOME/.credentials.yaml`・`~/.copilot/config.json`・`.env`)の中身は読みません(リンクや別名で指されていないかを確かめるため、ファイルの属性だけは参照します)。
+- 認証情報のファイル(`~/.claude/.credentials.json`・`~/.codex/auth.json`・`$DSH_HOME/.credentials.yaml`・`~/.copilot/config.json`・`.env`)の中身は読みません(リンクや別名で指されていないかを確かめるため、ファイルの属性だけは参照します)。Copilot の一覧の問い合わせで出る `config.json` の登録の名前と取得元は、CLI が出力したものを伏せ字を通して表示するだけで、acm はファイルを読みません。
 
 ## 構成
 
-- `crates/core`: 資産モデルと各ハーネスの置き場所、CLI の解決、マーケットの取得(`market/`)、書き込み(`write/`)、更新の確認と計画(`update/`)
+- `crates/core`: 資産モデルと各ハーネスの置き場所、CLI の解決、マーケットの取得と marketplace の追加・削除(`market/`)、書き込み(`write/`)、更新の確認と計画(`update/`)
 - `crates/app`: HTTP サーバー(axum)、守り、単一インスタンス、起動
 - `ui/`: 画面(Svelte 5 + Vite)。ビルド結果は exe に内蔵されます
 - `PRODUCT.md` / `DESIGN.md`: 製品と画面の設計の記録
