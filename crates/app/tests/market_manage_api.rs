@@ -675,7 +675,18 @@ async fn a_refusal_for_plugins_names_them_and_the_command() {
         "{v}"
     );
     assert!(row(&c.market().await, "copilot-plugins", "deps-tools").is_some());
-    assert_eq!(c.backups().await[0]["status"], "failed");
+    // The two records may share a second, and their order is then not
+    // decided: the failed one is found by the folder the failure names.
+    let dir = v["backupDir"]
+        .as_str()
+        .unwrap()
+        .trim_end_matches(['/', '\\']);
+    let backups = c.backups().await;
+    let failed = backups
+        .iter()
+        .find(|b| dir.ends_with(b["id"].as_str().unwrap()))
+        .unwrap_or_else(|| panic!("{dir}: {backups:?}"));
+    assert_eq!(failed["status"], "failed", "{backups:?}");
 }
 
 /// Sends a POST and leaves without reading the answer.
