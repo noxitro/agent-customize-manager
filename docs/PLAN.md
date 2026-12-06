@@ -527,6 +527,18 @@ P5 の段 1 の後(fixture は 63 資産に増えた。更新の欄 `updateInfo`
   - 探索(外部へ通信するため)
   - release ビルドのメッセージボックスの目視(文は `notify` の単体テストで、英語と日本語の両方を確かめている)
 
+### 実 HOME での marketplace の読み取りのカナリア(2026-12-06、debug ビルド、実測)
+
+利用者の許可を得て行った(読み取りだけ)。
+
+- 手順: 設定ファイル 11 個の内容のハッシュ(Copilot の `config.json` は数えず読まない)と、`~/.claude/plugins`・skill・agent・`~/.copilot/installed-plugins`・`~/.codex`・`~/.acm` などの木の指紋(パス・大きさ・更新時刻。中身は読まない)を取る。debug の acm.exe を本物の HOME で `--no-browser` で起動し、`GET /api/health`・`/api/assets`・`/api/market` だけを送り、`POST /api/shutdown` で止めて、もう一度比べる。acm の子プロセスは 150 ms ごとに記録した。計画・適用・更新の確認・Copilot への問い合わせは送っていない。
+- 結果:
+  - 11 個のファイルのハッシュは、前後で変わらなかった(起動の前に 3 秒あけて 2 回取った指紋も同じで、動いている Claude Code 自身の書き込みによる揺れは出なかった)。
+  - 木の指紋で変わったのは `~/.acm/cache` の 3 ファイル(MCP レジストリと skill リポジトリ 2 つの取得結果)だけ。増えたものも消えたものも 0 件。
+  - acm の子プロセスは 0 件(`claude`・`copilot`・`codex`・`git` のどれも起動しなかった)。
+  - `GET /api/market` は 200、約 659 KB(掲載 1,179 件)、2.9 秒。Claude Code・Copilot・Codex の 3 つとも marketplace の行が出て、Claude Code と Copilot は追加できる形、Codex は CLI が PATH に無いので理由つきで追加できない形になった。
+- 調べていないもの: marketplace の追加・削除と Copilot への問い合わせ(実 HOME を書き換える、または CLI を起動する)、「更新を確認」(通信して git も起動する)。どちらも利用者の許可を得てから別に行う。
+
 ### 残る弱点
 
 | 弱点 | 状態 |
@@ -937,7 +949,7 @@ Claude Code・Copilot・Codex の marketplace の登録を、ハーネスごと�
 | M4 | project か local の範囲で入れたプラグインがある Claude Code の削除は断り、手で打つコマンドを出す(書き込みはユーザーレベルだけ) | `market/catalogs.rs` の削除の判定を外し、確認の画面の警告にする |
 | M5 | Claude Code の組み込みの Anthropic Directory は表示だけ(オン・オフは手で打つコマンド) | `market/manage/claude.rs` に remove と add の計画を足す |
 | M6 | 宣言だけの Claude Code の marketplace は、理由と手で直す場所を出す | P4a の部分編集で宣言を外す計画を足す(CLI でない書き込みになる) |
-| M7 | 実 HOME のカナリアは、利用者の許可を得てから | まだ行っていない |
+| M7 | 実 HOME のカナリアは、利用者の許可を得てから | 読み取りだけは 2026-12-06 に行った(結果は「実 HOME での marketplace の読み取りのカナリア」)。追加・削除と Copilot への問い合わせは行っていない |
 | S1 | パネルは探索の中に置く。探索を開くと、これまでと同じ 3 つのホストへ通信する。通信なしの別の入口は作らない | 入口を一覧の側へ移す(`MarketSources.svelte`・`MarketplacesPanel.svelte`) |
 | S2 | acm が起動する `claude` には、切り替え・更新・marketplace のすべてで `DISABLE_TELEMETRY=1` を付ける。段 3 の審査の後の決定で `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` も付く。どちらを付けても全部のコマンドが通ったので、外したものは無い | `update::CLAUDE_ENV` の項目を消す |
 | S3 | 本物の HOME でも `GIT_TERMINAL_PROMPT=0`・`GCM_INTERACTIVE=never`・`SSH_ASKPASS_REQUIRE=never`。サインインの窓が出ずに失敗したときの文に、ターミナルでサインインする手を書く | `Paths::market_cli_env` |
@@ -1027,7 +1039,7 @@ Claude Code・Copilot・Codex の marketplace の登録を、ハーネスごと�
 | Copilot と Codex の時間切れの後のロック | 残りうる場所は文に出すが、次の `add` がそこで止まるかは、どちらも未測定 |
 | Claude Code の保存した選択肢(`pluginConfigs`) | 削除で消えることがある、と確認の画面に出し、消えても失敗にしない(その marketplace のプラグインの項目だけ)。本物の CLI が消すかと消し方は、`userConfig` を持つプラグインでは測っていない(代役の形は推測。`cli_real.rs` にその場合は無い) |
 | Codex の system・managed・project の層、claude.ai から同期した marketplace、Copilot の組織・Team の登録 | 読まない(行や注記で言う) |
-| 実 HOME のカナリア(M7) | 行っていない(利用者の許可が要る) |
+| 実 HOME のカナリア(M7) | 読み取りだけ行った(2026-12-06)。追加・削除と Copilot への問い合わせは行っていない(利用者の許可が要る) |
 | 通信の代役のテストの時間切れ | `market_http.rs` の `etag_gives_304_not_modified` と `the_cache_reuses_a_list_for_a_while_and_keeps_its_failure` が、まれに「request lacked If-None-Match」で落ちると報告された。単独で 60 回の実行では再現せず、原因は分かっていない |
 | 画面の `/impeccable audit` と web-design-guidelines の照合 | この段の実装では行っていない(審査の回で行う) |
 | JS の大きさの目安 | gzip 後 94.09 kB で、80KB の目安を超えた(段 M の前は 77.36 kB)。画面の辞書とパネル・確認の画面の分。分割するか目安を改めるかは決めていない |
