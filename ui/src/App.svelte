@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import AssetTable from './lib/AssetTable.svelte';
-  import Backups from './lib/Backups.svelte';
-  import Browse from './lib/Browse.svelte';
+  import type Backups from './lib/Backups.svelte';
+  import type Browse from './lib/Browse.svelte';
   import ConfirmDialog from './lib/ConfirmDialog.svelte';
   import Detail from './lib/Detail.svelte';
   import FilterBar from './lib/FilterBar.svelte';
-  import Help from './lib/Help.svelte';
+  import type Help from './lib/Help.svelte';
   import Icon from './lib/Icon.svelte';
   import KindTabs from './lib/KindTabs.svelte';
   import Mark from './lib/Mark.svelte';
@@ -78,6 +78,30 @@
   let searchEl: HTMLInputElement | undefined = $state();
   let table: AssetTable | undefined = $state();
   let browse: Browse | undefined = $state();
+  /**
+   * 探索の画面(marketplace の管理を含む)・「見方」・バックアップの一覧は、最初の画面(自分のもの)に要らないので
+   * 別の JS に分けて、起動した後の空き時間に読む(127.0.0.1 から読むだけで、外へは通信しない)。読み終わる前に
+   * 開いたら、そのときに読む(失敗したら、次に開いたときに読み直す)
+   */
+  let BrowseView = $state<typeof Browse | null>(null);
+  let HelpView = $state<typeof Help | null>(null);
+  let BackupsView = $state<typeof Backups | null>(null);
+  const loading = new Map<string, Promise<void>>();
+  function later<M>(key: string, get: () => Promise<M>, set: (m: M) => void): void {
+    if (!loading.has(key)) loading.set(key, get().then(set, () => void loading.delete(key)));
+  }
+  const loadBrowse = () => later('browse', () => import('./lib/Browse.svelte'), (m) => (BrowseView = m.default));
+  const loadHelp = () => later('help', () => import('./lib/Help.svelte'), (m) => (HelpView = m.default));
+  const loadBackups = () => later('backups', () => import('./lib/Backups.svelte'), (m) => (BackupsView = m.default));
+  $effect(() => {
+    if (view === 'explore') loadBrowse();
+  });
+  $effect(() => {
+    if (helpOpen) loadHelp();
+  });
+  $effect(() => {
+    if (backupsOpen) loadBackups();
+  });
   /** 骨組みを出さない読み直しの最中 */
   let refreshing = $state(false);
   /** 読み直しの最中に、もう一度頼まれた(終わったら読み直す) */
@@ -544,6 +568,14 @@
     sync();
     mq.addEventListener('change', sync);
     reload();
+    const idle = requestIdleCallback(
+      () => {
+        loadBrowse();
+        loadHelp();
+        loadBackups();
+      },
+      { timeout: 2000 },
+    );
     // 開発サーバー(meta が無い)では、後から読んだ設定で、まだ変えていない値だけを置き換える
     loaded.then((p) => {
       if (!p) return;
@@ -555,6 +587,7 @@
       mq.removeEventListener('change', sync);
       document.removeEventListener('visibilitychange', onreturn);
       window.removeEventListener('focus', onreturn);
+      cancelIdleCallback(idle);
     };
   });
 </script>
@@ -649,21 +682,23 @@
 
     <main class="main" inert={modal}>
       {#if view === 'explore'}
-        <Browse
-          bind:this={browse}
-          kind={marketKind}
-          counts={marketCounts}
-          onkind={jumpMarketKind}
-          query={queries.explore}
-          {narrow}
-          bind:overlayOpen={marketOverlay}
-          onclearquery={() => (queries.explore = '')}
-          onapplied={refresh}
-          onbackups={() => {
-            remember();
-            backupsOpen = true;
-          }}
-        />
+        {#if BrowseView}
+          <BrowseView
+            bind:this={browse}
+            kind={marketKind}
+            counts={marketCounts}
+            onkind={jumpMarketKind}
+            query={queries.explore}
+            {narrow}
+            bind:overlayOpen={marketOverlay}
+            onclearquery={() => (queries.explore = '')}
+            onapplied={refresh}
+            onbackups={() => {
+              remember();
+              backupsOpen = true;
+            }}
+          />
+        {/if}
       {:else}
         <div
           class="work"
@@ -854,11 +889,11 @@
       />
     {/key}
   {/if}
-  {#if helpOpen}
-    <Help onclose={closeModal} queries={data.updates ? { github: data.updates.githubQueries, git: data.updates.gitRepos } : undefined} />
+  {#if helpOpen && HelpView}
+    <HelpView onclose={closeModal} queries={data.updates ? { github: data.updates.githubQueries, git: data.updates.gitRepos } : undefined} />
   {/if}
-  {#if backupsOpen}
-    <Backups
+  {#if backupsOpen && BackupsView}
+    <BackupsView
       onclose={closeModal}
       onrestore={restore}
       onauth={() => {

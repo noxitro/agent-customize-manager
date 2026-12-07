@@ -1041,9 +1041,17 @@ Claude Code・Copilot・Codex の marketplace の登録を、ハーネスごと�
 | Codex の system・managed・project の層、claude.ai から同期した marketplace、Copilot の組織・Team の登録 | 読まない(行や注記で言う) |
 | 実 HOME のカナリア(M7) | 読み取りだけ行った(2026-12-06)。追加・削除と Copilot への問い合わせは行っていない(利用者の許可が要る) |
 | 通信の代役のテストの時間切れ | `market_http.rs` の `etag_gives_304_not_modified` と `the_cache_reuses_a_list_for_a_while_and_keeps_its_failure` が、まれに「request lacked If-None-Match」で落ちると報告された。単独で 60 回の実行では再現せず、原因は分かっていない |
-| 画面の `/impeccable audit` と web-design-guidelines の照合 | この段の実装では行っていない(審査の回で行う) |
-| JS の大きさの目安 | gzip 後 94.09 kB で、80KB の目安を超えた(段 M の前は 77.36 kB)。画面の辞書とパネル・確認の画面の分。分割するか目安を改めるかは決めていない |
+| ~~画面の `/impeccable audit` と web-design-guidelines の照合~~ | 2026-12-07 に行った(18/20)。指摘 3 件を直した(下の「段 M の audit で直したこと」) |
+| ~~JS の大きさの目安~~ | 探索・「見方」・バックアップの一覧を別の JS に分け、最初に読む JS を gzip 後 78.30 kB にした(下の「段 M の audit で直したこと」)。画面の辞書は両方の言語を最初の JS に持ったまま |
 | 段 M の前の読み取りの誤り | 段 1 の更新の確認は、Claude Code の url・file・`path` 欄の marketplace の写しを読み損ねていた。段 M の `market::catalogs::locate` で直した |
+
+### 段 M の audit で直したこと(2026-12-07)
+
+`/impeccable audit` と web-design-guidelines の照合を、開発サーバーの見本(`?mode=markets`)で、1440×900 と 375×812、ダークとライト、日本語と英語、キーボードで行った(18/20)。コントラスト・押せる大きさ・焦点の移り方・狭い幅・英語の画面への日本語の混入は問題なし。指摘の 3 件を直した。
+
+- **サーバーの文の句点**: marketplace のパネルの行の注記・理由・手順・注意と、確認の画面の「注意」「補足」とバックアップの段の文は、サーバーの文(句点の無い 1 節)のまま、句点で終わる画面の文と並んでいた。プラグインの更新の確認の画面と同じく `sentence()` で句点を足す(確認の画面の `said` は marketplace の計画にも効かせ、`plan.notes` も通す)。
+- **確認の画面の項目名の折れ方**: 112px の列で「書き換えるもの(予 / 想)」と語の途中で折れていた。項目名に `word-break: auto-phrase`(Chrome・Edge。文節の境目で折る)と、使えないブラウザーのための `keep-all`、列に入らない語のための `overflow-wrap: anywhere` を付けた。
+- **JS の大きさ**: 探索の画面(marketplace の管理を含む)・「見方」・バックアップの一覧を動的な import にし、起動した後の空き時間(`requestIdleCallback`、遅くとも 2 秒)に 127.0.0.1 から読む。読み終わる前に開いたら、そのときに読む。最初に読む JS は gzip 後 94.87 kB → 78.30 kB(Browse 15.70 kB・Help 2.98 kB・Backups 2.10 kB は別)。外への通信は増えない(探索の掲載元への問い合わせは、これまでどおり探索を開いたときだけ)。
 
 ## 検証
 
