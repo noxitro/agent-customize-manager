@@ -280,10 +280,10 @@
     result?.outcome?.kind === 'updated' && !!result.outcome.from && result.outcome.from === result.outcome.to,
   );
   /**
-   * サーバーの文(終わりの無い 1 節)を、画面の文と並べて出すときの形。公式の CLI の計画の「中身の注意」と
-   * 「補足」は画面の文(句点で終わる)と混ざるので、句点を足して揃える
+   * サーバーの文(終わりの無い 1 節)を、画面の文と並べて出すときの形。公式の CLI の計画(プラグインの更新と
+   * marketplace)の「中身の注意」「注意」「補足」は画面の文(句点で終わる)と混ざるので、句点を足して揃える
    */
-  const said = (v: Parameters<typeof tx>[0]) => (cliUpdate ? sentence(tx(v)) : tx(v));
+  const said = (v: Parameters<typeof tx>[0]) => (cliUpdate || mp ? sentence(tx(v)) : tx(v));
   /** Copilot の CLI が片付けうるもの(directory の marketplace のプラグインの写しと enabledPlugins の項目) */
   const cleanupShown = $derived(!!pu && (pu.cleanup.length > 0 || (pu.cleanupEntries?.length ?? 0) > 0));
   /** 進行中の文(CLI の更新は依存のパッケージを入れるので長くかかることがある) */
@@ -741,7 +741,7 @@
               </p>
             {/each}
             <ul class="notes">
-              {#each mp.cautions as c, i (i)}<li>{tx(c)}</li>{/each}
+              {#each mp.cautions as c, i (i)}<li>{said(c)}</li>{/each}
               {#if mApp}<li>{t('cf.mkt.appRunning', { app: HARNESS_NAME[mApp] })}</li>{/if}
             </ul>
           </dd>
@@ -940,7 +940,7 @@
 
       {#if plan.notes.length}
         <dt>{t('cf.notes')}</dt>
-        <dd><ul class="notes">{#each plan.notes as n, i (i)}<li>{tx(n)}</li>{/each}</ul></dd>
+        <dd><ul class="notes">{#each plan.notes as n, i (i)}<li>{said(n)}</li>{/each}</ul></dd>
       {/if}
 
       <dt>{t('cf.backup')}</dt>
@@ -968,7 +968,7 @@
                   : t('cf.backupNote')}
         </p>
         <!-- 追加し直せない削除は、逆の操作を勧めずに、理由と取得元の控え方を言う -->
-        {#if mp?.noReadd}<p class="note">{tx(mp.noReadd)}</p>{/if}
+        {#if mp?.noReadd}<p class="note">{said(mp.noReadd)}</p>{/if}
       </dd>
     </dl>
   {/if}
@@ -1105,6 +1105,12 @@
     font-weight: 800;
     border-right: 1px solid var(--rule);
     padding-right: 8px;
+    /* 項目名は語の途中で折らない(「書き換えるもの(予 / 想)」「切り替えないハーネ / ス」にしない)。
+       auto-phrase(Chrome・Edge)は日本語を文節の境目で折る。使えないブラウザーは keep-all で括弧と空白の前で折る。
+       どちらでも列に入らない語だけを途中で折る */
+    word-break: keep-all;
+    word-break: auto-phrase;
+    overflow-wrap: anywhere;
   }
   .kv > dd {
     padding-left: 12px;

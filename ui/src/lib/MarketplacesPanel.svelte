@@ -35,7 +35,7 @@
   import Modal from './Modal.svelte';
   import { fmtCount, fmtDateTime, fmtDateTimeLong, t, type Key } from './i18n.svelte';
   import { MARKET_SOURCE, inMarketplace } from './market.svelte';
-  import { tx } from './text';
+  import { sentence, tx } from './text';
   import {
     HARNESS_NAME,
     MARKET_HARNESSES,
@@ -155,6 +155,11 @@
           ? 'mkt.ownerCodex'
           : 'mkt.ownerUnknown',
     );
+  /**
+   * サーバーの文(終わりの無い 1 節)を、パネルの文(句点で終わる)と並べるときの形。句点を足して揃える
+   * (確認の画面の said と同じ)
+   */
+  const said = (v: Parameters<typeof tx>[0]) => sentence(tx(v));
   /** 掲載元の注記のうち、ハーネスの注記(notes)と同じ文を除いたもの(0 行のときに 2 回出さない) */
   const otherMessages = (s: (typeof groups)[number]['source']) => {
     const noted = new Set((s.notes ?? []).map((n) => tx(n)));
@@ -243,14 +248,14 @@
       {:else if g.harness === 'codex'}
         {@render info(t('mkt.limit.codex'))}
       {/if}
-      {#each g.source.notes ?? [] as n, i (i)}{@render info(tx(n))}{/each}
+      {#each g.source.notes ?? [] as n, i (i)}{@render info(said(n))}{/each}
       {#if g.rows.length === 0}
         <!-- 行が 1 つも無いときだけ、掲載元の注記を出す(行があるときは、同じ文が行に出る) -->
         {#each otherMessages(g.source) as msg, i (i)}
           {#if g.source.state === 'error'}
-            <p class="msg bad"><Icon name="alert" size={13} /><span>{tx(msg)}</span></p>
+            <p class="msg bad"><Icon name="alert" size={13} /><span>{said(msg)}</span></p>
           {:else}
-            {@render info(tx(msg))}
+            {@render info(said(msg))}
           {/if}
         {/each}
       {/if}
@@ -279,7 +284,7 @@
             <p class="msg bad">
               <Icon name="alert" size={13} /><span
                 >{t('mkt.askFailedAt', { time: fmtDateTime(g.source.cliList.ranAt) })}
-                {tx(g.source.cliList.problem)}</span
+                {said(g.source.cliList.problem)}</span
               >
             </p>
           {/if}
@@ -289,7 +294,7 @@
       {#if g.source.add && !g.source.add.can}
         <!-- 追加できない理由(CLI が無い・書く場所が移されているなど)と、手で打つコマンド -->
         <div class="cannot">
-          <p>{tx(g.source.add.reason)}</p>
+          <p>{said(g.source.add.reason)}</p>
           {#if g.source.add.manual}{@render manualCommand(g.source.add.manual)}{/if}
         </div>
       {:else if g.source.add}
@@ -396,16 +401,16 @@
 
               {#each m.messages ?? [] as msg, i (i)}
                 <p class="msg" class:bad={trouble(m)}>
-                  <Icon name={trouble(m) ? 'alert' : 'info'} size={13} /><span>{tx(msg)}</span>
+                  <Icon name={trouble(m) ? 'alert' : 'info'} size={13} /><span>{said(msg)}</span>
                 </p>
               {/each}
               {#if !m.removable && (m.reason || m.byHand || m.manual)}
                 <!-- 理由 → 手で外す手順かコマンド → そのコマンドの注意、の順 -->
                 <div class="cannot">
-                  {#if m.reason}<p>{tx(m.reason)}</p>{/if}
-                  {#if m.byHand}<p>{tx(m.byHand)}</p>{/if}
+                  {#if m.reason}<p>{said(m.reason)}</p>{/if}
+                  {#if m.byHand}<p>{said(m.byHand)}</p>{/if}
                   {#if m.manual}{@render manualCommand(m.manual)}{/if}
-                  {#if m.caution}<p class="caution">{tx(m.caution)}</p>{/if}
+                  {#if m.caution}<p class="caution">{said(m.caution)}</p>{/if}
                 </div>
               {/if}
             </li>

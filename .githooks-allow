@@ -1,0 +1,10 @@
+crates/core/src/write/engine.rs
+crates/core/src/update/git.rs
+crates/core/tests/cli_stub/stub.js
+crates/core/src/update/method.rs
+crates/core/tests/i18n_market_manage.rs
+crates/core/src/update/plugins.rs
+crates/core/src/scan/util.rs
+crates/core/src/scan/gitdir.rs
+crates/core/tests/i18n_cli.rs
+crates/core/src/safefs.rs
