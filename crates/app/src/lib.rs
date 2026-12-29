@@ -1,5 +1,6 @@
 //! acm application: local HTTP server that serves the embedded UI and API.
 
+pub mod app_update;
 pub mod auth;
 pub mod instance;
 pub mod lang;
@@ -12,6 +13,7 @@ pub mod server;
 use std::fmt;
 use std::io;
 use std::net::Ipv4Addr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use acm_core::paths::{Paths, PathsError};
@@ -22,7 +24,7 @@ use tokio::net::TcpListener;
 use crate::auth::RandomError;
 use crate::instance::RelaunchError;
 
-/// Idle time after which the server stops by itself.
+/// Idle time after which a server without a window stops by itself.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// Largest accepted `--idle-timeout-secs` (7 days).
@@ -37,7 +39,8 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// Command-line options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
-    /// Print the URL to stderr instead of opening the browser.
+    /// Only serve, and print the URL to stderr instead of opening the window
+    /// (development and tests).
     pub no_browser: bool,
     /// Fixed port for development (default: random).
     pub port: Option<u16>,
@@ -169,6 +172,8 @@ pub enum StartError {
     Info(io::Error),
     /// The async runtime could not be made.
     Runtime(io::Error),
+    /// The window could not be made (no WebView2 runtime, ...).
+    Window(io::Error),
 }
 
 impl StartError {
@@ -206,6 +211,10 @@ impl StartError {
                 "非同期の実行環境を用意できませんでした",
                 "Could not set up the async runtime",
             ),
+            StartError::Window(_) => text!(
+                "画面を開けませんでした。Microsoft Edge WebView2 ランタイムが入っているか確かめてください",
+                "Could not open the window. Check that the Microsoft Edge WebView2 runtime is installed",
+            ),
         }
     }
 
@@ -220,7 +229,8 @@ impl StartError {
             | StartError::Bind(e)
             | StartError::Server(e)
             | StartError::Info(e)
-            | StartError::Runtime(e) => Some(e.to_string()),
+            | StartError::Runtime(e)
+            | StartError::Window(e) => Some(e.to_string()),
         }
     }
 
@@ -292,10 +302,14 @@ impl Config {
             lang,
             port: args.port.unwrap_or(0),
             open_browser: !args.no_browser,
-            idle_timeout: args
-                .idle_timeout_secs
-                .map(Duration::from_secs)
-                .unwrap_or(DEFAULT_IDLE_TIMEOUT),
+            idle_timeout: args.idle_timeout_secs.map(Duration::from_secs).unwrap_or(
+                if args.no_browser {
+                    DEFAULT_IDLE_TIMEOUT
+                } else {
+                    // acm runs as long as its window is open.
+                    Duration::MAX
+                },
+            ),
         }
     }
 }
@@ -309,7 +323,7 @@ pub fn launch_url(port: u16, code: &str) -> String {
 /// When the browser cannot be started the URL is printed and, in release builds
 /// (no console), shown in a message box in `lang`; `wait` blocks until it is
 /// closed (the caller is about to exit), otherwise the box runs on its own thread.
-fn open_ui(url: &str, open_browser: bool, wait: bool, lang: Lang) {
+pub fn open_ui(url: &str, open_browser: bool, wait: bool, lang: Lang) {
     if open_browser {
         match open::that_detached(url) {
             Ok(()) => return,
@@ -331,8 +345,30 @@ fn open_ui(url: &str, open_browser: bool, wait: bool, lang: Lang) {
     eprintln!("URL: {url}");
 }
 
-/// Full launch: reuse a running instance, or become the server.
+/// What a launch turned into, told to the caller of [`run_with`] once.
+pub enum Opened {
+    /// This process serves; `url` opens the screen.
+    Own {
+        url: String,
+        state: Arc<server::AppState>,
+    },
+    /// Another acm serves; `url` opens its screen.
+    Other { url: String },
+}
+
+/// Full launch with the screen in the default browser, or its URL on stderr.
 pub async fn run(config: Config) -> Result<(), StartError> {
+    let (open_browser, lang) = (config.open_browser, config.lang);
+    run_with(config, move |opened| match opened {
+        Opened::Own { url, .. } => open_ui(&url, open_browser, false, lang),
+        Opened::Other { url } => open_ui(&url, open_browser, true, lang),
+    })
+    .await
+}
+
+/// Full launch: reuse a running instance, or become the server. `opened` runs
+/// once the screen can be opened.
+pub async fn run_with(config: Config, opened: impl FnOnce(Opened)) -> Result<(), StartError> {
     let lock = match instance::acquire_or_ask(&config.paths, RELAUNCH_WAIT)
         .await
         .map_err(StartError::Relaunch)?
@@ -340,12 +376,9 @@ pub async fn run(config: Config) -> Result<(), StartError> {
         instance::Launch::Serve(lock) => *lock,
         instance::Launch::Running { port, code } => {
             log::info!("起動中の acm(ポート {port})の画面を開き直します");
-            open_ui(
-                &launch_url(port, &code),
-                config.open_browser,
-                true,
-                config.lang,
-            );
+            opened(Opened::Other {
+                url: launch_url(port, &code),
+            });
             return Ok(());
         }
     };
@@ -374,12 +407,10 @@ pub async fn run(config: Config) -> Result<(), StartError> {
         env!("CARGO_PKG_VERSION"),
         server.port
     );
-    open_ui(
-        &launch_url(server.port, &server.initial_code),
-        config.open_browser,
-        false,
-        config.lang,
-    );
+    opened(Opened::Own {
+        url: launch_url(server.port, &server.initial_code),
+        state: server.state.clone(),
+    });
 
     let state = server.state.clone();
     tokio::spawn(async move {
@@ -408,9 +439,22 @@ pub async fn run(config: Config) -> Result<(), StartError> {
     result.map_err(StartError::Server)
 }
 
+/// Runs `launch` to its end on a runtime of this thread.
+pub fn block_on(launch: impl Future<Output = Result<(), StartError>>) -> Result<(), StartError> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(StartError::Runtime)
+        .and_then(|runtime| runtime.block_on(launch))
+}
+
 /// Entry point used by `main`: decides the language, parses args, sets up
-/// logging and runs. A failure carries the language to tell it in.
-pub fn main_entry<I, S>(args: I) -> Result<(), Failure>
+/// logging and runs: with `--no-browser` only the server, otherwise `window`.
+/// A failure carries the language to tell it in.
+pub fn main_entry<I, S>(
+    args: I,
+    window: impl FnOnce(Config) -> Result<(), StartError>,
+) -> Result<(), Failure>
 where
     I: IntoIterator<Item = S>,
     S: Into<String>,
@@ -423,11 +467,11 @@ where
     let paths = paths.map_err(|e| fail(StartError::NoHome(e)))?;
     logging::init(&paths, !cfg!(debug_assertions)).map_err(|e| fail(StartError::Logging(e)))?;
     let config = Config::from_args(&args, paths, lang);
-    let result = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(StartError::Runtime)
-        .and_then(|runtime| runtime.block_on(run(config)));
+    let result = if config.open_browser {
+        window(config)
+    } else {
+        block_on(run(config))
+    };
     if let Err(e) = &result {
         // Logs stay in Japanese, whatever the language of the launch.
         match e.detail() {
@@ -530,8 +574,11 @@ pub(crate) mod tests {
         let c = Config::from_args(&a, Paths::from_home("h"), Lang::En);
         assert_eq!(c.port, 0);
         assert!(c.open_browser);
-        assert_eq!(c.idle_timeout, DEFAULT_IDLE_TIMEOUT);
+        assert_eq!(c.idle_timeout, Duration::MAX, "runs as long as its window");
         assert_eq!(c.lang, Lang::En);
+        let a = parse_args(["--no-browser"]).unwrap();
+        let c = Config::from_args(&a, Paths::from_home("h"), Lang::En);
+        assert_eq!(c.idle_timeout, DEFAULT_IDLE_TIMEOUT);
     }
 
     /// Every variant, with no wildcard: a new variant must be added here.
@@ -572,9 +619,10 @@ pub(crate) mod tests {
             StartError::Server(_) => 6,
             StartError::Info(_) => 7,
             StartError::Runtime(_) => 8,
+            StartError::Window(_) => 9,
         }
     }
-    const START_VARIANTS: usize = 9;
+    const START_VARIANTS: usize = 10;
 
     /// A sample of each variant (ASCII arguments; every argument error and
     /// every relaunch error).
@@ -596,6 +644,7 @@ pub(crate) mod tests {
             StartError::Server(io::Error::other(RandomError("no entropy".into()))),
             StartError::Info(os()),
             StartError::Runtime(os()),
+            StartError::Window(os()),
         ]);
         v
     }

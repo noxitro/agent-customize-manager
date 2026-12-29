@@ -61,79 +61,64 @@
   .sw {
     display: inline-grid;
     place-items: center;
-    width: 34px;
+    width: 38px;
     height: 24px;
     padding: 0;
     border: 0;
     background: none;
-    color: var(--ink);
   }
+  /* 有効は青の溝でつまみは右、無効はグレーの溝でつまみは左(色だけに頼らない) */
   .track {
     position: relative;
     display: block;
-    width: 30px;
-    height: 16px;
-    border: 1.5px solid currentColor;
-    border-radius: 8px;
+    width: 32px;
+    height: 18px;
+    border-radius: 9px;
+    background: var(--ink-3);
     transition: background-color 0.15s ease-out;
   }
   .knob {
     position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 9px;
-    height: 9px;
+    top: 3px;
+    left: 3px;
+    width: 12px;
+    height: 12px;
     border-radius: 50%;
-    border: 1.5px solid currentColor;
-    background: var(--label);
+    background: #fff;
     transition: left 0.15s cubic-bezier(0.16, 1, 0.3, 1);
   }
-  /* 有効: 墨で塗った溝、つまみは右 */
   .on .track {
-    background: currentColor;
+    background: var(--accent);
   }
   .on .knob {
-    left: 16px;
-    border-color: var(--label);
+    left: 17px;
   }
-  /* 無効: 破線の溝、つまみは左(色だけに頼らない) */
-  .off .track {
-    border-style: dashed;
+  /* 一部だけ有効・分からない: つまみは中央。分からないほうは溝を塗らない */
+  .mixed .track {
+    background: var(--accent);
   }
-  /* 一部だけ有効: つまみは中央で塗る */
-  .mixed .knob {
-    left: 9px;
-    background: currentColor;
+  .mixed .knob,
+  .unknown .knob {
+    left: 10px;
   }
-  /* 分からない: 点線の溝、つまみは中央 */
   .unknown .track {
-    border-style: dotted;
+    background: none;
+    box-shadow: inset 0 0 0 1.5px var(--ink-3);
   }
   .unknown .knob {
-    left: 9px;
-  }
-  .sw:hover:not([aria-disabled='true']):not(.on) .track {
-    background: var(--hover);
+    background: var(--ink-3);
   }
   .sw:hover:not([aria-disabled='true']) .track {
-    border-width: 2px;
+    filter: brightness(0.92);
   }
   .sw[aria-disabled='true'] {
-    color: var(--ink-3);
     cursor: not-allowed;
   }
   .sw[aria-disabled='true'] .track {
-    border-style: dashed;
-  }
-  /* 押せない有効: 溝を塗らず破線を見せ、つまみだけを塗る(色の濃さだけで区別しない) */
-  .sw[aria-disabled='true'].on .track {
-    background: none;
-  }
-  .sw[aria-disabled='true'].on .knob {
-    background: currentColor;
-    border-color: currentColor;
+    opacity: 0.45;
   }
   .sw:focus-visible {
     outline-offset: 0;
+    border-radius: 6px;
   }
 </style>

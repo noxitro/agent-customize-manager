@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte';
   import { t } from './i18n.svelte';
 
-  /** 包装の上の種類タブ。自分のもの(資産の種類)と探索(掲載の種類)で共用する */
+  /** 種類タブ。自分のもの(資産の種類)と探索(掲載の種類)で共用する */
   let {
     tabs,
     selected,
@@ -224,7 +224,8 @@
     align-items: flex-end;
     justify-content: space-between;
     gap: 16px;
-    padding: 0 24px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--hair);
   }
   .tabs {
     display: flex;
@@ -232,43 +233,42 @@
     gap: 2px;
     overflow-x: auto;
     scrollbar-width: thin;
-    scrollbar-color: var(--pack-line) transparent;
+    scrollbar-color: var(--line) transparent;
   }
   .tabs button {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 7px;
     border: 0;
+    border-bottom: 2px solid transparent;
     background: none;
-    color: var(--pack-ink-2);
-    padding: 9px 16px 10px;
-    font-weight: 700;
+    color: var(--ink-2);
+    padding: 9px 12px 8px;
     font-size: var(--fs-3);
     white-space: nowrap;
   }
   .tabs button:hover {
-    color: var(--pack-ink);
-    background: var(--pack-deep);
+    color: var(--ink);
+    border-bottom-color: var(--line);
   }
   .tabs button.on {
-    background: var(--label);
-    color: var(--ink);
+    color: var(--accent-text);
+    border-bottom-color: var(--accent);
+    font-weight: 600;
   }
   .tabs button:focus-visible {
-    outline-color: var(--pack-ink);
-    outline-offset: -4px;
+    outline-offset: -3px;
+    border-radius: 6px;
   }
-  .tabs button.on:focus-visible {
-    outline-color: var(--focus);
-  }
-  /* 黄色は「更新あり」だけ: その種類に片付ける対象が何件あるか */
+  /* 琥珀色は「更新あり」だけ: その種類に更新が何件あるか */
   .flag {
     align-self: center;
     background: var(--flag);
     color: var(--flag-ink);
-    padding: 0 5px;
+    padding: 0 7px;
+    border-radius: 999px;
     font-size: var(--fs-1);
-    font-weight: 800;
+    font-weight: 600;
     line-height: 1.4;
   }
   .side {
@@ -277,37 +277,34 @@
     gap: 8px;
     padding-bottom: 7px;
   }
-  /* 包装の上のボタン(更新を確認・止める・再読み込み) */
   .pk {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 3px 10px;
-    border: 1.5px solid var(--pack-line);
-    background: none;
-    color: var(--pack-ink);
-    font-weight: 700;
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
     white-space: nowrap;
   }
   .pk:hover:not([aria-disabled='true']) {
-    background: var(--pack-deep);
-    border-color: var(--pack-ink);
-  }
-  .pk:focus-visible {
-    outline-color: var(--pack-ink);
+    background: var(--hover);
   }
   .pk[aria-disabled='true'] {
     cursor: progress;
-    border-style: dashed;
-    color: var(--pack-ink-2);
+    color: var(--ink-3);
   }
   .n {
+    padding: 0 7px;
+    border-radius: 999px;
+    background: var(--badge);
+    color: var(--ink-2);
     font-weight: 400;
-    font-size: var(--fs-2);
+    font-size: var(--fs-1);
   }
   /* 件数の要約とボタンの間は広めに空ける(ボタンどうしは 8px) */
   .all {
-    color: var(--pack-ink-2);
+    color: var(--ink-2);
     white-space: nowrap;
     margin-right: 6px;
   }

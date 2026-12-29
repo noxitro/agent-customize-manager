@@ -448,8 +448,10 @@
 <style>
   /* 下の余白は、操作の欄の padding-bottom(10px)と合わせて 18px にする */
   .label {
-    background: var(--label);
-    border: 3px solid var(--rule);
+    background: var(--surface);
+    border: 1px solid var(--hair);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
     padding: 16px 18px 8px;
     display: flex;
     flex-direction: column;
@@ -457,6 +459,8 @@
   }
   .overlay {
     border: 0;
+    border-radius: 0;
+    box-shadow: none;
     min-height: 100%;
     padding: 12px 16px 8px;
   }
@@ -469,16 +473,16 @@
     background: none;
     padding: 6px 0;
     margin-bottom: 8px;
-    font-weight: 700;
+    font-weight: 600;
     color: var(--ink-2);
   }
   header {
-    border-bottom: var(--bar) solid var(--rule);
+    border-bottom: 1px solid var(--hair);
     padding-bottom: 10px;
   }
   h2 {
     font-size: var(--fs-5);
-    font-weight: 900;
+    font-weight: 700;
     line-height: 1.15;
     letter-spacing: -0.01em;
     overflow-wrap: anywhere;
@@ -503,8 +507,8 @@
     border: 0;
     background: none;
     padding: 4px 0;
-    color: var(--ink);
-    font-weight: 700;
+    color: var(--accent-text);
+    font-weight: 600;
     text-decoration: underline;
     text-underline-offset: 3px;
   }
@@ -523,11 +527,11 @@
   .kv > dt,
   .kv > dd {
     padding: 7px 0;
-    border-bottom: 1px solid var(--rule);
+    border-bottom: 1px solid var(--hair);
   }
   .kv > dt {
-    font-weight: 800;
-    border-right: 1px solid var(--rule);
+    font-weight: 600;
+    color: var(--ink-2);
     padding-right: 8px;
   }
   .kv > dd {
@@ -540,13 +544,17 @@
     overflow-wrap: anywhere;
   }
   .st {
-    font-weight: 800;
+    font-weight: 600;
   }
   .dashed {
-    border-bottom: 2px dashed currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .dotted {
-    border-bottom: 2px dotted currentColor;
+    box-shadow: inset 0 0 0 1px var(--line);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .sep {
     color: var(--ink-3);
@@ -584,7 +592,7 @@
   }
   .rstate {
     font-size: var(--fs-1);
-    font-weight: 700;
+    font-weight: 600;
     white-space: nowrap;
   }
   .readers li.dim .rs {
@@ -614,7 +622,8 @@
     align-items: center;
     min-height: 24px;
     gap: 5px;
-    font-weight: 700;
+    color: var(--accent-text);
+    font-weight: 600;
     overflow-wrap: anywhere;
   }
   .ext:hover {
@@ -639,6 +648,7 @@
     font-size: var(--fs-1);
     border: 1px solid var(--hair);
     padding: 0 4px;
+    border-radius: 4px;
   }
   .masked {
     display: block;
@@ -648,8 +658,9 @@
   .flag {
     background: var(--flag);
     color: var(--flag-ink);
-    font-weight: 800;
-    padding: 0 6px;
+    font-weight: 600;
+    padding: 0 8px;
+    border-radius: 999px;
   }
   .warn li {
     display: flex;
@@ -670,7 +681,7 @@
   }
   .content {
     margin-top: 12px;
-    border-top: var(--mid) solid var(--rule);
+    border-top: 1px solid var(--line);
     padding-top: 8px;
     display: flex;
     flex-direction: column;
@@ -680,7 +691,7 @@
     display: flex;
     justify-content: space-between;
     gap: 12px;
-    font-weight: 800;
+    font-weight: 600;
     margin-bottom: 6px;
   }
   .content-head .path {
@@ -696,6 +707,7 @@
     font: var(--fs-1) / 1.6 var(--mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+    border-radius: 6px;
   }
   /*
    * 中身は詳細の 1 本のスクロールで読む(pre の中ではスクロールしない)。操作の欄はスクロールする箱の下端に
@@ -705,11 +717,11 @@
     position: sticky;
     bottom: 0;
     z-index: 1;
-    background: var(--label);
+    background: var(--surface);
     margin-top: 14px;
     padding-top: 12px;
     padding-bottom: 10px;
-    border-top: var(--mid) solid var(--rule);
+    border-top: 1px solid var(--line);
   }
   .btns {
     display: flex;
@@ -725,32 +737,29 @@
     justify-content: center;
     gap: 6px;
     padding: 7px 10px;
-    font-weight: 700;
+    font-weight: 600;
   }
   .go {
-    border: 1.5px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    border-radius: 6px;
   }
   .go:hover:not(:disabled) {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--hover);
   }
   .go:disabled {
     cursor: progress;
-    border-style: dashed;
     color: var(--ink-3);
   }
   /* 確かめている間・確認の画面が開いている間(aria-disabled。焦点は残す) */
   .go[aria-disabled='true'] {
-    border-style: dashed;
     color: var(--ink-3);
   }
   .go.wait {
     cursor: progress;
   }
   .go[aria-disabled='true']:hover {
-    background: var(--label);
-    color: var(--ink-3);
+    background: var(--surface);
   }
   .note.err {
     display: flex;
@@ -794,14 +803,14 @@
     font-size: var(--fs-1);
   }
   .ver.new {
-    font-weight: 800;
+    font-weight: 600;
   }
   .failed {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     color: var(--warn);
-    font-weight: 700;
+    font-weight: 600;
   }
   .why {
     color: var(--warn);

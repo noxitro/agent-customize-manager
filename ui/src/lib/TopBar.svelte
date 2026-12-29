@@ -21,7 +21,8 @@
     query: string;
     placeholder: string;
     quit: QuitState;
-    onquit: () => void;
+    /** ブラウザで開いたときだけ(専用のウィンドウは閉じれば終わる) */
+    onquit?: () => void;
     /** バックアップの一覧を開く */
     onbackups: () => void;
     /** 「見方」(画面の短い説明)を開く */
@@ -92,6 +93,7 @@
         >
       {/each}
     </div>
+    {#if onquit}
     <div class="quit">
       {#if quit === 'failed'}
         <span class="quit-msg" role="alert">{t('quit.failed')}</span>
@@ -99,7 +101,7 @@
       <button
         type="button"
         class="quit-btn"
-        onclick={() => quit !== 'running' && onquit()}
+        onclick={() => quit !== 'running' && onquit?.()}
         aria-disabled={quit === 'running'}
         aria-busy={quit === 'running'}
       >
@@ -107,69 +109,70 @@
         {quit === 'running' ? t('quit.running') : t('quit')}
       </button>
     </div>
+    {/if}
   </div>
 </div>
 
 <style>
   .bar {
     display: grid;
-    grid-template-columns: auto auto minmax(220px, 520px) 1fr;
+    grid-template-columns: auto auto minmax(220px, 480px) 1fr;
     align-items: center;
-    gap: 20px;
-    padding: 8px 24px;
-    color: var(--pack-ink);
+    gap: 16px;
+    padding: 10px 20px 6px;
   }
   .brand {
-    font-size: var(--fs-4);
-    font-weight: 800;
-    letter-spacing: 0.01em;
+    font-size: var(--fs-3);
+    font-weight: 600;
     white-space: nowrap;
   }
+  /* 2 択の切り替え: 溝の中で、選んだほうだけが白い面になる */
   .views,
   .lang {
     display: flex;
-    border: 1.5px solid var(--pack-ink);
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--badge);
   }
   .views button,
   .lang button {
     border: 0;
+    border-radius: 6px;
     background: none;
     padding: 4px 14px;
-    font-weight: 700;
-    color: var(--pack-ink-2);
+    color: var(--ink-2);
     white-space: nowrap;
   }
   .lang button {
-    padding: 3px 10px;
+    padding: 2px 9px;
+    font-size: var(--fs-1);
   }
   .views button:hover,
   .lang button:hover {
-    color: var(--pack-ink);
-    background: var(--pack-deep);
+    color: var(--ink);
   }
   .views button.on,
   .lang button.on {
-    background: var(--pack-ink);
-    color: var(--pack);
-  }
-  .views button:focus-visible,
-  .lang button:focus-visible,
-  .pack-btn:focus-visible,
-  .quit-btn:focus-visible {
-    outline-color: var(--pack-ink);
+    background: var(--surface);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgb(20 24 31 / 18%);
   }
   .search {
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 34px;
+    height: 32px;
     padding: 0 10px;
-    background: var(--label);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
     color: var(--ink-2);
   }
   .search:focus-within {
-    outline: 2px solid var(--pack-ink);
-    outline-offset: 2px;
+    border-color: var(--focus);
+    box-shadow: 0 0 0 1px var(--focus);
   }
   .search input {
     flex: 1;
@@ -178,9 +181,6 @@
     background: none;
     color: var(--ink);
     outline: none;
-    font-size: var(--fs-3);
-  }
-  .search input {
     text-overflow: ellipsis;
   }
   .search input::placeholder {
@@ -193,6 +193,7 @@
   kbd {
     font: 600 var(--fs-1) / 1 var(--font);
     border: 1px solid var(--hair);
+    border-radius: 4px;
     padding: 2px 6px;
     color: var(--ink-3);
   }
@@ -200,7 +201,10 @@
     display: flex;
     justify-content: flex-end;
     align-items: center;
-    gap: 16px;
+    gap: 6px;
+  }
+  .lang {
+    margin-left: 6px;
   }
   .quit {
     display: flex;
@@ -210,43 +214,30 @@
   .quit-msg {
     background: var(--warn-bg);
     color: var(--warn);
+    border-radius: 6px;
     padding: 3px 8px;
-    font-weight: 700;
+    font-weight: 600;
   }
-  .pack-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 12px;
-    border: 1.5px solid var(--pack-ink-2);
-    background: none;
-    color: var(--pack-ink);
-    font-weight: 700;
-    white-space: nowrap;
-  }
-  .pack-btn:hover {
-    background: var(--pack-deep);
-    border-color: var(--pack-ink);
-  }
+  .pack-btn,
   .quit-btn {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 14px;
-    border: 1.5px solid var(--pack-ink);
+    padding: 5px 10px;
+    border: 0;
+    border-radius: 6px;
     background: none;
-    color: var(--pack-ink);
-    font-weight: 700;
+    color: var(--ink-2);
     white-space: nowrap;
   }
+  .pack-btn:hover,
   .quit-btn:hover:not([aria-disabled='true']) {
-    background: var(--pack-ink);
-    color: var(--pack);
+    background: var(--badge);
+    color: var(--ink);
   }
   .quit-btn[aria-disabled='true'] {
     cursor: progress;
-    border-style: dashed;
-    color: var(--pack-ink-2);
+    color: var(--ink-3);
   }
 
   @media (max-width: 1100px) {

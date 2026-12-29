@@ -1008,12 +1008,12 @@
 
 <style>
   header {
-    border-bottom: var(--bar) solid var(--rule);
+    border-bottom: 1px solid var(--hair);
     padding-bottom: 8px;
   }
   h2 {
     font-size: var(--fs-5);
-    font-weight: 900;
+    font-weight: 700;
     line-height: 1.15;
     letter-spacing: -0.01em;
     overflow-wrap: anywhere;
@@ -1040,7 +1040,7 @@
   }
   .msg.ok {
     color: var(--ink);
-    font-weight: 700;
+    font-weight: 600;
   }
   .alert {
     display: flex;
@@ -1050,13 +1050,14 @@
     background: var(--warn-bg);
     color: var(--warn);
     border: 1px solid currentColor;
+    border-radius: 6px;
   }
   .alert :global(svg) {
     flex: none;
     margin-top: 3px;
   }
   .alert p {
-    font-weight: 700;
+    font-weight: 600;
   }
   .alert .detail {
     font-weight: 400;
@@ -1066,7 +1067,7 @@
     overflow-wrap: anywhere;
   }
   .alert .out-title {
-    font-weight: 800;
+    font-weight: 600;
     margin-top: 6px;
   }
   .alert .left {
@@ -1081,12 +1082,13 @@
     display: block;
     margin-top: 2px;
     padding: 4px 8px;
-    background: var(--label);
+    background: var(--surface);
     border: 1px solid var(--hair);
     color: var(--ink);
     font: var(--fs-1) / 1.6 var(--mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+    border-radius: 6px;
   }
   .alert > div {
     min-width: 0;
@@ -1099,11 +1101,11 @@
   .kv > dt,
   .kv > dd {
     padding: 8px 0;
-    border-bottom: 1px solid var(--rule);
+    border-bottom: 1px solid var(--hair);
   }
   .kv > dt {
-    font-weight: 800;
-    border-right: 1px solid var(--rule);
+    font-weight: 600;
+    color: var(--ink-2);
     padding-right: 8px;
     /* 項目名は語の途中で折らない(「書き換えるもの(予 / 想)」「切り替えないハーネ / ス」にしない)。
        auto-phrase(Chrome・Edge)は日本語を文節の境目で折る。使えないブラウザーは keep-all で括弧と空白の前で折る。
@@ -1120,7 +1122,7 @@
     grid-template-columns: minmax(120px, auto) minmax(96px, auto) auto 20px auto;
   }
   .an {
-    font-weight: 800;
+    font-weight: 600;
     overflow-wrap: anywhere;
   }
   .an small {
@@ -1141,6 +1143,7 @@
     border: 1px solid var(--hair);
     padding: 4px 8px;
     overflow-wrap: anywhere;
+    border-radius: 6px;
   }
   .cmds li + li {
     margin-top: 4px;
@@ -1160,7 +1163,7 @@
     color: var(--ink);
   }
   .prog {
-    font-weight: 700;
+    font-weight: 600;
   }
   .effects li {
     display: grid;
@@ -1171,7 +1174,7 @@
     padding: 1px 0;
   }
   .hn {
-    font-weight: 700;
+    font-weight: 600;
   }
   .arrow {
     display: inline-flex;
@@ -1181,10 +1184,14 @@
     white-space: nowrap;
   }
   .dashed {
-    border-bottom: 2px dashed currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .dotted {
-    border-bottom: 2px dotted currentColor;
+    box-shadow: inset 0 0 0 1px var(--line);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .skipped li,
   .notes li {
@@ -1219,7 +1226,7 @@
     overflow-wrap: anywhere;
   }
   .fhead .path {
-    font-weight: 700;
+    font-weight: 600;
   }
   .act {
     color: var(--ink-2);
@@ -1251,9 +1258,9 @@
     table-layout: fixed;
   }
   thead th {
-    font: 800 var(--fs-1) / 1.5 var(--font);
+    font: 600 var(--fs-1) / 1.5 var(--font);
     text-align: left;
-    border-bottom: var(--mid) solid var(--rule);
+    border-bottom: 1px solid var(--line);
     padding: 2px 8px 2px 0;
   }
   thead th:first-child {
@@ -1269,18 +1276,18 @@
     font-weight: 400;
   }
   tbody th {
-    font-weight: 700;
+    font-weight: 600;
   }
   td.none {
     color: var(--ink-3);
     font-family: var(--font);
   }
   td.added {
-    background: var(--sel);
+    background: var(--accent-soft);
   }
   /* ---- 更新(P5) ---- */
   .strong {
-    font-weight: 700;
+    font-weight: 600;
   }
   .vline {
     display: flex;
@@ -1294,7 +1301,7 @@
   }
   b.ver,
   .ver b {
-    font-weight: 800;
+    font-weight: 600;
   }
   .vline .note {
     margin-top: 0;
@@ -1321,7 +1328,7 @@
     border-top: 1px solid var(--hair);
   }
   .fname {
-    font-weight: 700;
+    font-weight: 600;
   }
   .counts {
     display: flex;
@@ -1337,7 +1344,7 @@
     border: 0;
     background: none;
     padding: 1px 2px;
-    font-weight: 700;
+    font-weight: 600;
     text-decoration: underline;
     text-underline-offset: 3px;
   }
@@ -1402,11 +1409,11 @@
   }
   .path.ink {
     color: var(--ink);
-    font-weight: 700;
+    font-weight: 600;
   }
   .plist.names {
     font-family: var(--font);
-    font-weight: 700;
+    font-weight: 600;
   }
   .plist.names .note {
     font-weight: 400;
@@ -1433,7 +1440,7 @@
   }
   /* 後の版の代わりの「CLI が決めます」(訳す文なので等幅にしない) */
   .decides {
-    font-weight: 700;
+    font-weight: 600;
   }
   /* 中身の注意の先頭(持ち込みうるもの)は墨で読ませる。錆色にはしない */
   .notes li.lead {
@@ -1458,47 +1465,46 @@
     gap: 8px;
     margin-top: 14px;
     padding-top: 12px;
-    border-top: var(--mid) solid var(--rule);
+    border-top: 1px solid var(--line);
   }
   .actions button {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     padding: 6px 18px;
-    border: 1.5px solid var(--rule);
-    font-weight: 700;
+    border: 1px solid var(--line);
+    font-weight: 600;
+    border-radius: 6px;
   }
   .primary {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
   }
   .primary:hover:not([aria-disabled='true']) {
-    background: var(--pack);
-    border-color: var(--pack);
-    color: var(--pack-ink);
+    background: var(--accent-strong);
+    border-color: var(--accent-strong);
+    color: var(--accent-ink);
   }
   .primary[aria-disabled='true'] {
     cursor: progress;
-    border-style: dashed;
-    background: var(--label);
+    background: var(--surface);
     color: var(--ink-2);
   }
   .plain {
-    background: var(--label);
+    background: var(--surface);
   }
   .plain:hover:not(:disabled) {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--hover);
   }
   .plain:disabled {
     cursor: not-allowed;
-    border-style: dashed;
     color: var(--ink-3);
   }
   /* ---- marketplace(段 M) ---- */
   .check-head {
     font-size: var(--fs-1);
-    font-weight: 800;
+    font-weight: 600;
     margin-bottom: 2px;
   }
   .mwrites,

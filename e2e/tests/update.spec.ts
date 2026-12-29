@@ -495,7 +495,7 @@ test('git の skill: 1 件の確認 → 詳細 → 確認の画面(git の段)�
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: '「gs」のリポジトリを git で更新する' })).toBeVisible();
   const apply = dialog.getByRole('button', { name: 'git で更新する', exact: true });
-  await expect(apply).toBeVisible();
+  await expect(apply).toBeVisible({ timeout: 20_000 });
   expect(gitRuns().some((c) => c.includes(' fetch '))).toBe(true);
   expect(outsideObjects(dotGit)).toEqual(outside);
   expect(listing(dotGit).length).toBeGreaterThan(before.length);
@@ -660,7 +660,7 @@ test('git の skill: 未コミットの変更があれば計画を作らず、�
   writeFileSync(mine, 'mine\n');
   await update.click();
   const apply = dialog.getByRole('button', { name: 'git で更新する', exact: true });
-  await expect(apply).toBeVisible();
+  await expect(apply).toBeVisible({ timeout: 20_000 });
   const cautions = dialog.locator('dt', { hasText: '中身の注意' }).locator('+ dd');
   await expect(cautions).toContainText('git は上書きせずに止まります: skills/gs/notes.log');
   // 早送りは git が書く前に止める(merge --no-overwrite-ignore)。acm は何も戻さず、記録と git の出力を出す

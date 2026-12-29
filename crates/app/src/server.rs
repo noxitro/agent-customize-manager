@@ -77,7 +77,7 @@
 use std::collections::HashMap;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::Router;
@@ -111,6 +111,7 @@ use acm_core::write::engine::{self, Hooks, Plan, PlanKind};
 use acm_core::write::subject::Subject;
 use acm_core::write::toggle::{self, PlanError, Request as ToggleRequest};
 
+use crate::app_update::{self, AppUpdate};
 use crate::auth::{Auth, RandomError, ct_eq};
 use crate::prefs::{self, Prefs, PrefsFile};
 
@@ -120,6 +121,8 @@ pub const SESSION_COOKIE: &str = "acm_session";
 pub const RELAUNCH_HEADER: &str = "x-acm-relaunch-secret";
 /// Path of the internal relaunch endpoint.
 pub const LAUNCH_CODE_PATH: &str = "/api/internal/launch-code";
+/// Path another acm process asks to bring the window to the front.
+pub const SHOW_PATH: &str = "/api/internal/show";
 
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
@@ -214,6 +217,10 @@ pub struct AppState {
     auth: Mutex<Auth>,
     last_activity: Mutex<Instant>,
     shutdown_tx: watch::Sender<bool>,
+    /// The update of acm itself (the window looks for it).
+    app_update: AppUpdate,
+    /// Brings the window to the front (none with `--no-browser`).
+    on_show: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl AppState {
@@ -234,6 +241,22 @@ impl AppState {
     /// Asks the server to stop gracefully.
     pub fn request_shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
+    }
+
+    /// Asks the server to stop once no write is in progress.
+    pub async fn shutdown_when_idle(&self) {
+        let _writing = self.write_lock.lock().await;
+        self.request_shutdown();
+    }
+
+    /// The update of acm itself.
+    pub fn app_update(&self) -> &AppUpdate {
+        &self.app_update
+    }
+
+    /// Sets what a second launch does to the window of this one.
+    pub fn on_show(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.on_show.set(Box::new(f));
     }
 
     /// Receiver that flips to `true` once shutdown has been requested.
@@ -667,6 +690,8 @@ pub async fn start_with_options(
         auth: Mutex::new(Auth::default()),
         last_activity: Mutex::new(Instant::now()),
         shutdown_tx,
+        app_update: AppUpdate::default(),
+        on_show: OnceLock::new(),
     });
     let initial_code = state.issue_code().map_err(std::io::Error::other)?;
 
@@ -743,7 +768,11 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/backups/{id}/restore-plan", post(restore_plan))
         .route("/api/prefs", get(get_prefs).patch(patch_prefs))
         .route("/api/shutdown", post(shutdown))
+        .route("/api/app-update", get(get_app_update))
+        .route("/api/app-update/check", post(app_update_check))
+        .route("/api/app-update/install", post(app_update_install))
         .route(LAUNCH_CODE_PATH, post(launch_code))
+        .route(SHOW_PATH, post(show_window))
         .route("/api", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
         .fallback(static_handler)
@@ -859,7 +888,7 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
         }
     }
 
-    if path == LAUNCH_CODE_PATH {
+    if path == LAUNCH_CODE_PATH || path == SHOW_PATH {
         // Only another acm process uses this; browsers always send Origin on POST.
         if headers.contains_key(header::ORIGIN) {
             return json_error(
@@ -1147,9 +1176,47 @@ async fn create_market_plan(State(state): State<Arc<AppState>>, body: Bytes) -> 
 async fn shutdown(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     log::info!("画面からの終了要求を受け付けました");
     // A write in progress finishes first.
-    let _writing = state.write_lock.lock().await;
-    state.request_shutdown();
+    state.shutdown_when_idle().await;
     Json(json!({ "ok": true }))
+}
+
+/// Brings the window to the front for a second launch (`shown: false` when
+/// this acm has no window).
+async fn show_window(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let shown = match state.on_show.get() {
+        Some(f) => {
+            f();
+            true
+        }
+        None => false,
+    };
+    Json(json!({ "shown": shown }))
+}
+
+/// `GET /api/app-update`: the version that runs and where its update stands.
+/// `supported: false` without a window, which is what looks for updates.
+async fn get_app_update(State(state): State<Arc<AppState>>) -> Response {
+    app_update_answer(&state)
+}
+
+fn app_update_answer(state: &AppState) -> Response {
+    let mut body = serde_json::to_value(state.app_update.stage()).unwrap_or_else(|_| json!({}));
+    body["current"] = json!(VERSION);
+    body["supported"] = json!(state.app_update.supported());
+    Json(body).into_response()
+}
+
+/// `POST /api/app-update/check`: starts a check and answers at once.
+async fn app_update_check(State(state): State<Arc<AppState>>) -> Response {
+    state.app_update.ask(app_update::Request::Check);
+    app_update_answer(&state)
+}
+
+/// `POST /api/app-update/install`: closes acm, installs the downloaded version
+/// and starts it. Does nothing when no version is ready.
+async fn app_update_install(State(state): State<Arc<AppState>>) -> Response {
+    state.app_update.ask(app_update::Request::Install);
+    app_update_answer(&state)
 }
 
 async fn launch_code(State(state): State<Arc<AppState>>) -> Response {

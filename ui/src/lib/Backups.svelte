@@ -128,12 +128,12 @@
 
 <style>
   header {
-    border-bottom: var(--bar) solid var(--rule);
+    border-bottom: 1px solid var(--hair);
     padding-bottom: 8px;
   }
   h2 {
     font-size: var(--fs-5);
-    font-weight: 900;
+    font-weight: 700;
     line-height: 1.15;
   }
   h2:focus {
@@ -155,7 +155,8 @@
     background: var(--warn-bg);
     color: var(--warn);
     border: 1px solid currentColor;
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .alert :global(svg) {
     flex: none;
@@ -168,7 +169,7 @@
   }
   .list > li {
     padding: 10px 0;
-    border-bottom: 1px solid var(--rule);
+    border-bottom: 1px solid var(--line);
   }
   /* 最後の項目は、下の中線(操作の区切り)だけで閉じる */
   .list > li:last-child {
@@ -181,7 +182,7 @@
     align-items: baseline;
   }
   .when {
-    font-weight: 800;
+    font-weight: 600;
   }
   .kind {
     color: var(--ink-2);
@@ -190,10 +191,12 @@
   .status {
     margin-left: auto;
     font-size: var(--fs-1);
-    font-weight: 700;
+    font-weight: 600;
   }
   .dashed {
-    border-bottom: 2px dashed currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .title {
     margin-top: 2px;
@@ -241,19 +244,18 @@
     align-items: center;
     gap: 6px;
     margin-top: 8px;
-    border: 1.5px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 5px 14px;
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .plain:hover:not(:disabled) {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--hover);
   }
   .plain:disabled {
     cursor: not-allowed;
-    border-style: dashed;
-    border-color: var(--ink-3);
+    border-color: var(--hair);
     color: var(--ink-3);
   }
   .why {
@@ -264,6 +266,6 @@
   }
   .actions {
     padding-top: 6px;
-    border-top: var(--mid) solid var(--rule);
+    border-top: 1px solid var(--line);
   }
 </style>

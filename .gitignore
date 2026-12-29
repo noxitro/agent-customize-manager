@@ -4,3 +4,6 @@ ui/dist/
 e2e-artifacts/
 *.log
 .env
+
+# Tauri が作るスキーマ
+crates/app/gen/
