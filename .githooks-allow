@@ -8,3 +8,5 @@ crates/core/src/scan/util.rs
 crates/core/src/scan/gitdir.rs
 crates/core/tests/i18n_cli.rs
 crates/core/src/safefs.rs
+scripts/third-party-notices.mjs
+crates/app/tauri.conf.json
