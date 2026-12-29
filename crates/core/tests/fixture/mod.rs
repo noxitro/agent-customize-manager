@@ -56,10 +56,19 @@ pub fn fixed_time() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(FIXED_TIME_SECS)
 }
 
+/// `path` with its real names, without the `\\?\` prefix.
+fn long_path(path: &Path) -> PathBuf {
+    let real = fs::canonicalize(path).unwrap();
+    let text = real.to_str().unwrap();
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
+}
+
 /// Builds the full fixture.
 pub fn build() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home");
+    // The scan answers with real paths, so the fake home must be one too: the
+    // temp folder can be given in its short form (`RUNNER~1`).
+    let home = long_path(tmp.path()).join("home");
     let h = |rel: &str| home.join(rel);
 
     // ---- shared folder ----
