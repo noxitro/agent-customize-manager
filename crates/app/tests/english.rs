@@ -1176,6 +1176,11 @@ async fn git_updates_read_in_english() {
     let more = r.work.join("skills/a/more.md");
     let theirs = fs::read_to_string(&more).unwrap();
     fs::write(&more, &theirs).unwrap();
+    // git compares times in whole seconds: a time of its own.
+    let file = fs::OpenOptions::new().write(true).open(&more).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
+    drop(file);
     let res = c.post_empty(&restore).await;
     assert_eq!(res.status, 422, "{}", res.text());
     let v = json(&res);

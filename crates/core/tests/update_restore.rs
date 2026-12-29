@@ -828,6 +828,15 @@ fn refused_files(r: Result<Plan, WriteError>) -> (String, String, Vec<String>) {
     }
 }
 
+/// Writes `text` with a time a minute back: git compares times in whole
+/// seconds, so a file written again within the same second looks untouched.
+fn write_at_another_time(path: &Path, text: &str) {
+    fs::write(path, text).unwrap();
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
+}
+
 fn notes_en(p: &Plan) -> String {
     p.notes
         .iter()
@@ -1137,7 +1146,7 @@ fn what_stops_an_undo() {
     assert_eq!(files, ["skills/a/SKILL.md"]);
     // The same bytes again, at a new time: `status` sees no change, but
     // `--keep` would stop at it; named too, until git looks again.
-    fs::write(&skill, &theirs).unwrap();
+    write_at_another_time(&skill, &theirs);
     let (code, msg, files) = refused_files(e.restore(&u.backup));
     assert_eq!(code, "git_dirty", "{msg}");
     assert!(
