@@ -2,10 +2,12 @@
   import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import Mark from './Mark.svelte';
+  import { appUpdate, checkAppUpdate, installAppUpdate } from './appUpdate.svelte';
   import Modal from './Modal.svelte';
   import Switch from './Switch.svelte';
   import { t, type Key } from './i18n.svelte';
   import { keyboard, setShortcuts } from './prefs.svelte';
+  import { tx } from './text';
 
   /**
    * 「見方」: 画面の言葉(ハーネス・範囲・実体・記号・状態・スイッチ・更新・キー操作)の短い説明。
@@ -35,7 +37,7 @@
     ['help.upd.cannot', 'help.upd.cannotBody'],
   ] as const satisfies readonly (readonly [Key, Key])[];
 
-  /** marketplace の状態の見本(管理の画面と同じ線の形。bad: 錆色の破線と警告の記号) */
+  /** marketplace の状態の見本(管理の画面と同じ札。bad: 赤い文字と警告の記号) */
   const marketStates: { label: Key; body: Key; look: 'quiet' | 'dotted' | 'dashed' | 'bad' }[] = [
     { label: 'mkt.st.ok', body: 'help.mkt.st.ok', look: 'quiet' },
     { label: 'mkt.st.stale', body: 'help.mkt.st.stale', look: 'dotted' },
@@ -48,6 +50,29 @@
     { label: 'mkt.st.off', body: 'help.mkt.st.off', look: 'dashed' },
   ];
 
+  /** このアプリの版と、アプリ自身の更新 */
+  const app = $derived(appUpdate.value);
+  const appBusy = $derived(app?.state === 'checking' || app?.state === 'downloading' || app?.state === 'installing');
+  const appSay = $derived.by(() => {
+    const v = app?.version ?? '';
+    switch (app?.state) {
+      case 'checking':
+        return t('app.checking');
+      case 'downloading':
+        return t('app.downloading', { v });
+      case 'ready':
+        return t('app.ready', { v });
+      case 'installing':
+        return t('app.installing', { v });
+      case 'latest':
+        return t('app.latest');
+      case 'failed':
+        return tx(app.problem ?? null);
+      default:
+        return '';
+    }
+  });
+
   let headingEl: HTMLHeadingElement | undefined = $state();
 
   const scopes = [
@@ -58,7 +83,7 @@
 
   const marks = ['direct', 'link', 'shared', 'plugin', 'none', 'missing'] as const;
 
-  /** 見本の語は、一覧の状態の欄と同じ線の形で描く(line: 線の形、flag: 黄色の札、quiet: 薄墨) */
+  /** 見本の語は、一覧の状態の欄と同じ札で描く(dashed: グレー、dotted: 枠だけ、flag: 琥珀色、quiet: 札なし) */
   const states: { label: Key; body: Key; look?: 'dashed' | 'dotted' | 'flag' | 'quiet' }[] = [
     { label: 'state.enabled', body: 'help.stEnabled' },
     { label: 'state.disabled', body: 'help.stDisabled', look: 'dashed' },
@@ -198,6 +223,23 @@
       </div>
       <p class="note">{t('help.keyScope')}</p>
     </dd>
+    {#if app}
+      <dt>{t('app.about')}</dt>
+      <dd>
+        <p>{t('app.version', { v: app.current })}</p>
+        {#if app.supported}
+          <div class="app">
+            {#if app.state === 'ready'}
+              <button type="button" class="plain" onclick={installAppUpdate}>{t('app.restart')}</button>
+            {:else}
+              <button type="button" class="plain" aria-disabled={appBusy} onclick={() => !appBusy && checkAppUpdate()}>{t('app.check')}</button>
+            {/if}
+            <span role="status" class:err={app.state === 'failed'}>{appSay}</span>
+          </div>
+        {/if}
+        <p class="note">{t(app.supported ? 'app.auto' : 'app.manual')}</p>
+      </dd>
+    {/if}
   </dl>
 
   <footer class="actions">
@@ -207,12 +249,12 @@
 
 <style>
   header {
-    border-bottom: var(--bar) solid var(--rule);
+    border-bottom: 1px solid var(--hair);
     padding-bottom: 8px;
   }
   h2 {
     font-size: var(--fs-5);
-    font-weight: 900;
+    font-weight: 700;
     line-height: 1.15;
     letter-spacing: -0.01em;
   }
@@ -228,11 +270,11 @@
   .kv > dt,
   .kv > dd {
     padding: 8px 0;
-    border-bottom: 1px solid var(--rule);
+    border-bottom: 1px solid var(--hair);
   }
   .kv > dt {
-    font-weight: 800;
-    border-right: 1px solid var(--rule);
+    font-weight: 600;
+    color: var(--ink-2);
     padding-right: 8px;
   }
   .kv > dd {
@@ -253,7 +295,7 @@
     gap: 3px 12px;
   }
   .sub dt {
-    font-weight: 700;
+    font-weight: 600;
   }
   .sub dd {
     color: var(--ink-2);
@@ -266,18 +308,23 @@
     margin-top: 2px;
   }
   .st {
-    font-weight: 800;
+    font-weight: 600;
   }
   .dashed {
-    border-bottom: 2px dashed currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .dotted {
-    border-bottom: 2px dotted currentColor;
+    box-shadow: inset 0 0 0 1px var(--line);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .flag {
     background: var(--flag);
     color: var(--flag-ink);
-    padding: 0 6px;
+    padding: 0 8px;
+    border-radius: 999px;
   }
   .quiet {
     font-weight: 400;
@@ -285,7 +332,9 @@
   }
   .bad {
     color: var(--warn);
-    border-bottom: 2px dashed currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
     white-space: nowrap;
   }
   .bad :global(svg) {
@@ -330,6 +379,7 @@
     font: 600 var(--fs-1) / 1 var(--font);
     border: 1px solid var(--hair);
     padding: 2px 6px;
+    border-radius: 4px;
   }
   .to {
     margin-right: 4px;
@@ -345,7 +395,7 @@
   }
   .pref label {
     padding: 2px 0 2px 6px;
-    font-weight: 700;
+    font-weight: 600;
     cursor: pointer;
   }
   .note {
@@ -353,20 +403,34 @@
     color: var(--ink-2);
     font-size: var(--fs-1);
   }
+  .app {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    margin-top: 6px;
+  }
+  .app .err {
+    color: var(--warn);
+  }
+  .plain[aria-disabled='true'] {
+    cursor: progress;
+    color: var(--ink-3);
+  }
   .actions {
     margin-top: 14px;
     padding-top: 12px;
-    border-top: var(--mid) solid var(--rule);
+    border-top: 1px solid var(--line);
   }
   .plain {
-    border: 1.5px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 6px 18px;
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .plain:hover {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--hover);
   }
   @media (max-width: 759px) {
     /* 入れ子の一覧(marketplace の状態など)は 1 段組にする。2 段のままだと説明が数文字の幅になる */

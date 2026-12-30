@@ -1,6 +1,8 @@
 // No console window in release builds; logs go to ~/.acm/acm.log instead.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop;
+
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -12,7 +14,7 @@ fn main() -> ExitCode {
         std::env::var_os(acm_core::paths::ACM_HOME_ENV),
         std::env::var_os(acm_app::server::TEST_GITHUB_ENV),
     );
-    match acm_app::main_entry(std::env::args().skip(1)) {
+    match acm_app::main_entry(std::env::args().skip(1), desktop::run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // In the language of the launch (`acm_app::lang`).

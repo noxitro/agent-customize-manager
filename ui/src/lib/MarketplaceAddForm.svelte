@@ -142,10 +142,11 @@
   .add {
     margin-top: 8px;
     padding: 10px 12px 12px;
-    border: 1px solid var(--rule);
+    border: 1px solid var(--line);
+    border-radius: 6px;
   }
   .legend {
-    font-weight: 800;
+    font-weight: 600;
     padding-bottom: 4px;
     border-bottom: 1px solid var(--hair);
   }
@@ -155,15 +156,15 @@
   label {
     display: block;
     font-size: var(--fs-1);
-    font-weight: 800;
+    font-weight: 600;
     margin-bottom: 2px;
   }
   input {
     width: 100%;
     min-width: 0;
-    border: 1px solid var(--rule);
-    border-radius: 0;
-    background: var(--label);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
     padding: 4px 8px;
     font-family: var(--mono);
     font-size: var(--fs-1);
@@ -191,7 +192,7 @@
     margin-top: 4px;
     color: var(--warn);
     font-size: var(--fs-1);
-    font-weight: 700;
+    font-weight: 600;
   }
   .err :global(svg) {
     flex: none;
@@ -208,18 +209,17 @@
   }
   .plain {
     margin-top: 10px;
-    border: 1.5px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 5px 14px;
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .plain:hover:not([aria-disabled='true']) {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--hover);
   }
   .plain[aria-disabled='true'] {
     cursor: progress;
-    border-style: dashed;
     color: var(--ink-2);
   }
 </style>

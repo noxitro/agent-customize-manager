@@ -216,27 +216,26 @@
     outline-offset: -5px;
   }
   .row.sel {
-    background: var(--sel);
-    box-shadow: inset 0 0 0 2px var(--sel-line);
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 0 var(--accent);
   }
   .head {
     position: sticky;
     top: 0;
     z-index: 1;
-    background: var(--label);
-    border-top: var(--bar) solid var(--rule);
-    border-bottom: var(--mid) solid var(--rule);
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
     padding-top: 4px;
     padding-bottom: 4px;
     font-size: var(--fs-1);
-    font-weight: 800;
+    font-weight: 600;
     align-items: end;
   }
   .row > span {
     min-width: 0;
   }
   .c-name {
-    font-weight: 800;
+    font-weight: 600;
     overflow-wrap: anywhere;
   }
   .off .c-name {
@@ -304,24 +303,24 @@
     gap: 2px 6px;
   }
   .st {
-    font-weight: 800;
+    font-weight: 600;
     white-space: nowrap;
   }
   .st.flag {
     background: var(--flag);
     color: var(--flag-ink);
-    padding: 0 6px;
+    padding: 0 8px;
+    border-radius: 999px;
   }
   .st.dashed {
-    border-bottom: 2px dashed currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .st.dotted {
-    border-bottom: 2px dotted currentColor;
-  }
-  /* 下線の 2px で行が高くならないようにする(行の高さを 1 種類にそろえる) */
-  .st.dashed,
-  .st.dotted {
-    margin-bottom: -2px;
+    box-shadow: inset 0 0 0 1px var(--line);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .st.quiet {
     font-weight: 400;
@@ -409,7 +408,7 @@
     .ml {
       display: inline;
       margin-right: 3px;
-      font: 700 var(--fs-1) / 1 var(--font);
+      font: 600 var(--fs-1) / 1 var(--font);
       color: var(--ink-2);
     }
     .ml.missing {

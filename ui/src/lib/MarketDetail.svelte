@@ -217,8 +217,10 @@
 
 <style>
   .label {
-    background: var(--label);
-    border: 3px solid var(--rule);
+    background: var(--surface);
+    border: 1px solid var(--hair);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
     padding: 16px 18px 18px;
     display: flex;
     flex-direction: column;
@@ -226,6 +228,8 @@
   }
   .overlay {
     border: 0;
+    border-radius: 0;
+    box-shadow: none;
     min-height: 100%;
     padding: 12px 16px 24px;
   }
@@ -238,16 +242,16 @@
     background: none;
     padding: 6px 0;
     margin-bottom: 8px;
-    font-weight: 700;
+    font-weight: 600;
     color: var(--ink-2);
   }
   header {
-    border-bottom: var(--bar) solid var(--rule);
+    border-bottom: 1px solid var(--hair);
     padding-bottom: 10px;
   }
   h2 {
     font-size: var(--fs-5);
-    font-weight: 900;
+    font-weight: 700;
     line-height: 1.15;
     letter-spacing: -0.01em;
     overflow-wrap: anywhere;
@@ -275,8 +279,8 @@
     border: 0;
     background: none;
     padding: 4px 0;
-    color: var(--ink);
-    font-weight: 700;
+    color: var(--accent-text);
+    font-weight: 600;
     text-decoration: underline;
     text-underline-offset: 3px;
   }
@@ -295,11 +299,11 @@
   .kv > dt,
   .kv > dd {
     padding: 7px 0;
-    border-bottom: 1px solid var(--rule);
+    border-bottom: 1px solid var(--hair);
   }
   .kv > dt {
-    font-weight: 800;
-    border-right: 1px solid var(--rule);
+    font-weight: 600;
+    color: var(--ink-2);
     padding-right: 8px;
   }
   .kv > dd {
@@ -313,21 +317,27 @@
     overflow-wrap: anywhere;
   }
   .st {
-    font-weight: 800;
+    font-weight: 600;
   }
   .st.yes {
-    border-bottom: 2px solid currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .st.same {
-    border-bottom: 2px dotted currentColor;
+    box-shadow: inset 0 0 0 1px var(--line);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .st.none {
     font-weight: 400;
     color: var(--ink-2);
   }
   .dep {
-    font-weight: 700;
-    border-bottom: 2px dashed currentColor;
+    font-weight: 600;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .sep {
     color: var(--ink-3);
@@ -362,10 +372,11 @@
   .tag {
     display: inline-block;
     font-size: var(--fs-1);
-    font-weight: 700;
+    font-weight: 600;
     border: 1px solid var(--hair);
     padding: 0 4px;
     margin-right: 6px;
+    border-radius: 4px;
   }
   .quiet-inline {
     color: var(--ink-2);
@@ -382,7 +393,8 @@
     align-items: center;
     min-height: 24px;
     gap: 4px;
-    font-weight: 700;
+    color: var(--accent-text);
+    font-weight: 600;
     text-decoration: underline;
     text-underline-offset: 3px;
   }
@@ -402,7 +414,7 @@
   }
   .content {
     margin-top: 12px;
-    border-top: var(--mid) solid var(--rule);
+    border-top: 1px solid var(--line);
     padding-top: 8px;
     display: flex;
     flex-direction: column;
@@ -412,7 +424,7 @@
     display: flex;
     justify-content: space-between;
     gap: 12px;
-    font-weight: 800;
+    font-weight: 600;
     margin-bottom: 6px;
   }
   .content-head .when {
@@ -428,11 +440,12 @@
     font: var(--fs-1) / 1.6 var(--mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+    border-radius: 6px;
   }
   .actions {
     margin-top: 14px;
     padding-top: 12px;
-    border-top: var(--mid) solid var(--rule);
+    border-top: 1px solid var(--line);
   }
   .actions button {
     width: 100%;
@@ -441,10 +454,11 @@
     justify-content: center;
     gap: 6px;
     padding: 7px 10px;
-    border: 1.5px dashed var(--ink-3);
+    border: 1px solid var(--hair);
     background: none;
     color: var(--ink-3);
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .actions button:disabled {
     cursor: not-allowed;

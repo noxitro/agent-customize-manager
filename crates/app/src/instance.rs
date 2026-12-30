@@ -27,7 +27,7 @@ use acm_core::text::Text;
 use serde::{Deserialize, Serialize};
 
 use crate::rawhttp::{self, HttpError};
-use crate::server::{LAUNCH_CODE_PATH, RELAUNCH_HEADER};
+use crate::server::{LAUNCH_CODE_PATH, RELAUNCH_HEADER, SHOW_PATH};
 
 /// Why a second launch got no launch code from the running acm.
 #[derive(Debug, thiserror::Error)]
@@ -193,6 +193,23 @@ pub async fn request_launch_code(
     let body: CodeBody = serde_json::from_slice(&res.body)
         .map_err(|e| RelaunchError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?;
     Ok(body.code)
+}
+
+/// Asks the instance described by `info` to bring its window to the front.
+/// `false`: it has no window, or did not answer.
+pub async fn request_show(info: &ServerInfo, timeout: Duration) -> bool {
+    #[derive(Deserialize)]
+    struct Shown {
+        shown: bool,
+    }
+    let req = rawhttp::Request::new("POST", SHOW_PATH, info.port)
+        .header(RELAUNCH_HEADER, info.relaunch_secret.clone());
+    match rawhttp::send(info.port, &req, timeout).await {
+        Ok(res) if res.status == 200 => {
+            serde_json::from_slice::<Shown>(&res.body).is_ok_and(|s| s.shown)
+        }
+        _ => false,
+    }
 }
 
 /// `true` for a launch code as issued by [`crate::auth::random_token`]

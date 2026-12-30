@@ -2,7 +2,7 @@
 
 [日本語](README.md)
 
-Agent Customize Manager (acm) is a Windows tool that lists, in one browser screen, the skills, MCP servers, agents, commands and plugins you have installed for several coding agents: Claude Code, GitHub Copilot, OpenCode, Codex and Strata. One row shows which harnesses read each item.
+Agent Customize Manager (acm) is a Windows app that lists, on one screen, the skills, MCP servers, agents, commands and plugins you have installed for several coding agents: Claude Code, GitHub Copilot, OpenCode, Codex and Strata. One row shows which harnesses read each item.
 
 > acm is at an early stage of development. Today it can:
 >
@@ -21,11 +21,33 @@ Agent Customize Manager (acm) is a Windows tool that lists, in one browser scree
 
 ## Usage
 
-1. Double-click `build.bat` to build (first time only).
-2. Double-click the resulting `target\release\acm.exe`. The screen opens in your default browser.
-3. When you are done, press **Quit** at the top right. acm also stops on its own after 30 minutes without activity.
+### Install
 
-- Launching `acm.exe` again does not start a second copy; it reopens the screen of the running one.
+1. Download `Agent-Customize-Manager_<version>_x64-setup.exe` from [Releases](https://github.com/noxitro/agent-customize-manager/releases/latest) and double-click it.
+2. Follow the installer. It installs for your user only and needs no administrator rights.
+3. Start **Agent Customize Manager** from the Start menu. Close the window when you are done.
+
+- The installer has no code-signing certificate, so Windows SmartScreen may warn you. Choose **More info**, then **Run anyway**.
+- The window uses Windows WebView2 (part of Windows 11; the installer adds it if it is missing).
+- To remove acm, use Windows **Settings** > **Apps** > **Installed apps**. `~/.acm/` (settings and backups) stays.
+- To build the installer yourself, double-click `build.bat`; it ends up in `target\release\bundle\nsis\`.
+
+### Updates of the app
+
+An installed acm keeps itself up to date.
+
+- Shortly after launch, and every 6 hours after that, it looks for a new version on GitHub Releases and downloads it in the background.
+- When the new version is ready, a bar at the top says so. **Restart to update** closes acm, installs the new version and opens it again. Otherwise the new version is installed when you close acm.
+- The download is checked against the public key built into the app and dropped if the signature does not match. acm is never replaced in the middle of writing a settings file.
+- **Guide** > **This app** shows the current version and the state of the update, with a button to check right away.
+- `target\release\acm.exe` started directly does not look for updates.
+
+This is about acm itself. Updates of skills and plugins are checked only when you press the button (see **Updates** below).
+
+### Launch and settings
+
+- Launching acm again does not start a second copy; it brings the running window to the front.
+- Links to external pages open in your default browser. The window size and position are kept for the next launch.
 - The screen listens on `127.0.0.1` only and opens with a one-time code issued at each launch. Other PCs and other websites cannot use it.
 - Switch the language between Japanese and English at the top right. Text returned by acm.exe (reasons, notes, failure details, backup titles, Explore notices) switches immediately too, because acm.exe returns both languages. The color scheme follows the Windows dark/light setting.
 - acm saves the language, the kind tab, the sort order and the single-key shortcut setting in `~/.acm/prefs.json`, and only when you change something. Search terms, filters, and whether Installed or Explore was open are not saved.
@@ -37,7 +59,7 @@ Agent Customize Manager (acm) is a Windows tool that lists, in one browser scree
 - The top bar switches between **Installed** (what you have) and **Explore** (browsing marketplaces). `/` jumps to the search box; Down or Enter moves from there into the list. Each view keeps its own search term.
 - **How to read** in the top bar explains harnesses, scope, files, marks, states, switches, updates and keys (a `?` on narrow screens). Close it with Esc or **Close**.
 - With the focus on the list, filters, details or kind tabs, number keys pick a kind (Installed: 1–5 for Skills, MCP, Agents, Commands, Plugins; Explore: 1–3 for MCP, Plugins, Skills), and R reloads Installed. Explore's **Refresh** has no key because it uses the network. These keys do nothing in the search box or a dialog. **Use single-key shortcuts** in How to read turns off `/`, the numbers and R (useful with screen readers or voice input); the setting is saved.
-- Tabs select the kind; a yellow number counts **Outdated** items. **State**, **Scope**, **Harness** and **Sort** filter the list.
+- Tabs select the kind; an amber number counts **Outdated** items. **State**, **Scope**, **Harness** and **Sort** filter the list.
 - **Reload** rereads the harness folders. acm also rereads them when you return from another tab or window, since a running harness may have changed its settings.
 - The **C P O X S** columns show whether Claude Code, Copilot, OpenCode, Codex and Strata read the item: ● Direct, ○ Via link, ◎ Shared folder, ▲ Via plugin, · Not read, / Not found. A dashed underline (and faded mark) means disabled in that harness; a dotted underline means unknown. Hover a mark for a description. The legend is below the list. On narrow screens (1023 px or less) each mark has its initial.
 - If a harness's settings could not be read, a line "Some settings could not be read: …" appears above the list; **Details** shows which files.
@@ -112,7 +134,7 @@ acm can check three kinds of items. Anything else (skills and MCP servers placed
 - **Check for updates** next to the kind tabs checks everything; the one in the details checks one item. acm checks only when you press it; launching uses no network and runs no git. There is no shortcut key, because checking uses the network and GitHub's request budget. The button's tooltip says how many GitHub requests and git remotes a full check uses.
 - While checking, the button reads **Checking…** and **Stop** stops midway, keeping what was checked.
 - Results are saved in `~/.acm/cache/updates.json` (result codes only) and shown at the next launch without network. If you updated outside acm, the old result is dropped (**Not checked**). Results older than 24 hours show as "From the last check (date)".
-- Outdated items get a yellow **Outdated** badge. Disabled items are not counted on tabs and filters. Items inside a plugin show their parent plugin's state in grey; **Open the plugin** jumps to it.
+- Outdated items get an amber **Outdated** badge. Disabled items are not counted on tabs and filters. Items inside a plugin show their parent plugin's state in grey; **Open the plugin** jumps to it.
 - The filter bar shows "Updates checked: date" (when a full check last finished) or **Updates not checked**. If something could not be checked, a line "Could not check for updates: …" appears with **Details**.
 
 #### GitHub rate limit
@@ -181,7 +203,7 @@ For Claude Code and Copilot plugins, acm writes no settings file; the official C
 - Filter by **Source** and **On this PC**, and search names, descriptions and catalogs. Selecting a row shows the description, version, author, source link and MCP connection method.
 - **Installed** is shown only when the source matches too (`name@marketplace` for plugins, source and path in the skills lock file for skills, the connection URL for MCP). A name-only match shows **Same name** and may not be the same thing.
 - A skill's description is fetched from GitHub when you press **Fetch and show SKILL.md**.
-- The install button is disabled (planned). Descriptions and SKILL.md are external text: shown as plain text, never rendered as HTML, and external images are not loaded. Only `https` links open, in a new tab.
+- The install button is disabled (planned). Descriptions and SKILL.md are external text: shown as plain text, never rendered as HTML, and external images are not loaded. Only `https` links open, in your default browser.
 - The MCP Registry has more than 20,000 entries, so acm fetches only the first 5 pages by name (500 servers), and search covers only those. The screen says so ("(first 5 pages)").
 
 #### Adding and removing marketplaces
@@ -252,7 +274,7 @@ You can add and remove marketplace registrations for Claude Code, Copilot and Co
 
 #### Where acm connects
 
-acm itself connects out in only five situations: opening Explore, pressing **Refresh**, fetching a skill's SKILL.md, pressing **Check for updates**, and opening an update confirmation (building an update plan). Launching alone connects nowhere. (After adding or removing a marketplace, acm rereads the Explore list but does not refetch copies younger than 24 hours.) Programs acm launches also connect: for plugin switching and updates, git checks and updates, and when you apply **Ask Copilot for its list** or an add or remove in the marketplace manager. Those are in the second table.
+acm itself connects out in only five situations: opening Explore, pressing **Refresh**, fetching a skill's SKILL.md, pressing **Check for updates**, and opening an update confirmation (building an update plan). Launching alone does not connect for any skill or plugin. Separately, an installed acm asks GitHub for new versions of itself (last row of the table). (After adding or removing a marketplace, acm rereads the Explore list but does not refetch copies younger than 24 hours.) Programs acm launches also connect: for plugin switching and updates, git checks and updates, and when you apply **Ask Copilot for its list** or an add or remove in the marketplace manager. Those are in the second table.
 
 | Host | What acm fetches | When |
 |---|---|---|
@@ -261,6 +283,7 @@ acm itself connects out in only five situations: opening Explore, pressing **Ref
 | `api.github.com` | File lists of the sources of skills-tool skills (one request per repository and ref; not refetched within 5 minutes), and the list for the installed version (first time per skill) | Checking for updates, opening an update confirmation |
 | `raw.githubusercontent.com` | A skill's `SKILL.md`; `marketplace.json` of marketplaces without a local copy (such as Copilot's default `github/awesome-copilot`) | Fetching in the details, opening Explore, Refresh |
 | `raw.githubusercontent.com` | Only the files the update changes, pinned to the commit SHA; each file's SHA-1 is checked against the list (up to 4 at once) | Opening an update confirmation |
+| `github.com` and its file hosts (`*.githubusercontent.com`) | `latest.json` and the installer of a new version from acm's own Releases | Shortly after launch, every 6 hours, and **Guide** > **Check for updates** (installed acm only) |
 
 - acm itself connects to no host other than these three. Redirects are followed only to `https` on allowed hosts, up to 5 times. acm uses no proxy (it ignores `HTTPS_PROXY` and similar variables) and connects directly. Each response is capped at 5 MB and 20 seconds.
 - acm sends only a generic User-Agent (`agent-customize-manager/<version>`). It neither reads nor sends tokens or cookies. GitHub is used unauthenticated: 60 requests per hour (official), and conditional requests (304) also count (measured). Explore, update checks and the skills tool share this budget.
@@ -297,7 +320,7 @@ Measured with the release `acm.exe` on the Windows 11 PC used for development (2
 
 | What | Measured | Target |
 |---|---|---|
-| exe size | 3,531,776 B (about 3.4 MB, screen included) | 15 MB or less |
+| exe size (2026-12-29, with its own window) | 6,731,776 B (about 6.4 MB, screen included; the installer is about 2.4 MB) | 15 MB or less |
 | Launch to URL ready | 16–17 ms (120 ms on the first run after building) | — |
 | First scan of all harnesses (`GET /api/assets`) | about 50 ms (348 ms on the first run after building) | 500 ms or less |
 | Later `GET /api/assets` (average of 30) | 44.6–44.9 ms | — |
@@ -305,6 +328,7 @@ Measured with the release `acm.exe` on the Windows 11 PC used for development (2
 | Memory (working set) after the scan | 9.5–11.9 MB | 30 MB or less |
 | Memory after opening Explore | 14.0–16.7 MB (peak 17.8–20.1 MB) | 30 MB or less |
 
+- In its own window (2026-12-29, empty fake HOME, 3 runs) acm.exe has a working set of 28.1–29.5 MB, and the 6 WebView2 processes that draw the screen use about 220–230 MB (private commit) together. The memory rows above were measured without a window (`--no-browser`).
 - "First run" means right after building, when the files were not yet in the OS file cache.
 - Without fetched data, or when it is older than 24 hours, opening Explore refetches every source and takes about 1.8 s (measured in P3, `docs/PLAN.md`).
 - While update plans are held, acm keeps up to 2 of them (16 MiB in total) in memory. With two plans of the largest size, the working set was about 25.7 MB (`docs/PLAN.md`).
@@ -317,7 +341,9 @@ Measured with the release `acm.exe` on the Windows 11 PC used for development (2
 | Build the UI (embedded in the exe) | `npm --prefix ui run build` |
 | Type and text checks for the UI | `npm --prefix ui run check` |
 | Rust checks | `cargo fmt --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo test --workspace` |
-| Debug run (prints the URL instead of opening a browser) | `cargo run -p acm-app --bin acm -- --no-browser` |
+| Build the installer (same as `build.bat`) | `node scripts/build-installer.mjs` |
+| Install it for real and check launch, second launch, close and removal (stops if acm is already installed) | `node scripts/check-installer.mjs <setup.exe>` |
+| Debug run (prints the URL instead of opening a window) | `cargo run -p acm-app --bin acm -- --no-browser` |
 | Screen e2e (drives acm.exe with a fake HOME in the installed Chrome) | `npm --prefix ui run build` → `cargo build -p acm-app` → `npm --prefix e2e ci` → `npm --prefix e2e test` |
 
 - The default `cargo test` and e2e launch no real CLI; they use stub CLIs. Tests against the real `claude`, `copilot` and `codex` run only when you opt in with `ACM_TEST_REAL_CLI=1`.
@@ -328,7 +354,8 @@ Measured with the release `acm.exe` on the Windows 11 PC used for development (2
 Project layout:
 
 - `crates/core`: item model and harness locations, CLI resolution, marketplace fetching and add/remove (`market/`), writing (`write/`), update checks and plans (`update/`)
-- `crates/app`: HTTP server (axum), safeguards, single instance, launch
+- `crates/app`: HTTP server (axum), safeguards, single instance, the window and the updates of acm itself (Tauri, `desktop.rs`)
+- `scripts/`: building and checking the installer, version numbers, `latest.json`, third-party notices
 - `ui/`: the screen (Svelte 5 + Vite), embedded in the exe
 - `PRODUCT.md` / `DESIGN.md`: product and screen design records
 

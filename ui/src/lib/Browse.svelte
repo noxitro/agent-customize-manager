@@ -523,11 +523,14 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--detail-w);
     gap: 16px;
-    padding: 0 24px 16px;
+    padding: 12px 20px 16px;
   }
   .list {
-    background: var(--label);
-    padding: 0 20px 8px;
+    background: var(--surface);
+    border: 1px solid var(--hair);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
+    padding: 0 14px 8px;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -544,7 +547,6 @@
   .detail {
     min-height: 0;
     overflow: auto;
-    padding-top: 12px;
   }
   .detail :global(.label) {
     min-height: 100%;
@@ -567,12 +569,11 @@
     flex-wrap: wrap;
     gap: 4px 14px;
     padding-top: 6px;
-    border-top: var(--mid) solid var(--rule);
     font-size: var(--fs-1);
     color: var(--ink-2);
   }
   .legend-title {
-    font-weight: 800;
+    font-weight: 600;
     color: var(--ink);
   }
   .lg {
@@ -581,21 +582,22 @@
     gap: 6px;
   }
   .mk {
-    font-weight: 800;
+    font-weight: 600;
     color: var(--ink);
   }
   .mk.yes {
-    border-bottom: 2px solid currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .mk.same {
     color: var(--ink-2);
-    border-bottom: 2px dotted currentColor;
+    box-shadow: inset 0 0 0 1px var(--line);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .later {
     margin-left: auto;
-  }
-  .skeleton {
-    border-top: var(--bar) solid var(--rule);
   }
   .sk-row {
     display: grid;
@@ -615,7 +617,6 @@
     }
   }
   .state-msg {
-    border-top: var(--bar) solid var(--rule);
     padding: 28px 8px;
     display: flex;
     flex-direction: column;
@@ -627,21 +628,21 @@
   }
   .state-msg h2 {
     font-size: var(--fs-4);
-    font-weight: 800;
+    font-weight: 600;
   }
   .state-msg p {
     color: var(--ink-2);
   }
   .plain {
     margin-top: 8px;
-    border: 1.5px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 5px 14px;
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .plain:hover {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--hover);
   }
   .sheet {
     position: fixed;
@@ -649,7 +650,7 @@
     z-index: 10;
     overflow: auto;
     overscroll-behavior: contain;
-    background: var(--label);
+    background: var(--surface);
   }
 
   @media (max-width: 1499px) {
@@ -668,6 +669,8 @@
       padding: 0;
     }
     .list {
+      border: 0;
+      border-radius: 0;
       padding: 0 16px 8px;
     }
     .later {

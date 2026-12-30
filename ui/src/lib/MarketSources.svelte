@@ -137,7 +137,7 @@
   }
   h2 {
     font-size: var(--fs-1);
-    font-weight: 800;
+    font-weight: 600;
   }
   .note {
     color: var(--ink-2);
@@ -149,20 +149,19 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    border: 1.5px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 3px 12px;
-    font-weight: 700;
+    font-weight: 600;
     align-self: center;
     white-space: nowrap;
+    border-radius: 6px;
   }
   .refresh:hover:not([aria-disabled='true']) {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--hover);
   }
   .refresh[aria-disabled='true'] {
     cursor: progress;
-    border-style: dashed;
     color: var(--ink-2);
   }
   .warn-line {
@@ -174,13 +173,14 @@
     border: 1px solid currentColor;
     padding: 4px 10px;
     margin-bottom: 6px;
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   table {
     width: 100%;
     border-collapse: collapse;
     font-size: var(--fs-1);
-    border-top: var(--mid) solid var(--rule);
+    border-top: 1px solid var(--line);
   }
   th,
   td {
@@ -191,11 +191,11 @@
   }
   thead th {
     white-space: nowrap;
-    font-weight: 800;
+    font-weight: 600;
     color: var(--ink-2);
     padding-top: 3px;
     padding-bottom: 3px;
-    border-bottom: 1px solid var(--rule);
+    border-bottom: 1px solid var(--line);
   }
   tbody th {
     font-weight: 400;
@@ -204,7 +204,7 @@
     text-align: right;
   }
   .sname {
-    font-weight: 800;
+    font-weight: 600;
     margin-right: 8px;
   }
   .cats {
@@ -212,16 +212,20 @@
     overflow-wrap: anywhere;
   }
   .st {
-    font-weight: 800;
+    font-weight: 600;
     white-space: nowrap;
   }
   .st.err {
     color: var(--warn);
-    border-bottom: 2px dashed currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .st.partial {
     color: var(--warn);
-    border-bottom: 2px dotted currentColor;
+    box-shadow: inset 0 0 0 1px var(--line);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .st.err :global(svg),
   .st.partial :global(svg) {
@@ -230,7 +234,9 @@
     margin-right: 3px;
   }
   .st.stale {
-    border-bottom: 2px dotted currentColor;
+    box-shadow: inset 0 0 0 1px var(--line);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .st.none {
     font-weight: 400;
@@ -246,15 +252,15 @@
     white-space: nowrap;
   }
   .manage {
-    border: 1px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 0 8px;
     font-size: var(--fs-1);
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .manage:hover {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--hover);
   }
   .manage.name {
     display: none;
@@ -282,7 +288,7 @@
     color: var(--ink);
   }
   .lim b {
-    font-weight: 800;
+    font-weight: 600;
   }
   .msgs :global(svg) {
     flex: none;

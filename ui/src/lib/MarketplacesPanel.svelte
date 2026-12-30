@@ -427,12 +427,12 @@
 
 <style>
   header {
-    border-bottom: var(--bar) solid var(--rule);
+    border-bottom: 1px solid var(--hair);
     padding-bottom: 8px;
   }
   h2 {
     font-size: var(--fs-5);
-    font-weight: 900;
+    font-weight: 700;
     line-height: 1.15;
     letter-spacing: -0.01em;
   }
@@ -453,13 +453,14 @@
     color: var(--warn);
     background: var(--warn-bg);
     border: 1px solid currentColor;
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .group {
     padding: 12px 0 4px;
   }
   .group + .group {
-    border-top: var(--mid) solid var(--rule);
+    border-top: 1px solid var(--line);
   }
   .ghead {
     display: flex;
@@ -469,7 +470,7 @@
   }
   h3 {
     font-size: var(--fs-4);
-    font-weight: 800;
+    font-weight: 600;
   }
   .undetected {
     color: var(--ink-3);
@@ -529,7 +530,7 @@
   .asked {
     margin-top: 4px;
     font-size: var(--fs-1);
-    font-weight: 700;
+    font-weight: 600;
   }
   .cannot {
     margin-top: 4px;
@@ -549,6 +550,7 @@
     font: var(--fs-1) / 1.6 var(--mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+    border-radius: 6px;
   }
   .empty {
     margin-top: 8px;
@@ -558,7 +560,7 @@
   }
   .rows {
     margin-top: 8px;
-    border-top: 1px solid var(--rule);
+    border-top: 1px solid var(--line);
   }
   .row {
     padding: 7px 0 8px;
@@ -576,14 +578,14 @@
   h4 {
     margin: 0;
     font-size: var(--fs-2);
-    font-weight: 800;
+    font-weight: 600;
     overflow-wrap: anywhere;
     min-width: 0;
   }
   /* 既定・組み込み・自動更新は印(押せる絞り込みのチップと区別できるよう、枠を付けない) */
   .mark {
     font-size: var(--fs-1);
-    font-weight: 800;
+    font-weight: 600;
   }
   .layer {
     font-size: var(--fs-1);
@@ -591,21 +593,27 @@
   }
   .st {
     font-size: var(--fs-1);
-    font-weight: 800;
+    font-weight: 600;
   }
   .st.quiet {
     font-weight: 400;
     color: var(--ink-2);
   }
   .st.dotted {
-    border-bottom: 2px dotted currentColor;
+    box-shadow: inset 0 0 0 1px var(--line);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .st.dashed {
-    border-bottom: 2px dashed currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .st.bad {
     color: var(--warn);
-    border-bottom: 2px dashed currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .st :global(svg) {
     display: inline;
@@ -635,7 +643,7 @@
   }
   .facts dt {
     color: var(--ink-2);
-    font-weight: 800;
+    font-weight: 600;
   }
   .facts dd {
     min-width: 0;
@@ -653,20 +661,20 @@
     color: var(--ink-2);
   }
   .plain {
-    border: 1.5px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 3px 12px;
-    font-weight: 700;
+    font-weight: 600;
     font-size: var(--fs-1);
+    border-radius: 6px;
   }
   .plain:hover {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--hover);
   }
   .actions {
     margin-top: 10px;
     padding-top: 12px;
-    border-top: var(--mid) solid var(--rule);
+    border-top: 1px solid var(--line);
   }
   .actions .plain {
     padding: 6px 18px;

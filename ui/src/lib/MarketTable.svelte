@@ -150,27 +150,26 @@
     outline-offset: -5px;
   }
   .row.sel {
-    background: var(--sel);
-    box-shadow: inset 0 0 0 2px var(--sel-line);
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 0 var(--accent);
   }
   .head {
     position: sticky;
     top: 0;
     z-index: 1;
-    background: var(--label);
-    border-top: var(--bar) solid var(--rule);
-    border-bottom: var(--mid) solid var(--rule);
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
     padding-top: 4px;
     padding-bottom: 4px;
     font-size: var(--fs-1);
-    font-weight: 800;
+    font-weight: 600;
     align-items: end;
   }
   .row > span {
     min-width: 0;
   }
   .c-name {
-    font-weight: 800;
+    font-weight: 600;
     display: flex;
     align-items: baseline;
     min-width: 0;
@@ -183,10 +182,12 @@
   }
   .dep {
     flex: none;
-    font-weight: 700;
+    font-weight: 600;
     font-size: var(--fs-1);
     margin-left: 6px;
-    border-bottom: 2px dashed currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
     /* 名前と並べると札は箱になるので、下線の 2px で行が高くならないようにする(行の高さを 1 種類にそろえる) */
     margin-bottom: -2px;
     color: var(--ink-2);
@@ -214,16 +215,20 @@
     justify-self: end;
   }
   .st {
-    font-weight: 800;
+    font-weight: 600;
     white-space: nowrap;
   }
   .st.yes {
-    border-bottom: 2px solid currentColor;
+    background: var(--badge);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .st.same {
-    font-weight: 700;
+    font-weight: 600;
     color: var(--ink-2);
-    border-bottom: 2px dotted currentColor;
+    box-shadow: inset 0 0 0 1px var(--line);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .c-meta {
     display: none;
@@ -232,14 +237,14 @@
     padding: 10px 8px;
   }
   .plain {
-    border: 1.5px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 5px 14px;
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .plain:hover {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--hover);
   }
 
   @media (max-width: 1279px) {

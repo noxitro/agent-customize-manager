@@ -172,7 +172,7 @@
   }
   legend {
     float: left;
-    font-weight: 800;
+    font-weight: 600;
     font-size: var(--fs-1);
     margin-right: 6px;
     padding: 0;
@@ -192,19 +192,19 @@
     align-items: baseline;
     gap: 5px;
     padding: 2px 9px;
-    border: 1px solid var(--rule);
+    border: 1px solid var(--line);
     font-size: var(--fs-1);
-    font-weight: 700;
+    font-weight: 600;
     white-space: nowrap;
+    border-radius: 999px;
   }
   .chip b {
     font-weight: 400;
   }
   .chip i {
     font-style: normal;
-    font-weight: 800;
-    padding-right: 5px;
-    border-right: 1px solid currentColor;
+    font-weight: 600;
+    color: var(--ink-3);
   }
   .chip em {
     font-style: normal;
@@ -213,23 +213,27 @@
   .chip:hover span {
     background: var(--hover);
   }
+  .chip input:checked + span i {
+    color: inherit;
+  }
   .chip input:checked + span {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-text);
   }
   .chip.flag input:not(:checked) + span b {
     background: var(--flag);
     color: var(--flag-ink);
-    padding: 0 4px;
-    font-weight: 700;
+    font-weight: 600;
+    padding: 0 8px;
+    border-radius: 999px;
   }
   .chip input:focus-visible + span {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
   }
   .chip.missing span {
-    border-style: dashed;
-    border-color: var(--ink-3);
+    border-color: var(--hair);
     color: var(--ink-3);
     background: none;
   }
@@ -241,7 +245,7 @@
     align-items: center;
     gap: 6px;
     font-size: var(--fs-1);
-    font-weight: 800;
+    font-weight: 600;
   }
   .select {
     position: relative;
@@ -250,12 +254,13 @@
   }
   .select select {
     appearance: none;
-    border: 1px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 4px 26px 4px 9px;
     font-size: var(--fs-1);
-    font-weight: 700;
+    font-weight: 600;
     cursor: pointer;
+    border-radius: 6px;
   }
   .select select:hover {
     background: var(--hover);
@@ -291,17 +296,19 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    border: 1px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 4px 10px;
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .toggle[aria-expanded='true'] :global(svg:last-child) {
     transform: rotate(180deg);
   }
   .badge {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-radius: 999px;
     padding: 0 6px;
     font-size: var(--fs-1);
   }

@@ -1,41 +1,42 @@
 /*
- * 一括表示の世界: 外枠は深い緑の「包装」、作業面は白いラベル。
- * 階層は線の太さ(帯 6px・中線 2px・細線 1px)で作る。影と角丸のカードは使わない。
+ * 一般的なデスクトップアプリの見た目: 淡いグレーの地に白い面、細い罫線、操作と選択だけに青。
+ * 配色は Windows のライト/ダーク設定に従う。
  */
 :root {
   color-scheme: light;
-  --pack: #1d573c;
-  --pack-deep: #164530;
-  --pack-ink: #f4f2e9;
-  --pack-ink-2: #c4d8cb;
-  --pack-line: #6f9c83;
-  --label: #ffffff;
-  --label-2: #f4f3ee;
-  --ink: #131614;
-  --ink-2: #4a524d;
-  --ink-3: #6b726d;
-  --rule: #131614;
-  --hair: #cfd1c8;
-  --hair-2: #e6e7e0;
-  --sel: #e3eee7;
-  --sel-line: #1d573c;
-  --hover: #f1f4ef;
-  --flag: #f5c400;
-  --flag-ink: #131614;
-  --warn: #9d2a12;
-  --warn-bg: #fbeee8;
-  --focus: #1f6fd1;
-  --pre: #f4f3ee;
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --surface-2: #f7f8fa;
+  --ink: #1c2024;
+  --ink-2: #545d68;
+  --ink-3: #6b7480;
+  --line: #cfd5dc;
+  --hair: #e4e7eb;
+  --hair-2: #eceef1;
+  --hover: #f1f3f6;
+  --badge: #e9ecf0;
+  --accent: #2563eb;
+  --accent-strong: #1d4ed8;
+  --accent-ink: #ffffff;
+  --accent-text: #1d4ed8;
+  --accent-soft: #e8effd;
+  --flag: #fdecc8;
+  --flag-ink: #7a4300;
+  --warn: #b42318;
+  --warn-bg: #fef3f2;
+  --focus: #2563eb;
+  --pre: #f6f7f9;
+  --scrim: rgb(20 24 31 / 45%);
+  --shadow: 0 1px 2px rgb(20 24 31 / 6%);
+  --shadow-lg: 0 16px 48px rgb(20 24 31 / 24%);
 
-  --font: 'Yu Gothic UI', 'Segoe UI', 'Meiryo', system-ui, sans-serif;
+  --font: 'Segoe UI', 'Yu Gothic UI', 'Meiryo', system-ui, sans-serif;
   --mono: 'Cascadia Mono', Consolas, 'BIZ UDGothic', monospace;
   --fs-1: 0.75rem;
   --fs-2: 0.8125rem;
   --fs-3: 0.875rem;
   --fs-4: 1rem;
-  --fs-5: 1.5rem;
-  --bar: 6px;
-  --mid: 2px;
+  --fs-5: 1.25rem;
   --row-pad: 5px;
   --detail-w: 440px;
 }
@@ -43,55 +44,61 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     color-scheme: dark;
-    --pack: #123524;
-    --pack-deep: #0d2a1c;
-    --pack-ink: #ecebe1;
-    --pack-ink-2: #a9c2b2;
-    --pack-line: #3f6b53;
-    --label: #161917;
-    --label-2: #1d211e;
-    --ink: #ecebe1;
-    --ink-2: #b9bdb4;
-    --ink-3: #959b93;
-    --rule: #dcdace;
-    --hair: #353b37;
-    --hair-2: #262b28;
-    --sel: #20362a;
-    --sel-line: #8cc4a2;
-    --hover: #1d231f;
-    --flag: #f2c230;
-    --flag-ink: #131614;
-    --warn: #f0a58c;
-    --warn-bg: #3a2119;
-    --focus: #7fb4ff;
-    --pre: #1d211e;
+    --bg: #16181b;
+    --surface: #1f2226;
+    --surface-2: #25292e;
+    --ink: #e8eaed;
+    --ink-2: #b1b7bf;
+    --ink-3: #939aa4;
+    --line: #434951;
+    --hair: #31363c;
+    --hair-2: #2a2e33;
+    --hover: #2a2e34;
+    --badge: #363b42;
+    --accent: #2f6fed;
+    --accent-strong: #4a83f2;
+    --accent-ink: #ffffff;
+    --accent-text: #a9c7ff;
+    --accent-soft: #24344f;
+    --flag: #4a3712;
+    --flag-ink: #ffd58a;
+    --warn: #ffaaa0;
+    --warn-bg: #3b2220;
+    --focus: #7fb0ff;
+    --pre: #191b1f;
+    --scrim: rgb(0 0 0 / 60%);
+    --shadow: none;
+    --shadow-lg: 0 16px 48px rgb(0 0 0 / 50%);
   }
 }
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --pack: #123524;
-  --pack-deep: #0d2a1c;
-  --pack-ink: #ecebe1;
-  --pack-ink-2: #a9c2b2;
-  --pack-line: #3f6b53;
-  --label: #161917;
-  --label-2: #1d211e;
-  --ink: #ecebe1;
-  --ink-2: #b9bdb4;
-  --ink-3: #959b93;
-  --rule: #dcdace;
-  --hair: #353b37;
-  --hair-2: #262b28;
-  --sel: #20362a;
-  --sel-line: #8cc4a2;
-  --hover: #1d231f;
-  --flag: #f2c230;
-  --flag-ink: #131614;
-  --warn: #f0a58c;
-  --warn-bg: #3a2119;
-  --focus: #7fb4ff;
-  --pre: #1d211e;
+  --bg: #16181b;
+  --surface: #1f2226;
+  --surface-2: #25292e;
+  --ink: #e8eaed;
+  --ink-2: #b1b7bf;
+  --ink-3: #939aa4;
+  --line: #434951;
+  --hair: #31363c;
+  --hair-2: #2a2e33;
+  --hover: #2a2e34;
+  --badge: #363b42;
+  --accent: #2f6fed;
+  --accent-strong: #4a83f2;
+  --accent-ink: #ffffff;
+  --accent-text: #a9c7ff;
+  --accent-soft: #24344f;
+  --flag: #4a3712;
+  --flag-ink: #ffd58a;
+  --warn: #ffaaa0;
+  --warn-bg: #3b2220;
+  --focus: #7fb0ff;
+  --pre: #191b1f;
+  --scrim: rgb(0 0 0 / 60%);
+  --shadow: none;
+  --shadow-lg: 0 16px 48px rgb(0 0 0 / 50%);
 }
 
 *,
@@ -107,7 +114,7 @@ body {
 }
 
 body {
-  background: var(--pack);
+  background: var(--bg);
   color: var(--ink);
   font: var(--fs-2) / 1.5 var(--font);
   font-feature-settings: 'palt' 0;
@@ -120,8 +127,8 @@ body {
 }
 
 ::selection {
-  background: var(--flag);
-  color: var(--flag-ink);
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 :focus-visible {
@@ -176,7 +183,7 @@ a {
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--hair) transparent;
+  scrollbar-color: var(--line) transparent;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,0 +1,194 @@
+name: Release
+
+# タグ vX.Y.Z を push すると、CI と同じ検査を通したうえでインストーラーを作り、
+# GitHub Release に公開する (手順は README「リリースの手順」)。
+#
+# 手動実行 (Run workflow) は予行演習: 公開も来歴の証明もせず、作ったインストーラーを
+# Actions の成果物として残すだけ。タグを打つ前に試せる。
+#
+# アプリ自身の自動更新 (crates/app/src/desktop.rs) のため、インストーラーに署名 (.sig) を付け、
+# latest.json と一緒に載せる。アプリは releases/latest/download/latest.json を読むので、
+# ハイフンを含むタグ (v0.2.0-beta.1。プレリリースになる) は自動更新に乗らない。
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # リリースは途中で止めない (半端な Release が残る)
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: インストーラーを作る
+    needs: ci
+    runs-on: windows-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      # 来歴の証明 (build provenance attestation) に要る
+      id-token: write
+      attestations: write
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 更新の署名鍵が Secret にあるか
+        # 何十分もビルドしてから署名で落ちる前に、何を設定すればよいかをここで言う。
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $missing = @('TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD') |
+            Where-Object { -not [Environment]::GetEnvironmentVariable($_) }
+          if ($missing) {
+            "::error::Secret が未設定: $($missing -join ', ') (README「リリースの手順」の初回設定)"
+            exit 1
+          }
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: 版がタグと一致するか
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/version.mjs check --tag "$env:TAG"
+
+      - name: 版が揃っているか (予行演習)
+        if: github.event_name != 'push'
+        run: node scripts/version.mjs check
+
+      # 配布物はキャッシュを使わずに作る。このジョブは来歴の証明に書き込み権限を
+      # 持つので、サードパーティのアクションは入れない。
+      - name: Rust (stable)
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: 画面の依存を入れる
+        run: npm --prefix ui ci
+
+      - name: 第三者ライセンス表示を作る
+        shell: bash
+        run: |
+          cargo install --locked cargo-about --version 0.9.2 --features cli
+          node scripts/third-party-notices.mjs target/release-extras/THIRD_PARTY_NOTICES.txt
+          cp LICENSE target/release-extras/LICENSE.txt
+
+      - name: インストーラーをビルドする
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/build-installer.mjs --release
+
+      - name: 成果物とハッシュを揃える
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $out = New-Item -ItemType Directory -Force release-assets
+          # GitHub は成果物の名前の空白を「.」に替える。latest.json の URL と食い違わないよう、
+          # 先に空白の無い名前にしておく (署名は中身だけに付くので、名前を変えてよい)。
+          Get-ChildItem target/release/bundle/nsis -File | Where-Object Name -Match '-setup\.exe(\.sig)?$' |
+            ForEach-Object { Copy-Item $_.FullName (Join-Path $out ($_.Name -replace ' ', '-')) }
+          Copy-Item target/release-extras/THIRD_PARTY_NOTICES.txt $out
+          # 署名を tauri.conf.json の公開鍵で確かめてから latest.json を書く
+          # (別の鍵を Secret に入れていたら、ここで落ちて公開されない)。
+          $tag = if ($env:EVENT_NAME -eq 'push') { $env:REF_NAME } else {
+            'v' + (Get-Content ui/package.json -Raw | ConvertFrom-Json).version
+          }
+          node scripts/updater-manifest.mjs --dir $out --tag $tag
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content (Join-Path $out 'latest.json')
+          Get-ChildItem $out -File | Sort-Object Name | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content -Path (Join-Path $out 'SHA256SUMS.txt') -Encoding ascii
+          Get-Content (Join-Path $out 'SHA256SUMS.txt')
+
+      - name: 実際に入れて起動し、消せるかを確かめる
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem release-assets -Filter '*-setup.exe' | Select-Object -First 1
+          node scripts/check-installer.mjs $setup.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 来歴の証明 (このリポジトリのこのタグからビルドしたこと)
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-assets/*.exe
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: release-assets/
+          if-no-files-found: error
+
+  publish:
+    name: GitHub Release に公開する
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # Release を作るのはこのジョブだけ
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: リリースノートを組み立てて公開する
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          setup="$(cd release-assets && ls -- *-setup.exe)"
+          prerelease=""
+          case "$version" in *-*) prerelease="--prerelease" ;; esac
+          {
+            echo "## インストール"
+            echo
+            echo "\`$setup\` を実行してください (ユーザー単位のインストールで、管理者権限は要りません)。すでに入れてある場合は、アプリが自動で更新します。"
+            echo
+            echo "> コード署名の証明書を使っていないため、SmartScreen が警告を出すことがあります。「詳細情報」→「実行」で進めてください。"
+            echo
+            echo "## ダウンロードしたファイルの確かめ方"
+            echo
+            echo "- **ハッシュ**: \`SHA256SUMS.txt\` と照合できます (PowerShell: \`Get-FileHash .\\$setup\`)"
+            echo "- **来歴**: GitHub Actions がこのリポジトリの \`$TAG\` からビルドしたことを、GitHub CLI で検証できます:"
+            echo
+            echo '  ```'
+            echo "  gh attestation verify $setup --repo $GITHUB_REPOSITORY"
+            echo '  ```'
+            echo
+            echo "\`latest.json\` と \`*.sig\` は、アプリの自動更新が読むファイルです。"
+            echo
+            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq .body
+          } > notes.md
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # 再実行: 既にある Release の成果物だけを差し替える
+            gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" \
+              --title "Agent Customize Manager $version" --notes-file notes.md --verify-tag $prerelease
+          fi

@@ -97,7 +97,6 @@
 </div>
 
 <style>
-  /* 影ではなく、画面全体を包装の色で覆って前に出す */
   .scrim {
     position: fixed;
     inset: 0;
@@ -106,14 +105,16 @@
     grid-template-columns: minmax(0, 1fr);
     place-items: start center;
     padding: 6vh 24px 24px;
-    background: color-mix(in srgb, var(--pack) 88%, transparent);
+    background: var(--scrim);
     overflow: auto;
     overscroll-behavior: contain;
   }
   .dialog {
     width: min(760px, 100%);
-    background: var(--label);
-    border: 3px solid var(--rule);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: var(--shadow-lg);
     padding: 16px 20px 18px;
   }
   .dialog:focus {
@@ -122,12 +123,13 @@
   @media (max-width: 759px) {
     .scrim {
       padding: 0;
-      background: var(--label);
+      background: var(--surface);
     }
     .dialog {
       width: 100%;
       min-height: 100%;
       border: 0;
+      border-radius: 0;
       padding: 14px 16px 24px;
     }
   }

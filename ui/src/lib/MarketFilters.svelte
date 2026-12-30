@@ -139,7 +139,7 @@
   }
   legend {
     float: left;
-    font-weight: 800;
+    font-weight: 600;
     font-size: var(--fs-1);
     margin-right: 6px;
     padding: 0;
@@ -159,10 +159,11 @@
     align-items: baseline;
     gap: 5px;
     padding: 2px 9px;
-    border: 1px solid var(--rule);
+    border: 1px solid var(--line);
     font-size: var(--fs-1);
-    font-weight: 700;
+    font-weight: 600;
     white-space: nowrap;
+    border-radius: 999px;
   }
   .chip b {
     font-weight: 400;
@@ -171,8 +172,9 @@
     background: var(--hover);
   }
   .chip input:checked + span {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-text);
   }
   .chip input:focus-visible + span {
     outline: 2px solid var(--focus);
@@ -183,7 +185,7 @@
     align-items: center;
     gap: 6px;
     font-size: var(--fs-1);
-    font-weight: 800;
+    font-weight: 600;
   }
   .select {
     position: relative;
@@ -192,12 +194,13 @@
   }
   .select select {
     appearance: none;
-    border: 1px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 4px 26px 4px 9px;
     font-size: var(--fs-1);
-    font-weight: 700;
+    font-weight: 600;
     cursor: pointer;
+    border-radius: 6px;
   }
   .select select:hover {
     background: var(--hover);
@@ -212,20 +215,21 @@
     align-items: center;
     gap: 6px;
     max-width: 100%;
-    border: 1px solid var(--rule);
-    background: var(--ink);
-    color: var(--label);
+    border: 1px solid var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-text);
     padding: 2px 9px;
     font-size: var(--fs-1);
-    font-weight: 700;
+    font-weight: 600;
     text-align: left;
     overflow-wrap: anywhere;
+    border-radius: 6px;
   }
   .applied span {
     min-width: 0;
   }
   .applied b {
-    font-weight: 800;
+    font-weight: 600;
   }
   .sum {
     margin-left: auto;
@@ -235,23 +239,28 @@
   }
   /* 取得した範囲が全部ではないこと(不完全)を、点線の下線で示す */
   .lim {
-    border-bottom: 2px dotted currentColor;
+    margin-left: 6px;
+    box-shadow: inset 0 0 0 1px var(--line);
+    border-radius: 999px;
+    padding: 0 8px;
   }
   .toggle {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    border: 1px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 4px 10px;
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .toggle[aria-expanded='true'] :global(svg:last-child) {
     transform: rotate(180deg);
   }
   .badge {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-radius: 999px;
     padding: 0 6px;
     font-size: var(--fs-1);
   }

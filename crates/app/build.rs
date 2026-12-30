@@ -28,8 +28,11 @@ const PLACEHOLDER: &str = r#"<!doctype html>
 "#; // i18n-allow: 仮の画面(両言語を並べる)
 
 fn main() {
+    // The icon, the version and the manifest of acm.exe.
+    tauri_build::build();
     println!("cargo::rustc-check-cfg=cfg(acm_ui_built)");
     println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=icons");
 
     let manifest_dir =
         PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));

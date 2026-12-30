@@ -4,8 +4,9 @@ mod common;
 
 use std::time::Duration;
 
+use acm_app::app_update::{Request as Ask, Stage};
 use acm_app::rawhttp::Request;
-use acm_app::server::{LAUNCH_CODE_PATH, RELAUNCH_HEADER};
+use acm_app::server::{LAUNCH_CODE_PATH, RELAUNCH_HEADER, SHOW_PATH};
 use common::{RELAUNCH_SECRET, TIMEOUT, json, login, send, start};
 
 const LONG: Duration = Duration::from_secs(600);
@@ -463,4 +464,62 @@ async fn authenticated_requests_postpone_idle_shutdown() {
         .await
         .expect("idle shutdown")
         .expect("clean exit");
+}
+
+#[tokio::test]
+async fn the_window_is_shown_for_another_acm_only() {
+    let srv = start(LONG).await;
+    let port = srv.port;
+    let cookie = login(port, &srv.initial_code).await;
+    // The session of the screen is not enough; the relaunch secret is needed.
+    let res = send(
+        port,
+        Request::new("POST", SHOW_PATH, port).header("Cookie", cookie),
+    )
+    .await;
+    assert_eq!(res.status, 401);
+    let ask = || Request::new("POST", SHOW_PATH, port).header(RELAUNCH_HEADER, RELAUNCH_SECRET);
+    let res = send(port, ask()).await;
+    assert_eq!(json(&res)["shown"], false, "no window yet");
+    let (tx, rx) = std::sync::mpsc::channel();
+    srv.state.on_show(move || tx.send(()).unwrap());
+    let res = send(port, ask()).await;
+    assert_eq!((res.status, &json(&res)["shown"]), (200, &true.into()));
+    assert!(rx.try_recv().is_ok());
+}
+
+#[tokio::test]
+async fn the_update_of_acm_is_told_and_asked_for() {
+    let srv = start(LONG).await;
+    let port = srv.port;
+    let cookie = login(port, &srv.initial_code).await;
+    let req = |method, path| Request::new(method, path, port).header("Cookie", cookie.clone());
+
+    // Without a window nobody looks for updates.
+    let res = send(port, req("GET", "/api/app-update")).await;
+    let body = json(&res);
+    assert_eq!(body["supported"], false);
+    assert_eq!(body["state"], "idle");
+    assert_eq!(body["current"], env!("CARGO_PKG_VERSION"));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    srv.state.app_update().listen(move |r| tx.send(r).unwrap());
+    let res = send(port, req("POST", "/api/app-update/check")).await;
+    assert_eq!(json(&res)["supported"], true);
+    assert_eq!(rx.try_recv(), Ok(Ask::Check));
+
+    srv.state.app_update().set(Stage::Ready {
+        version: "9.9.9".into(),
+    });
+    let body = json(&send(port, req("GET", "/api/app-update")).await);
+    assert_eq!(
+        (&body["state"], &body["version"]),
+        (&"ready".into(), &"9.9.9".into())
+    );
+    send(port, req("POST", "/api/app-update/install")).await;
+    assert_eq!(rx.try_recv(), Ok(Ask::Install));
+
+    // No session, no update.
+    let res = send(port, Request::new("POST", "/api/app-update/install", port)).await;
+    assert_eq!(res.status, 401);
 }

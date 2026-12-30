@@ -11,6 +11,7 @@
   import KindTabs from './lib/KindTabs.svelte';
   import Mark from './lib/Mark.svelte';
   import TopBar from './lib/TopBar.svelte';
+  import UpdateBar from './lib/UpdateBar.svelte';
   import {
     AuthError,
     WriteError,
@@ -22,6 +23,7 @@
     restorePlan,
     shutdown,
   } from './lib/api';
+  import { DESKTOP, watchAppUpdate } from './lib/appUpdate.svelte';
   import {
     baseFilter,
     matchesQuery,
@@ -568,6 +570,7 @@
     sync();
     mq.addEventListener('change', sync);
     reload();
+    const unwatch = watchAppUpdate();
     const idle = requestIdleCallback(
       () => {
         loadBrowse();
@@ -588,6 +591,7 @@
       document.removeEventListener('visibilitychange', onreturn);
       window.removeEventListener('focus', onreturn);
       cancelIdleCallback(idle);
+      unwatch();
     };
   });
 </script>
@@ -622,7 +626,8 @@
   </main>
 {:else}
   <div class="app">
-    <header class="pack" inert={anyOverlay}>
+    <header class="top" inert={anyOverlay}>
+      <UpdateBar />
       <TopBar
         {view}
         onview={(v) => (view = v)}
@@ -631,7 +636,7 @@
         bind:searchEl
         ontolist={toList}
         {quit}
-        onquit={doQuit}
+        onquit={DESKTOP ? undefined : doQuit}
         onbackups={() => {
           remember();
           backupsOpen = true;
@@ -910,6 +915,9 @@
     display: flex;
     flex-direction: column;
   }
+  .top {
+    background: var(--surface);
+  }
   .main {
     flex: 1;
     min-height: 0;
@@ -922,11 +930,14 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--detail-w);
     gap: 16px;
-    padding: 0 24px 16px;
+    padding: 12px 20px 16px;
   }
   .list {
-    background: var(--label);
-    padding: 0 20px 8px;
+    background: var(--surface);
+    border: 1px solid var(--hair);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
+    padding: 0 14px 8px;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -940,7 +951,6 @@
   .detail {
     min-height: 0;
     overflow: auto;
-    padding-top: 12px;
   }
   /* 焦点を持った要素が、下端に貼り付いた操作の欄(約 81px)の下に隠れないようにする */
   .detail,
@@ -961,6 +971,7 @@
     background: var(--warn-bg);
     color: var(--warn);
     border: 1px solid currentColor;
+    border-radius: 6px;
   }
   .notice-line {
     display: flex;
@@ -974,7 +985,7 @@
   .notice-title {
     flex: 1;
     min-width: 0;
-    font-weight: 800;
+    font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -987,13 +998,13 @@
     border: 0;
     background: none;
     color: inherit;
-    font-weight: 700;
+    font-weight: 600;
     padding: 1px 6px;
     text-decoration: underline;
     text-underline-offset: 3px;
   }
   .notice-more:hover {
-    background: var(--label);
+    background: var(--surface);
   }
   .notice-more[aria-expanded='true'] :global(svg) {
     transform: rotate(180deg);
@@ -1012,7 +1023,7 @@
   /* 回数の上限の時刻は省かない(名前の並びは「…」で省く) */
   .notice-rate {
     flex: none;
-    font-weight: 700;
+    font-weight: 600;
     white-space: nowrap;
   }
   /* 更新の確認の要求が届かなかった(全周 1px の錆色の枠の 1 行) */
@@ -1025,7 +1036,8 @@
     color: var(--warn);
     background: var(--warn-bg);
     border: 1px solid currentColor;
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .warn-line :global(svg) {
     flex: none;
@@ -1035,21 +1047,17 @@
     flex-wrap: wrap;
     gap: 4px 14px;
     padding-top: 6px;
-    border-top: var(--mid) solid var(--rule);
     font-size: var(--fs-1);
     color: var(--ink-2);
   }
   .legend-title {
-    font-weight: 800;
+    font-weight: 600;
     color: var(--ink);
   }
   .lg {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-  }
-  .skeleton {
-    border-top: var(--bar) solid var(--rule);
   }
   .sk-row {
     display: grid;
@@ -1069,7 +1077,6 @@
     }
   }
   .state-msg {
-    border-top: var(--bar) solid var(--rule);
     padding: 28px 8px;
     display: flex;
     flex-direction: column;
@@ -1085,7 +1092,7 @@
   }
   .state-msg h2 {
     font-size: var(--fs-4);
-    font-weight: 800;
+    font-weight: 600;
   }
   .state-msg p {
     color: var(--ink-2);
@@ -1102,7 +1109,7 @@
   }
   .found b {
     color: var(--ink);
-    font-weight: 800;
+    font-weight: 600;
   }
   .found span {
     color: var(--ink);
@@ -1126,14 +1133,14 @@
   }
   .plain {
     margin-top: 8px;
-    border: 1.5px solid var(--rule);
-    background: var(--label);
+    border: 1px solid var(--line);
+    background: var(--surface);
     padding: 5px 14px;
-    font-weight: 700;
+    font-weight: 600;
+    border-radius: 6px;
   }
   .plain:hover {
-    background: var(--ink);
-    color: var(--label);
+    background: var(--hover);
   }
   .end {
     display: grid;
@@ -1145,8 +1152,9 @@
     height: 100%;
   }
   .end-label {
-    background: var(--label);
-    border: 3px solid var(--rule);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
     padding: 20px 24px;
     width: min(520px, calc(100vw - 32px));
   }
@@ -1155,8 +1163,8 @@
   }
   .end-label h1 {
     font-size: var(--fs-5);
-    font-weight: 900;
-    border-bottom: var(--bar) solid var(--rule);
+    font-weight: 700;
+    border-bottom: 1px solid var(--line);
     padding-bottom: 8px;
     margin-bottom: 10px;
   }
@@ -1169,7 +1177,7 @@
     z-index: 10;
     overflow: auto;
     overscroll-behavior: contain;
-    background: var(--label);
+    background: var(--surface);
   }
 
   @media (max-width: 1499px) {
@@ -1188,6 +1196,8 @@
       padding: 0;
     }
     .list {
+      border: 0;
+      border-radius: 0;
       padding: 0 16px 8px;
     }
   }

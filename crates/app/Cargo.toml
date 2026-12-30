@@ -14,6 +14,8 @@ path = "src/lib.rs"
 [[bin]]
 name = "acm"
 path = "src/main.rs"
+# The window needs a manifest that only the program gets, not a test.
+test = false
 
 [dependencies]
 acm-core = { version = "0.1.0", path = "../core" }
@@ -27,7 +29,14 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 subtle = "2.6.1"
 thiserror = "2.0.21"
+tauri = { version = "2.11", features = [] }
+# 2.13 needs tauri 2.12. Without `zip`: the installer is sent as it is.
+tauri-plugin-updater = { version = "~2.12", default-features = false, features = ["rustls-tls", "system-proxy"] }
+tauri-plugin-window-state = "2"
 tokio = { version = "1.54.1", features = ["rt", "net", "time", "macros", "sync", "signal", "io-util"] }
+
+[build-dependencies]
+tauri-build = { version = "2.6", features = [] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_UI_WindowsAndMessaging"] }
