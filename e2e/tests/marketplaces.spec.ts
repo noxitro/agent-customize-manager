@@ -290,6 +290,13 @@ test('marketplace の管理: 入力の誤りは入力の下に出る。パネル
   await submit.click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Claude Code に marketplace「fine」を追加する' })).toBeFocused();
+  // やめた後の一覧の読み直しを止めておき、その間も次の確認の画面を閉じられることを確かめる
+  let finish = () => {};
+  const held = new Promise<void>((ok) => (finish = ok));
+  await page.route('**/api/market', async (route) => {
+    await held;
+    await route.continue();
+  });
   await dialog.getByRole('button', { name: 'やめる' }).click();
   await expect(mkt).toBeVisible();
   await expect(submit).toBeFocused();
@@ -301,6 +308,13 @@ test('marketplace の管理: 入力の誤りは入力の下に出る。パネル
   await expect(dialog.getByRole('heading', { name: 'Claude Code から marketplace「tools」を削除する' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(remove).toBeFocused();
+  // 読み直しが済んでも、焦点は動かない
+  const reread = page.waitForResponse('**/api/market');
+  finish();
+  await reread;
+  await expect(row(page, 'claude', 'tools')).toBeVisible();
+  await expect(remove).toBeFocused();
+  await page.unrouteAll({ behavior: 'wait' });
 
   // 何も起動せず、何も書いていない
   expect(cliCalls(home)).toEqual([]);

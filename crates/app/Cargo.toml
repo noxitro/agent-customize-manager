@@ -18,7 +18,7 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-acm-core = { version = "0.1.0", path = "../core" }
+acm-core = { version = "0.1.1", path = "../core" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 getrandom = "0.4.3"
 log = { version = "0.4.35", features = ["std"] }
