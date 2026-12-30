@@ -11,7 +11,7 @@
 import { expect, type Page } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -27,6 +27,14 @@ const STUB_JS = resolve(here, '../../crates/core/tests/cli_stub/stub.js');
 
 export type Lang = 'ja' | 'en';
 
+/**
+ * 一時フォルダーを作り、正式なパスで返す。TEMP は 8.3 形式の短い名前(RUNNER~1 など)のことがあり、
+ * そのままだと acm が答える実際のパスと一致しない
+ */
+function makeTemp(prefix: string): string {
+  return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
+}
+
 export function write(path: string, text: string) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
@@ -41,7 +49,7 @@ export interface HomeOptions {
 
 /** 偽 HOME: Claude Code の skill 1 つと MCP サーバー 2 つ(値には SECRET を入れる) */
 export function makeHome(opts: HomeOptions = {}): string {
-  const home = mkdtempSync(join(tmpdir(), 'acm-e2e-'));
+  const home = makeTemp('acm-e2e-');
   const desc = opts.ascii ? 'E2E skill' : 'E2E の skill';
   write(join(home, '.claude/skills/e2e-skill/SKILL.md'), `---\nname: e2e-skill\ndescription: ${desc}\n---\nbody\n`);
   write(join(home, '.claude/settings.json'), '{\n  "model": "sonnet"\n}\n');
@@ -822,7 +830,7 @@ export class GitSetup {
     readonly exe: string,
     private ceiling: string,
   ) {
-    this.home = mkdtempSync(join(tmpdir(), 'acm-e2e-git-'));
+    this.home = makeTemp('acm-e2e-git-');
     write(
       join(this.home, '.gitconfig'),
       '[user]\n\tname = acm e2e\n\temail = acm-e2e\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n',
