@@ -59,13 +59,20 @@ try {
   ok(second.status === 0, "2 回目の起動は、動いている方を前に出して終わる");
   ok(JSON.parse(fs.readFileSync(info, "utf8")).pid === pid, "動いているのは 1 つのまま");
 
-  // /F を付けない taskkill はウィンドウを閉じる (WM_CLOSE)
-  spawnSync("taskkill", ["/PID", String(pid)]);
+  const script = path.join(REPO, "scripts", "close-window.ps1");
+  const closing = spawnSync(
+    "powershell",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Id", String(pid)],
+    { encoding: "utf8" },
+  );
+  ok(closing.status === 0, `「閉じる」を送った ${closing.stdout ?? ""}${closing.stderr ?? ""}`.trim());
   const code = await Promise.race([ended, sleep(20_000).then(() => "時間切れ")]);
   ok(code === 0, `ウィンドウを閉じると終わる (${code})`);
   ok(!fs.existsSync(info), "後片付けをして終わった");
 } catch (e) {
   failed = e;
+  const log = path.join(home, ".acm", "acm.log");
+  if (fs.existsSync(log)) console.log(`acm.log:\n${fs.readFileSync(log, "utf8")}`);
 } finally {
   if (app && app.exitCode === null) app.kill();
   if (fs.existsSync(uninstaller)) {

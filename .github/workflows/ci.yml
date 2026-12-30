@@ -91,3 +91,13 @@ jobs:
           cargo build -p acm-app --locked
           npm --prefix e2e ci
           npm --prefix e2e test
+
+      - name: 落ちた e2e の記録を残す
+        # 画面の状態と操作の記録 (trace)。npx playwright show-trace で開ける。
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-artifacts
+          path: e2e-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
