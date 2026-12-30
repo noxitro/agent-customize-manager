@@ -195,27 +195,30 @@
     const c = mconfirm;
     if (!c || closing) return;
     closing = true;
+    const done = c.result;
+    let next: { focus: PanelFocus; say: string };
+    let placed: PanelFocus;
     try {
-      const done = c.result;
       // 適用した後は、読み直しが済んでから替える(焦点が行の間で跳ねないように)
       if (done) await reloading;
       if (mconfirm !== c) return;
-      const next = done ? after(c, done) : { focus: c.back, say: '' };
+      next = done ? after(c, done) : { focus: c.back, say: '' };
       panelFocus = { ...next.focus };
+      placed = panelFocus;
       panelSay = '';
       mconfirm = null;
       panelOpen = true;
       await tick();
       panelSay = next.say;
-      if (!done) {
-        // 適用していなくても読み直す。読み直しで焦点の要素が消えたら、置き直す
-        await reread();
-        await tick();
-        if (panelOpen && document.activeElement === document.body) panelFocus = { ...next.focus };
-      }
     } finally {
+      // 下の読み直しは待たない(待つ間に開いた次の確認の画面も閉じられるように)
       closing = false;
     }
+    if (done) return;
+    // 適用していなくても読み直す。読み直しで焦点の要素が消えたら、置き直す(その間に置き場所が替わっていなければ)
+    await reread();
+    await tick();
+    if (panelOpen && panelFocus === placed && document.activeElement === document.body) panelFocus = { ...next.focus };
   }
 
   /** 結果の画面の「追加を取り消す」「もう一度追加する」: 逆の操作の確認へ */
