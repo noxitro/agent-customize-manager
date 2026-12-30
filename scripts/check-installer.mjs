@@ -60,7 +60,13 @@ try {
   ok(JSON.parse(fs.readFileSync(info, "utf8")).pid === pid, "動いているのは 1 つのまま");
 
   // /F を付けない taskkill はウィンドウを閉じる (WM_CLOSE)
-  spawnSync("taskkill", ["/PID", String(pid)]);
+  const look = (when) => console.log(spawnSync("pwsh", ["-NoProfile", "-File", path.join(REPO, "scripts/probe-windows.ps1"), "-Id", String(pid), "-When", when], { encoding: "utf8" }).stdout);
+  look("before");
+  const closing = spawnSync("taskkill", ["/PID", String(pid)], { encoding: "utf8" });
+  console.log("taskkill", closing.status, closing.stdout, closing.stderr);
+  await sleep(3000);
+  look("after 3s");
+  console.log(fs.readFileSync(path.join(home, ".acm", "acm.log"), "utf8"));
   const code = await Promise.race([ended, sleep(20_000).then(() => "時間切れ")]);
   ok(code === 0, `ウィンドウを閉じると終わる (${code})`);
   ok(!fs.existsSync(info), "後片付けをして終わった");
