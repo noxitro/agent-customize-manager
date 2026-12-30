@@ -196,6 +196,9 @@ test('marketplace の管理: キーボードで追加 → 追加を取り消す 
   // 取得元のフォルダーは残る
   expect(existsSync(join(home, 'sources/tools/.claude-plugin/marketplace.json'))).toBe(true);
 
+  // 適用の後は、一覧の読み直しが済んでからパネルに戻る。戻る前の Esc は効かないので、焦点が移るまで待つ
+  await expect(group(page, 'claude').getByRole('heading', { name: 'Claude Code', exact: true })).toBeFocused();
+
   // Esc でパネルを閉じると、開いたボタンへ焦点が戻る
   await page.keyboard.press('Escape');
   await expect(mkt).toBeHidden();
